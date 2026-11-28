@@ -577,6 +577,7 @@
 | [INFRA-369](#infra-369) | Qualify Spring Boot starter warm-up and compare cold and warm scaling at 20k TPS. | DONE |
 | [INFRA-370](#infra-370) | Show completed offsets and holes together in CKC Runtime. | DONE |
 | [INFRA-371](#infra-371) | Add audit-derived throughput, rolling E2E latency, and latency episodes to experiment reports. | DONE |
+| [INFRA-372](#infra-372) | Render a per-target SVG timeline for experiment results. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7248,3 +7249,15 @@ The original archive summary was not modified.
 Preserve window audit evidence when Prometheus is unavailable. Project fractional windows by overlapping second buckets, clip observed bounds to the available data, and calculate episode peaks from the projected points.
 Measure fractional p99 coverage by duration and merge topic E2E histograms into window totals, including late completions in the publication cohort.
 Pre-merge checks passed 34 audit analyzer, 245 internal-lab, 97 AWS, and 9 shared report tests.
+
+<a id="infra-372"></a>
+### INFRA-372 - Render the experiment results timeline
+
+_Date: 2026-11-28_
+
+Place one SVG per target after the result highlights, with an observed elapsed-time axis and shared vertical scales.
+Show 15-second trailing throughput averages over audit data, the last publication and drain duration, and per-topic rolling p99 with SLA markers.
+Distinguish applied, recovered, failed, and unconfirmed chaos attempts. Preserve independently queried Prometheus series and collect internal-lab worker readiness alongside broker metrics.
+Re-rendered both targets of the 28 November comparison from the saved model and checked the cold-target trough and catch-up at 760 pixels wide.
+Passed 248 internal-lab, 97 AWS, and 20 shared report and packaging tests, including offline evidence links for both SVGs.
+Restrict SVG cleanup to generator-owned filenames and use only each target's event journal for chaos markers in results. Passed 249 internal-lab, 97 AWS, and 20 shared report and packaging tests after review.

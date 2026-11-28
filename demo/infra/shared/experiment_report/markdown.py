@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from .model import ExperimentReport, TargetReport
+from .results_timeline import drain_description, timeline_filename, timeline_method
 from .theme import topic_palette
 from .warmup import RESOURCE_ROWS, WARMUP_PROFILE_KEYS
 
@@ -1515,6 +1516,19 @@ def render_markdown(report: ExperimentReport) -> str:
             "E2E-target rows show the successful share first, but their multipliers and highlighting compare the complementary share outside the configured target.",
             "",
         ])
+    if targets:
+        lines.extend(["## Results timeline", "", timeline_method(report), ""])
+        for index, target in enumerate(targets):
+            enabled = target.warmup.get("enabled")
+            variant = " · warmup on" if enabled is True else " · warmup off" if enabled is False else ""
+            lines.extend([
+                f"### {escaped(target.name)}{variant}",
+                "",
+                f"![Results timeline for {escaped(target.name)}]({timeline_filename(index)})",
+                "",
+            ])
+            if description := drain_description(target):
+                lines.extend([description, ""])
     load_duration = sum(
         float(phase.get("duration_seconds") or 0)
         for phase in report.test_definition.get("load_phases", [])

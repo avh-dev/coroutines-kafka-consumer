@@ -93,3 +93,14 @@ class ExperimentReport:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, model: dict[str, Any]) -> ExperimentReport:
+        targets = []
+        for target in model["targets"]:
+            targets.append(TargetReport(**{
+                **target,
+                "criteria": [CriterionResult(**item) for item in target.get("criteria", [])],
+                "latency_sla": [LatencySlaResult(**item) for item in target.get("latency_sla", [])],
+            }))
+        return cls(**{**model, "targets": targets})

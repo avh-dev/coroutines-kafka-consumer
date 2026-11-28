@@ -67,8 +67,8 @@ data:
         static_configs:
           - targets: [ckc-warmup-kafka-state.ckc-perf.svc.cluster.local:8080]
         metric_relabel_configs:
-          - source_labels: [pod]
-            regex: ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+
+          - source_labels: [__name__, pod]
+            regex: '[^;]+;ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+|kube_pod_status_ready;ckc-demo(-(order|batch|telemetry))?-[a-z0-9]+-[a-z0-9]+'
             action: keep
 
       - job_name: kubernetes-cadvisor
