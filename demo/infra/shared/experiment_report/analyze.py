@@ -1160,6 +1160,7 @@ def analyze_experiment(
         status = load_json(status_path) if status_path.is_file() else {}
         audit_document = load_yaml(audit_path) if audit_path.is_file() else {}
         audit = audit_document.get("audit") if isinstance(audit_document.get("audit"), dict) else {}
+        audit_timeline = audit.get("timeline") if isinstance(audit.get("timeline"), dict) else {}
         configured_target = configured_targets.get(report_target_name, {})
         implementation = str(
             target.get("implementation")
@@ -1193,10 +1194,11 @@ def analyze_experiment(
                 )
             except Exception as error:
                 warnings.append(f"Kafka network counters are unavailable: {error}")
-            try:
-                time_series = collect_report_time_series(prometheus, start, target_load_duration)
-            except Exception as error:
-                warnings.append(f"Prometheus time series are unavailable: {error}")
+            time_series = collect_report_time_series(
+                prometheus, start, target_load_duration,
+                replica_until_seconds=audit_timeline.get("observed_until_second"),
+                warnings=warnings,
+            )
         else:
             warnings.append("Run start time is unavailable; Prometheus measurements were not collected")
         for window in configured_measurement_windows(target_load_test, target_load_duration):
@@ -1289,7 +1291,7 @@ def analyze_experiment(
                 if not isinstance(event, dict):
                     continue
                 timestamp = parse_instant(event.get("timestamp"))
-                event["at_seconds"] = max(0.0, (timestamp - start).total_seconds()) if timestamp and start else 0.0
+                event["at_seconds"] = max(0.0, (timestamp - start).total_seconds()) if timestamp and start else None
                 event["target_name"] = str(target.get("name") or target.get("target") or run_dir.name)
                 events.append(event)
                 observed_events.append(event)
@@ -1434,6 +1436,8 @@ def analyze_experiment(
                     "name": str(target.get("test_definition") or test_definition_name),
                     "resolved_path": str(target_test_path),
                     "base_tps": target_load_test.get("base_tps"),
+                    "load_duration_seconds": target_load_duration,
+                    "load_topics": planned_load_topics(target_load_test),
                     "load_profile": target_load_test.get("load_profile"),
                     "telemetry_source_mode": target_load_test.get("telemetry_source_mode"),
                     "telemetry_publish_interval_seconds": target_load_test.get("telemetry_publish_interval_seconds"),
@@ -1454,7 +1458,7 @@ def analyze_experiment(
                 pcap_analysis=packet_capture_analysis(run_dir, bool(packet_captures.get("enabled")), warnings),
                 network_counters=network_counters,
                 time_series=time_series,
-                audit_timeline=audit.get("timeline", {}) if isinstance(audit.get("timeline"), dict) else {},
+                audit_timeline=audit_timeline,
                 resource_windows=resource_windows,
                 full_target_budget=full_target_budget,
                 warmup=warmup,

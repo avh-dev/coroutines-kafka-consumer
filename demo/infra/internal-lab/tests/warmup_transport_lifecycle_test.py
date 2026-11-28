@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +17,21 @@ RUN_TARGET = ROOT / "assets/libexec/run-target.sh"
 
 
 class WarmupTransportLifecycleTest(unittest.TestCase):
+    def test_state_scrape_keeps_worker_readiness_and_existing_broker_metrics(self) -> None:
+        manifests = yaml.safe_load_all((ROOT / "assets/k8s/prometheus.yaml").read_text(encoding="utf-8"))
+        config = next(item for item in manifests if item["kind"] == "ConfigMap")
+        scrape = yaml.safe_load(config["data"]["prometheus.yml"])
+        job = next(job for job in scrape["scrape_configs"] if job["job_name"] == "ckc-warmup-kafka-state")
+        rule, = job["metric_relabel_configs"]
+        self.assertEqual(["__name__", "pod"], rule["source_labels"])
+        self.assertEqual("keep", rule["action"])
+        allowed = re.compile(rule["regex"]).fullmatch
+        self.assertIsNotNone(allowed("kube_pod_container_status_restarts_total;ckc-warmup-kafka-abc-123"))
+        self.assertIsNotNone(allowed("kube_pod_status_ready;ckc-demo-abc-123"))
+        self.assertIsNotNone(allowed("kube_pod_status_ready;ckc-demo-telemetry-abc-123"))
+        self.assertIsNone(allowed("kube_pod_status_ready;ckc-demo-stubs-abc-123"))
+        self.assertIsNone(allowed("kube_pod_created;ckc-demo-abc-123"))
+
     def test_both_preparation_paths_write_target_specific_stub_evidence(self) -> None:
         script = RUN_TARGET.read_text(encoding="utf-8")
 

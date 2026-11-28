@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,7 @@ from experiment_report.markdown import (  # noqa: E402
 from experiment_report.model import LatencySlaResult  # noqa: E402
 from experiment_report.prometheus import STANDARD_MEASUREMENTS  # noqa: E402
 from experiment_report import svg as svg_renderer  # noqa: E402
+from experiment_report.results_timeline import drain_description, results_timeline_svgs, smooth_flow  # noqa: E402
 
 
 class ExperimentReportTest(unittest.TestCase):
@@ -1350,6 +1352,112 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertNotIn("Application node-hours", aws_markdown)
             self.assertNotIn("Host Kafka CPU average", aws_markdown)
 
+    def test_results_timeline_uses_per_target_time_with_shared_scales(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+        first = report.targets[0]
+        short = deepcopy(first)
+        short.name = "partial"
+        short.execution_status = "FAILED"
+        short.warmup["enabled"] = False
+        legacy = deepcopy(first)
+        legacy.name = "legacy & fallback"
+        report.targets.extend((short, legacy))
+        for target, end in ((first, 3600), (short, 101)):
+            target.audit_timeline = {
+                "observed_until_second": end,
+                "points": [{"second": 90, "published": 80, "processed": 120}],
+            }
+            target.topic_evidence = {"order.events.v1": {"timeline": {
+                "window_seconds": 5, "step_seconds": 1, "threshold_ms": 2000,
+                "points": [
+                    {"second": 90, "p99_ms": 30000},
+                    {"second": 91, "p99_ms": None},
+                    {"second": 92, "p99_ms": 600},
+                ],
+                "episodes": [{"start_second": 90, "end_second": 91, "peak_p99_ms": 30000}],
+            }}}
+            target.events = [
+                {
+                    "source": "chaos", "status": status, "at_seconds": second,
+                    "timestamp": "2026-08-07T10:01:30Z", "title": title, "details": {"phase": phase},
+                }
+                for title, phase, status, second in (
+                    ("Scale up", "start", "started", 90),
+                    ("Scale up", "start", "failed", 91),
+                    ("Crash", "start", "started", 92),
+                    ("Crash", "start", "completed", 93),
+                    ("Restore", "end", "started", 94),
+                    ("Restore", "end", "completed", 95),
+                )
+            ]
+        first.time_series = {"application_ready_replicas": [
+            {"at_seconds": 85, "value": 1}, {"at_seconds": 90, "value": 2},
+        ]}
+        short.time_series = {}
+        legacy.time_series = {"application_replicas": [{"at_seconds": 80, "value": 1}]}
+        legacy.events = []
+        report.test_definition["chaos_scenarios"] = [
+            {"at_seconds": 10, "type": "pod_crash", "title": "Planned only for the treatment"},
+        ]
+
+        assets = results_timeline_svgs(report)
+        self.assertEqual([f"results-timeline-{number}.svg" for number in (1, 2, 3)], list(assets))
+        long_svg, short_svg, legacy_svg = assets.values()
+        ns = {"svg": "http://www.w3.org/2000/svg"}
+        published_xy = []
+        for svg in (long_svg, short_svg):
+            document = ET.fromstring(svg)
+            processed = document.find('svg:g[@data-series="processed"]', ns)
+            published = document.find('svg:g[@data-series="published"]', ns)
+            self.assertLess(list(document).index(processed), list(document).index(published))
+            path = published.find("svg:path", ns).get("d")
+            self.assertNotIn("stroke-dasharray", published.find("svg:path", ns).attrib)
+            px, py = path.removeprefix("M").split("h")[0].split(",")
+            published_xy.append((px, py))
+            marker = document.find('svg:g[@data-event="Failed"]', ns)
+            self.assertEqual("90", marker.get("data-second"))
+            self.assertEqual(px, marker.find("svg:line", ns).get("x1"))
+            self.assertEqual("92", document.find('svg:g[@data-event="Applied"]', ns).get("data-second"))
+            self.assertEqual("94", document.find('svg:g[@data-event="Recovered"]', ns).get("data-second"))
+            latency = document.find('svg:g[@data-topic="order.events.v1"]', ns)
+            latency_path = latency.find("svg:path", ns).get("d")
+            self.assertTrue(latency_path.startswith(f"M{px},"))
+            self.assertEqual(2, latency_path.count("M"))
+            self.assertEqual("p99 exceedance · 90–91 s", latency.findtext("svg:circle/svg:title", namespaces=ns))
+        self.assertNotEqual(published_xy[0][0], published_xy[1][0])
+        self.assertEqual(published_xy[0][1], published_xy[1][1])
+        self.assertIn(">101 s</text>", short_svg)
+        self.assertNotIn(">3,600 s</text>", short_svg)
+        self.assertIn("Ready worker pods · 30 s lookback", long_svg)
+        self.assertIn("Observed worker containers · 60 s lookback", legacy_svg)
+        self.assertIn("Worker pod history unavailable", short_svg)
+        self.assertIn("Audit throughput unavailable", legacy_svg)
+        self.assertNotIn("data-event", legacy_svg)
+        self.assertNotIn("Planned only for the treatment", legacy_svg)
+        self.assertIn("SLA 2 s", long_svg)
+        markdown = render_markdown(report)
+        self.assertLess(markdown.index("</tbody></table>", markdown.index("## Results")), markdown.index("## Results timeline"))
+        self.assertIn("### partial · warmup off", markdown)
+        self.assertIn("Throughput · 15 s average   |   E2E p99 · 5 s window", markdown)
+        self.assertNotIn("Planned load", long_svg)
+
+    def test_flow_average_resets_at_gaps_and_drain_uses_raw_events(self) -> None:
+        raw = [{"second": seconds, "published": 15 if not seconds else 0, "processed": 0} for seconds in range(17)]
+        raw.append({"second": 42, "published": 0, "processed": 1})
+        averaged = dict(smooth_flow(raw, "published"))
+        self.assertEqual(1, averaged[14])
+        self.assertEqual(0, averaged[15])
+        self.assertEqual(1, smooth_flow(raw, "processed")[-1][1])
+        target = SimpleNamespace(audit_timeline={"points": raw})
+        self.assertIn("about 42 s", drain_description(target))
+        raw[0]["processed"] = 15
+        raw[-1]["processed"] = 0
+        self.assertIn("within 1 s", drain_description(target))
+
     def test_generate_failed_report_and_svg_assets(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1387,6 +1495,9 @@ class ExperimentReportTest(unittest.TestCase):
             markdown = outputs[0].read_text(encoding="utf-8")
             model = yaml.safe_load((report_dir / "report-model.yaml").read_text(encoding="utf-8"))
             svg = (report_dir / "load-profile.svg").read_text(encoding="utf-8")
+            self.assertIn("![Results timeline for target-a](results-timeline-1.svg)", markdown)
+            self.assertIn("Audit throughput unavailable", (report_dir / "results-timeline-1.svg").read_text())
+            ET.parse(report_dir / "results-timeline-1.svg")
             self.assertEqual("FAIL", model["evaluation_status"])
             self.assertEqual("internal-lab", model["environment"]["environment"])
             self.assertTrue((report_dir / "environment-topology.svg").is_file())
@@ -2848,6 +2959,43 @@ class ExperimentReportTest(unittest.TestCase):
                 "Environment evidence is unavailable for this run.",
                 outputs[0].read_text(encoding="utf-8"),
             )
+
+    def test_from_model_regeneration_preserves_unowned_svg(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid").to_dict()
+            first, = report["targets"]
+            report["targets"] = [{**first, "name": f"target-{number}"} for number in range(1, 4)]
+            source = root / "saved-model.yaml"
+            self.write_yaml(source, report)
+
+            output = root / "output"
+            output.mkdir()
+            custom = output / "custom.svg"
+            numbered_custom = output / "results-timeline-extra.svg"
+            for illustration in (custom, numbered_custom):
+                illustration.write_bytes(b"<svg>handwritten</svg>\n")
+            command = [sys.executable, str(HELPERS / "generate-experiment-report.py"), "--from-model"]
+            subprocess.run(
+                [*command, str(source), "--output-dir", str(output)],
+                check=True,
+                capture_output=True,
+            )
+            stale = output / "results-timeline-3.svg"
+            self.assertTrue(stale.is_file())
+
+            saved_output = output / "report-model.yaml"
+            report["targets"].pop()
+            self.write_yaml(saved_output, report)
+            subprocess.run([*command, str(saved_output)], check=True, capture_output=True)
+
+            self.assertFalse(stale.exists())
+            for number in (1, 2):
+                self.assertTrue((output / f"results-timeline-{number}.svg").is_file())
+            for illustration in (custom, numbered_custom):
+                self.assertEqual(b"<svg>handwritten</svg>\n", illustration.read_bytes())
 
 
 if __name__ == "__main__":

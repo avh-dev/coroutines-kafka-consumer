@@ -288,6 +288,11 @@ REPORT_TIME_SERIES = {
         'count(last_over_time(container_memory_working_set_bytes{namespace=~"ckc-perf|ckc-app", '
         'container="demo", pod=~"ckc-demo-.+"}[1m]))'
     ),
+    "application_ready_replicas": (
+        'sum(max by (namespace, pod) (last_over_time(kube_pod_status_ready{'
+        'namespace=~"ckc-perf|ckc-app", pod=~"ckc-demo(-(order|batch|telemetry))?-[a-z0-9]+-[a-z0-9]+", '
+        'condition="true"}[30s])))'
+    ),
 }
 
 for _workload in ("order", "batch", "telemetry"):
@@ -486,13 +491,27 @@ def collect_report_time_series(
     client: PrometheusClient,
     start: datetime,
     duration_seconds: float,
+    *,
+    replica_until_seconds: float | None = None,
+    warnings: list[str] | None = None,
 ) -> dict[str, list[dict[str, float]]]:
     end = start + timedelta(seconds=max(1, duration_seconds))
-    step = max(5, min(60, int(max(1, duration_seconds) / 240)))
-    return {
-        name: [
+    step = report_time_series_step(duration_seconds)
+    replica_end = start + timedelta(seconds=max(1, replica_until_seconds or duration_seconds))
+    series = {}
+    for name, query in REPORT_TIME_SERIES.items():
+        try:
+            points = client.query_range(query, start, replica_end if name.endswith("_replicas") else end, step)
+        except Exception as error:
+            if warnings is not None:
+                warnings.append(f"Prometheus time series {name} is unavailable: {error}")
+            continue
+        series[name] = [
             {"at_seconds": max(0.0, timestamp - start.timestamp()), "value": value}
-            for timestamp, value in client.query_range(query, start, end, step)
+            for timestamp, value in points
         ]
-        for name, query in REPORT_TIME_SERIES.items()
-    }
+    return series
+
+
+def report_time_series_step(duration_seconds: float) -> int:
+    return max(5, min(60, int(max(1, duration_seconds) / 240)))

@@ -16,7 +16,33 @@ from audit_windows import write_measurement_windows
 
 from .analyze import analyze_experiment, load_json, load_sla_profile, load_yaml
 from .markdown import render_markdown
+from .results_timeline import results_timeline_svgs
 from .svg import environment_topology_svg, load_profile_svg
+
+
+# Includes filenames from older report versions so regeneration retires those assets too.
+REPORT_SVG_NAMES = {
+    "active-workers-max.svg",
+    "application-memory-average.svg",
+    "broker-cpu-average.svg",
+    "broker-memory-average.svg",
+    "context-switches-average.svg",
+    "cpu-average.svg",
+    "environment-topology.svg",
+    "kafka-wire-breakdown.svg",
+    "latency-p95.svg",
+    "latency-sla-misses.svg",
+    "load-profile.svg",
+    "poll-batch-average.svg",
+    "producer-cpu-average.svg",
+    "producer-memory-average.svg",
+    "results-timeline.svg",
+    "stub-latency.svg",
+    "throughput-average.svg",
+    "worker-allocation-average.svg",
+    "worker-cpu-average.svg",
+}
+NUMBERED_REPORT_SVG = re.compile(r"(?:environment-topology|results-timeline)-[1-9][0-9]*\.svg")
 
 
 def slugify(value: str) -> str:
@@ -27,7 +53,9 @@ def slugify(value: str) -> str:
 def write_report(report_dir: Path, report: Any) -> None:
     report_dir.mkdir(parents=True, exist_ok=True)
     for stale in report_dir.glob("*.svg"):
-        stale.unlink()
+        if stale.name in REPORT_SVG_NAMES or NUMBERED_REPORT_SVG.fullmatch(stale.name):
+            if stale.is_file() or stale.is_symlink():
+                stale.unlink()
     model = report.to_dict()
     (report_dir / "report-model.yaml").write_text(
         yaml.safe_dump(model, sort_keys=False, allow_unicode=True),
@@ -48,6 +76,8 @@ def write_report(report_dir: Path, report: Any) -> None:
             encoding="utf-8",
         )
     (report_dir / "load-profile.svg").write_text(load_profile_svg(report), encoding="utf-8")
+    for filename, svg in results_timeline_svgs(report).items():
+        (report_dir / filename).write_text(svg, encoding="utf-8")
     (report_dir / "report.md").write_text(render_markdown(report), encoding="utf-8")
 
 

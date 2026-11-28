@@ -166,10 +166,13 @@ class CanonicalFinalizerTest(unittest.TestCase):
             report = root / "generated-report"
             report.mkdir()
             (report / "report.md").write_text(
-                "# Report\n\n![](load.svg)\n\nEvidence: `evidence.tar.gz`.\n",
+                "# Report\n\n![](load.svg)\n\n![](results-timeline-1.svg)\n\n![](results-timeline-2.svg)\n\nEvidence: `evidence.tar.gz`.\n",
                 encoding="utf-8",
             )
             (report / "load.svg").write_text("<svg/>\n", encoding="utf-8")
+            timelines = ("results-timeline-1.svg", "results-timeline-2.svg")
+            for filename in timelines:
+                (report / filename).write_text("<svg/>\n", encoding="utf-8")
             raw = report / "raw"
             raw.mkdir()
             (raw / "resolved-experiment.yaml").write_text(
@@ -197,6 +200,9 @@ class CanonicalFinalizerTest(unittest.TestCase):
             self.assertEqual("<svg/>\n", (published / "report/assets/load.svg").read_text(encoding="utf-8"))
             self.assertIn("assets/load.svg", (published / "report/report.md").read_text(encoding="utf-8"))
             published_report = (published / "report/report.md").read_text(encoding="utf-8")
+            for filename in timelines:
+                self.assertIn(f"](assets/{filename})", published_report)
+                self.assertTrue((published / "report/assets" / filename).is_file())
             self.assertIn("Environment: `internal-lab`", published_report)
             self.assertIn(f"[Evidence bundle](../{identity}-evidence.tar.gz)", published_report)
             self.assertIn(f"[Audit archive](../{identity}-audit.tar.gz)", published_report)
@@ -253,6 +259,11 @@ class CanonicalFinalizerTest(unittest.TestCase):
             self.assertIn(f"{identity}/stop-grafana.sh", evidence_names)
             self.assertIn(f"{identity}/report/report.md", evidence_names)
             self.assertIn(f"{identity}/report/assets/load.svg", evidence_names)
+            extracted_report = extracted / identity / "report"
+            evidence_report = (extracted_report / "report.md").read_text(encoding="utf-8")
+            for filename in timelines:
+                self.assertIn(f"](assets/{filename})", evidence_report)
+                self.assertTrue((extracted_report / "assets" / filename).is_file())
             self.assertIn(f"{identity}/restore/dashboard/ckc-experiment.json", evidence_names)
             self.assertIn(f"{identity}/restore/loki/kubernetes.jsonl", evidence_names)
             self.assertIn(f"{identity}/restore/victoriametrics-data.tar.gz", evidence_names)

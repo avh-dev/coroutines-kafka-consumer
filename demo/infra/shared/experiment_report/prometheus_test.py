@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import unittest
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from .prometheus import STANDARD_MEASUREMENTS, collect_kafka_network_counters
+from .prometheus import STANDARD_MEASUREMENTS, collect_kafka_network_counters, collect_report_time_series
 
 
 class RecordingPrometheusClient:
@@ -31,6 +31,40 @@ class LegacyAwsNetworkClient(RecordingPrometheusClient):
 
 
 class PrometheusMeasurementsTest(unittest.TestCase):
+    def test_worker_replica_queries_follow_the_audit_drain(self) -> None:
+        start = datetime(2026, 11, 25, tzinfo=timezone.utc)
+        queries = {}
+
+        class Client:
+            def query_range(self, query, query_start, end, step):
+                queries[query] = (query_start, end, step)
+                return [(query_start.timestamp(), 2)] if "kube_pod_status_ready" in query else []
+
+        series = collect_report_time_series(Client(), start, 120, replica_until_seconds=135)
+        self.assertEqual([{"at_seconds": 0, "value": 2}], series["application_ready_replicas"])
+        ready_query = next(query for query in queries if "kube_pod_status_ready" in query)
+        self.assertIn('condition="true"', ready_query)
+        self.assertEqual((start, start + timedelta(seconds=135), 5), queries[ready_query])
+        for query in queries:
+            if "kube_pod_status_ready" not in query and "container_memory_working_set_bytes" not in query:
+                self.assertEqual(start + timedelta(seconds=120), queries[query][1])
+
+    def test_report_replicas_survive_independent_query_failures(self) -> None:
+        start = datetime(2026, 11, 25, tzinfo=timezone.utc)
+
+        class Client:
+            def query_range(self, query, query_start, end, step):
+                if "kube_pod_status_ready" in query or "records_acked_total" in query:
+                    raise TimeoutError("query timed out")
+                return [(query_start.timestamp(), 3)]
+
+        warnings = []
+        series = collect_report_time_series(Client(), start, 120, warnings=warnings)
+        self.assertNotIn("application_ready_replicas", series)
+        self.assertEqual([{"at_seconds": 0, "value": 3}], series["application_replicas"])
+        self.assertTrue(any("application_ready_replicas" in warning for warning in warnings))
+        self.assertTrue(any("published_rps" in warning for warning in warnings))
+
     def test_msk_credit_query_matches_cloudwatch_exporter_name(self) -> None:
         query = STANDARD_MEASUREMENTS["msk_cpu_credit_balance_min"]
 
