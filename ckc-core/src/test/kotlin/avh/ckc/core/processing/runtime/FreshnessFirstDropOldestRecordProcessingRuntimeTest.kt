@@ -8,16 +8,66 @@ import avh.ckc.core.metrics.RecordDropReason
 import avh.ckc.core.metrics.RecordHandoffReason
 import avh.ckc.core.polling.partition.PartitionRegistry
 import avh.ckc.core.processing.PartitionProcessedRecordTracker
+import avh.ckc.core.processing.ProcessedRecordTracker
 import avh.ckc.core.typedTestRecord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.StandardTestDispatcher
+import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.common.TopicPartition
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class FreshnessFirstDropOldestRecordProcessingRuntimeTest {
+    @Test
+    fun `when partition is revoked after eviction then audit preserves the queue drop reason`() {
+        val registry = PartitionRegistry(tracksProcessedOffsets = false)
+        val oldPartition = TopicPartition("topic-a", 0)
+        val newPartition = TopicPartition("topic-a", 1)
+        val oldState = registry.onPartitionsAssigned(listOf(oldPartition)).single().apply { init(0L) }
+        registry.onPartitionsAssigned(listOf(newPartition)).single().init(0L)
+        val first = typedTestRecord(offset = 1L)
+        val second = typedTestRecord(partition = 1, offset = 2L)
+        val delegate = PartitionProcessedRecordTracker(registry, trackOffsets = false)
+        val tracker = object : ProcessedRecordTracker by delegate {
+            override fun admitToQueue(record: ConsumerRecord<*, *>, enqueue: () -> Unit): Boolean {
+                val admitted = delegate.admitToQueue(record, enqueue)
+                if (record === second) {
+                    oldState.revoke()
+                    oldState.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED)
+                }
+                return admitted
+            }
+        }
+        val metrics = RecordingMetrics<String, String>()
+        val dispatcher = StandardTestDispatcher()
+        val runtime = FreshnessFirstDropOldestRecordProcessingRuntime(
+            workerConcurrency = 1,
+            workChannelCapacity = 1,
+            freshnessMaxRecordAge = null,
+            processingDispatcher = dispatcher,
+            scope = CoroutineScope(Job() + dispatcher),
+            metrics = metrics,
+            handler = KafkaRecordHandler {},
+            retryPolicy = RetryPolicy.none(),
+            processingFailureHandler = ProcessingFailureHandler.skip(),
+            recordProcessingContext = null,
+            processedRecordTracker = tracker
+        )
+        registry.observe(first, observeOffset = false, acceptOffset = true)
+        oldState.markCommitted(first.offset())
+        assertTrue(runtime.tryEmit(first))
+
+        registry.observe(second, observeOffset = false, acceptOffset = true)
+        assertTrue(runtime.tryEmit(second))
+
+        assertEquals(first, metrics.dropped.single().record)
+        assertEquals(RecordDropReason.QUEUE_OVERFLOW, metrics.dropped.single().reason)
+        assertTrue(metrics.handedOff.isEmpty())
+        runtime.close(null)
+    }
+
     @Test
     fun `when old owner emits into full buffer then the new owner keeps its record`() {
         val dispatcher = StandardTestDispatcher()

@@ -35,6 +35,7 @@ internal class PartitionState(
     private var latestAcceptedOffset = -1L
     private var acceptedRecordsSinceCommit = 0L
     val lease = PartitionLease(this, generation)
+    @Volatile
     private var accepting = true
     private var activePipelines = 0
     private val revokeSignal = CompletableDeferred<Unit>()
@@ -192,7 +193,7 @@ internal class PartitionState(
         revokeSignal.complete(Unit)
     }
 
-    @Synchronized
+    /** A queue mutation may inspect another partition's lease while holding its own assignment lock. */
     fun currentLease(): PartitionLease? =
         lease.takeIf { accepting }
 

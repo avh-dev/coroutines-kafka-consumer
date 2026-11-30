@@ -40,6 +40,47 @@ import kotlin.time.Duration.Companion.seconds
 
 class FreshnessFirstReplacePendingByKeyRecordProcessingRuntimeTest {
     @Test
+    fun `when partition is revoked after replacement then audit preserves the queue drop reason`() {
+        val registry = PartitionRegistry(tracksProcessedOffsets = false)
+        val oldPartition = TopicPartition("topic-a", 0)
+        val newPartition = TopicPartition("topic-a", 1)
+        val oldState = registry.onPartitionsAssigned(listOf(oldPartition)).single().apply { init(0L) }
+        registry.onPartitionsAssigned(listOf(newPartition)).single().init(0L)
+        val first = typedTestRecord(offset = 1L)
+        val second = typedTestRecord(partition = 1, offset = 2L)
+        val delegate = PartitionProcessedRecordTracker(registry, trackOffsets = false)
+        val tracker = object : ProcessedRecordTracker by delegate {
+            override fun admitToQueue(record: ConsumerRecord<*, *>, enqueue: () -> Unit): Boolean {
+                val admitted = delegate.admitToQueue(record, enqueue)
+                if (record === second) {
+                    oldState.revoke()
+                    oldState.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED)
+                }
+                return admitted
+            }
+        }
+        val metrics = RecordingMetrics<String, String>()
+        val runtime = freshnessByKeyRuntime(
+            workerConcurrency = 1,
+            workChannelCapacity = 1,
+            metrics = metrics,
+            handler = KafkaRecordHandler {},
+            tracker = tracker
+        )
+        registry.observe(first, observeOffset = false, acceptOffset = true)
+        oldState.markCommitted(first.offset())
+        assertTrue(runtime.tryEmit(first))
+
+        registry.observe(second, observeOffset = false, acceptOffset = true)
+        assertTrue(runtime.tryEmit(second))
+
+        assertEquals(first, metrics.dropped.single().record)
+        assertEquals(RecordDropReason.REPLACED_BY_NEWER_KEY_RECORD, metrics.dropped.single().reason)
+        assertTrue(metrics.handedOff.isEmpty())
+        runtime.close(null)
+    }
+
+    @Test
     fun `when old owner emits after new owner queued the same key then the new record is processed`() = runBlocking {
         val partition = TopicPartition("topic-a", 0)
         val registry = PartitionRegistry(tracksProcessedOffsets = false)

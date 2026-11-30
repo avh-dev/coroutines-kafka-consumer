@@ -7357,3 +7357,5 @@ After review, isolate commits, cancellation, and cleanup by poll-loop assignment
 Passed 252 core and 161 warm-up tests, plus four Kafka integration tests for freshness-first and rebalance.
 After the second review, exclude uninitialized partitions from commits and serialize queue mutation with revocation of the incoming record’s assignment.
 Passed 255 core tests, 161 warm-up tests, and four Kafka integration tests.
+After the third review, capture the evicted record’s assignment status during queue mutation and emit the selected audit outcome after releasing the queue lock.
+Passed 257 core tests and four Kafka integration tests. The 161 warm-up tests remained up-to-date.

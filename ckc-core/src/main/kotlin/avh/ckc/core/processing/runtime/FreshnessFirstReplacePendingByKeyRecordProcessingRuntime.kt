@@ -109,6 +109,7 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
         val key = keyFor(record)
         var envelopeToSend: Envelope<K, V>? = null
         var replacedRecord: ConsumerRecord<K, V>? = null
+        var replacedWhileAssigned = false
         var dropIncoming = false
         var assigned = false
         var accepting = false
@@ -124,6 +125,7 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
                 val queued = state.queued
                 when {
                     queued != null -> {
+                        replacedWhileAssigned = processedRecordTracker.hasCurrentAssignment(queued.record)
                         replacedRecord = queued.record
                         queued.record = record
                         next = state
@@ -146,7 +148,7 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
             return true
         }
         replacedRecord?.let {
-            if (processedRecordTracker.hasCurrentAssignment(it)) {
+            if (replacedWhileAssigned) {
                 metrics.onRecordDropped(it, RecordDropReason.REPLACED_BY_NEWER_KEY_RECORD)
                 processedRecordTracker.discard(it)
             } else {
