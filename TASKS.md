@@ -583,6 +583,7 @@
 | [INFRA-375](#infra-375) | Group the results timeline into panels and identify each metric source. | DONE |
 | [INFRA-376](#infra-376) | Indent the per-topic E2E breakdown in report Highlights. | DONE |
 | [INFRA-377](#infra-377) | Align the pod scale with peak throughput before load decreases. | DONE |
+| [INFRA-378](#infra-378) | Show adaptive p99 on low-traffic sections of results timelines. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7330,3 +7331,14 @@ Keep integer pod ticks and enough headroom for the full observed series. Re-rend
 Verified the latest saved run at the 35-minute cooldown boundary, where 8 and 11 ready pods align with the respective publication peaks.
 Passed 253 internal-lab, 97 AWS, and 20 shared report and finalization tests.
 Place the load-profile event legend below the main frame, aligned with its left edge.
+
+<a id="infra-378"></a>
+### INFRA-378 - Show adaptive p99 on low-traffic timelines
+
+_Date: 2026-11-30_
+
+Use the shortest usable 5-, 15-, or 30-second window for the timeline, with at least 100 valid completions.
+Draw expanded-window values as dashed lines and show sample size and window length. Keep episode calculations on the fixed five-second distribution.
+Verified 30-, 15-, and five-second points on a short audit replay, including missing-data gaps and unchanged episode counts.
+Passed 35 audit, 252 internal-lab, 97 AWS, and 20 shared report and finalization tests.
+Before merge, passed 35 audit, 253 internal-lab, 97 AWS, and 20 shared report and finalization tests alongside INFRA-377.

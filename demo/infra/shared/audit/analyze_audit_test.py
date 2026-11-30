@@ -165,6 +165,26 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertEqual("UNAVAILABLE", topic["timeline"]["status"])
         self.assertEqual("UNAVAILABLE", topic["timeline"]["episode_status"])
 
+    def test_adaptive_p99_uses_shortest_eligible_window_without_creating_episodes(self) -> None:
+        stats = analyzer.TimelineStats(scenario_start_ms=1_000_000)
+        for second, samples, latency in (
+            (0, 60, 4_000), (10, 40, 1_200), (23, 60, 3_000),
+            (28, 1, 5_000), (60, 1, 1_500), (65, 100, 1_000),
+        ):
+            for _ in range(samples):
+                stats.add_latency(1_000_000 + second * 1000, latency)
+        timeline = stats.summary(2_000)
+        points = {point["second"]: point for point in timeline["points"]}
+        self.assertEqual({"p99_ms": 4_000, "samples": 100, "window_seconds": 15}, points[10]["p99_extended"])
+        self.assertEqual({"p99_ms": 4_000, "samples": 161, "window_seconds": 30}, points[28]["p99_extended"])
+        self.assertIsNone(points[10]["p99_ms"])
+        self.assertEqual(40, points[10]["p99_samples"])
+        self.assertNotIn("p99_extended", points[15])  # No valid samples in the latest five seconds.
+        self.assertNotIn("p99_extended", points[60])  # Fewer than 100 samples even in 30 seconds.
+        self.assertNotIn("p99_extended", points[65])  # Prefer the base window when it has 100 samples.
+        self.assertEqual(1_000, points[65]["p99_ms"])
+        self.assertEqual([], timeline["episodes"])
+
     def test_timeline_episode_is_strictly_above_limit_and_keeps_peak_sample_count(self) -> None:
         start_ms = 1_000_000
         lines = []

@@ -25,6 +25,7 @@ TOPIC_NAMES = {
 
 TIMELINE_STEP_SECONDS = 1
 TIMELINE_WINDOW_SECONDS = 5
+TIMELINE_EXTENDED_WINDOWS_SECONDS = (15, 30)
 TIMELINE_P99_MIN_SAMPLES = 100
 TIMELINE_P999_MIN_SAMPLES = 1_000
 
@@ -293,6 +294,26 @@ class TimelineStats:
         items = sorted(histogram.items())
         return rounded_number(histogram_percentile(items, count, quantile)), count
 
+    def _extended_p99(
+        self,
+        second: int,
+        window_seconds: int,
+        histogram: Counter[int],
+        samples: int,
+        minimum_samples: int,
+    ) -> dict[str, int | float | None] | None:
+        for width in TIMELINE_EXTENDED_WINDOWS_SECONDS:
+            if width <= window_seconds:
+                continue
+            extra_seconds = range(second - width + 1, second - window_seconds + 1)
+            if samples + sum(len(self.latency_samples_by_second.get(t, ())) for t in extra_seconds) < minimum_samples:
+                continue
+            for t in extra_seconds:
+                histogram.update(self.latency_samples_by_second.get(t, ()))
+            p99, count = self._percentile(histogram, 0.99, minimum_samples)
+            return {"p99_ms": p99, "window_seconds": width, "samples": count}
+        return None
+
     def summary(
         self,
         threshold_ms: int | float | None,
@@ -344,6 +365,10 @@ class TimelineStats:
                 "p999_ms": p999,
                 "p999_samples": p999_samples,
             }
+            if p99 is None and p99_samples:
+                extended = self._extended_p99(second, window_seconds, histogram, p99_samples, p99_min_samples)
+                if extended is not None:
+                    point["p99_extended"] = extended
             points.append(point)
             exceeded = threshold_ms is not None and p99 is not None and p99 > threshold_ms
             if exceeded:

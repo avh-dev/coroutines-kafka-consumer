@@ -256,6 +256,15 @@ def render_target_timeline(
             *(second + 1 for series in flow.values() for second, _ in series),
             *(point["second"] + 1 for data in latency_data.values() for point in data.get("points", [])),
         ])
+    extended_by_topic = {
+        topic: [
+            (point["second"], extended) for point in data.get("points", [])
+            if 0 <= point["second"] <= observed_end
+            and (extended := point.get("p99_extended"))
+            and extended.get("p99_ms") is not None
+        ]
+        for topic, data in latency_data.items()
+    }
     total = max(1, observed_end)
     events = [event for event in chaos_events(target) if 0 <= event[0] <= observed_end]
     event_labels = events[:8]
@@ -280,10 +289,11 @@ def render_target_timeline(
             f'stroke="{color}"{pattern}/>'
         )
 
-    def trace(path: str, color: str, stroke_width: float = 1.8) -> str:
+    def trace(path: str, color: str, stroke_width: float = 1.8, *, dash: str = "") -> str:
+        pattern = f' stroke-dasharray="{dash}"' if dash else ""
         return (
             f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{stroke_width}" '
-            f'stroke-linecap="round" stroke-linejoin="round"/>'
+            f'stroke-linecap="round" stroke-linejoin="round"{pattern}/>'
         )
 
     def chaos_symbol(px: float, py: float, outcome: str) -> str:
@@ -368,6 +378,13 @@ def render_target_timeline(
             label(926, panel_title_y, "p99 above target", "legend-label"),
         ])
 
+    if any(extended_by_topic.values()):
+        key_y = panel_title_y + 17
+        body.extend([
+            line(content_left, key_y, content_left + 22, key_y, PUBLISHED, "4 3"),
+            label(content_left + 29, key_y + 4, "p99 with a longer window (15 or 30 s)", "legend-label"),
+        ])
+
     time_divisor, time_unit = (60, "min") if total >= 300 else (1, "s")
     tick = max(time_divisor, horizontal_tick_seconds(total, right - left))
     ticks = list(range(0, math.floor(total) + 1, tick))
@@ -404,6 +421,8 @@ def render_target_timeline(
             if 0 <= point["second"] <= observed_end
             and (value := point.get("p99_ms")) is not None and math.isfinite(value)
         ), default=0)
+        extended_peak = max((point["p99_ms"] / 1000 for _, point in extended_by_topic[topic]), default=0)
+        peak = max(peak, extended_peak)
         scale = (threshold, threshold / 2) if threshold > 0 and peak <= threshold else axis_scale(max(0.001, peak))
         body.append(label(left, top - 11, topic, "topic-title"))
         latency_axes[topic] = grid(top, topic_height, *scale)
@@ -493,14 +512,30 @@ def render_target_timeline(
             value = threshold / 1000
             body.append(line(left, y_latency(value), right, y_latency(value), THRESHOLD, "4 3"))
             body.append(label(right + 8, y_latency(value) + 4, f"Target {value:g} s"))
+        step = data.get("step_seconds") or 1
+        color = topic_palette(topic)[2]
         path = series_path(
             ((point["second"], None if point.get("p99_ms") is None else point["p99_ms"] / 1000)
              for point in data.get("points", []) if 0 <= point["second"] <= observed_end),
-            x, y_latency, step=data.get("step_seconds") or 1,
+            x, y_latency, step=step,
         )
         if path:
-            body.append(trace(path, topic_palette(topic)[2]))
-        else:
+            body.append(trace(path, color))
+        extended = extended_by_topic[topic]
+        if extended:
+            extended_path = series_path(
+                ((second, point["p99_ms"] / 1000) for second, point in extended), x, y_latency, step=step,
+            )
+            body.extend(['<g data-series="p99-extended">', trace(extended_path, color, dash="4 3")])
+            for second, point in extended:
+                p99_seconds = point["p99_ms"] / 1000
+                body.append(
+                    f'<circle cx="{x(second):.2f}" cy="{y_latency(p99_seconds):.2f}" r="3" fill="transparent" pointer-events="all">'
+                    f'<title>{second:g} s · p99 {p99_seconds:g} s · {point["window_seconds"]} s window · '
+                    f'{point["samples"]:,} samples</title></circle>'
+                )
+            body.append("</g>")
+        if not path and not extended:
             message = "Insufficient p99 samples" if data.get("points") else "No topic audit timeline"
             if any(
                 config.get("kafka_topic") == topic and config.get("processing_mode") == "DISABLED"
