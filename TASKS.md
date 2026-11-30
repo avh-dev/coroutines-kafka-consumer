@@ -581,6 +581,7 @@
 | [INFRA-373](#infra-373) | Restructure experiment reports around comparable highlights and portable evidence. | DONE |
 | [INFRA-374](#infra-374) | Compact the planned load diagram and align its typography with the topology. | DONE |
 | [INFRA-375](#infra-375) | Group the results timeline into panels and identify each metric source. | DONE |
+| [INFRA-376](#infra-376) | Indent the per-topic E2E breakdown in report Highlights. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7307,3 +7308,12 @@ Passed 252 internal-lab, 97 AWS, and 20 shared report and finalization tests.
 Place topic headings above wider latency plots. Scale p99 by topic and target, with the configured target as the upper axis bound when the series stays within it.
 Use a 20-second throughput average, round minute labels, and align the series keys with the plot edges.
 Before merge, passed 252 internal-lab, 97 AWS, and 51 shared report, dashboard, and finalization tests.
+
+<a id="infra-376"></a>
+### INFRA-376 - Indent the per-topic E2E breakdown
+
+_Date: 2026-11-30_
+
+Use indented, regular-weight topic labels under the aggregate E2E result in Highlights.
+Restore the audit-based temporal freshness breakdown for topics with drops in each measurement window and in the full run.
+Before merge, passed 252 internal-lab, 97 AWS, and 20 shared report and finalization tests.

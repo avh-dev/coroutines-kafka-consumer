@@ -2739,7 +2739,8 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertLess(markdown.index("### End-to-end latency targets"), markdown.index("## Results"))
         self.assertIn("≤ 2,000 ms", markdown)
         highlights = markdown.split("### Highlights", 1)[1].split("## Results timeline", 1)[0]
-        self.assertIn('<strong>order.events.v1</strong><span class="metric-source', highlights)
+        topic_row = '<span class="topic-breakdown">order.events.v1</span><span class="metric-source'
+        self.assertLess(highlights.index("Messages above E2E target"), highlights.index(topic_row))
         self.assertNotIn("2,000 ms", highlights)
         self.assertIn("1 detected interval · 15 s<br>partial audit coverage", markdown)
         self.assertIn("2.3519 vCPU·h", markdown)
@@ -3055,6 +3056,15 @@ class ExperimentReportTest(unittest.TestCase):
                 outputs = generate_experiment_reports(summary_path, root / "lab")
             markdown = outputs[0].read_text(encoding="utf-8")
             self.assertIn("freshness-first drops", markdown)
+            window = markdown.split("### max-load window", 1)[1].split("### Full run", 1)[0]
+            self.assertLess(window.index('class="topic-name">cauldron.events.v1'), window.index("Temporal freshness"))
+            self.assertRegex(window, r'Maximum completed gap &gt; 1 s<span[^>]*>A</span></th><td>10</td>')
+            model = yaml.safe_load(outputs[0].with_name("report-model.yaml").read_text(encoding="utf-8"))
+            model["targets"][0]["measurement_windows"][0]["topic_evidence"]["cauldron.events.v1"]["dropped"] = 0
+            no_window_drops = render_markdown(ExperimentReport.from_dict(model))
+            window, full_run = no_window_drops.split("### max-load window", 1)[1].split("### Full run", 1)
+            self.assertNotIn("Temporal freshness", window)
+            self.assertIn("Maximum completed gap &gt; 1 s", full_run)
             markdown = self.render_diagnostics(outputs[0].parent)
             self.assertIn("Intentionally dropped", markdown)
             self.assertIn("6 · 0.600%", markdown)
