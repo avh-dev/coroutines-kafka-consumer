@@ -1446,6 +1446,7 @@ def load_profile_svg(report: ExperimentReport) -> str:
         cards_bottom += max(card_dimensions[index][1] for index in indexes) + LOAD_CARD_ROW_GAP
     if card_rows:
         cards_bottom -= LOAD_CARD_ROW_GAP
+    frame_bottom = math.ceil(cards_bottom + 16)
     legend_title = "Experiment events and stages"
     legend_padding = 12
     legend_title_width = estimated_text_width(legend_title, 15)
@@ -1455,20 +1456,19 @@ def load_profile_svg(report: ExperimentReport) -> str:
         item_width = 35 + estimated_text_width(label, LOAD_LEGEND_FONT_SIZE) + 18
         legend_entries.append((action, label, item_width))
     legend_rows: list[list[tuple[str, str, float]]] = []
-    legend_bottom = cards_bottom
+    legend_bottom = frame_bottom
     if legend_entries:
-        minimum_width = max(legend_title_width, *(entry[2] for entry in legend_entries))
-        legend_x = min(card_x_positions[0], width - card_inset - minimum_width - 2 * legend_padding)
-        available_width = width - card_inset - legend_x - 2 * legend_padding
+        legend_x = LOAD_FRAME_INSET
+        available_width = width - 2 * (LOAD_FRAME_INSET + legend_padding)
         for entry in legend_entries:
             if not legend_rows or sum(item[2] for item in legend_rows[-1]) + entry[2] > available_width + 0.01:
                 legend_rows.append([])
             legend_rows[-1].append(entry)
         legend_width = max(legend_title_width, *(sum(item[2] for item in row) for row in legend_rows)) + 2 * legend_padding
-        legend_top = cards_bottom + 14
+        legend_top = frame_bottom + 12
         legend_height = 40 + len(legend_rows) * 34
         legend_bottom = legend_top + legend_height
-    height = math.ceil(legend_bottom + 24)
+    height = legend_bottom + LOAD_FRAME_INSET
 
     def y(tps: float) -> float:
         return top + plot_height * (1 - tps / axis_max_tps)
@@ -1498,7 +1498,7 @@ def load_profile_svg(report: ExperimentReport) -> str:
         ".legend-title{font-size:15px}.table-head,.table-cell{font-size:13px}"
         "</style>",
         f'<rect data-boundary="load-profile" x="{LOAD_FRAME_INSET}" y="{LOAD_FRAME_INSET}" '
-        f'width="{width-2*LOAD_FRAME_INSET}" height="{height-2*LOAD_FRAME_INSET}" '
+        f'width="{width-2*LOAD_FRAME_INSET}" height="{frame_bottom-LOAD_FRAME_INSET}" '
         'rx="14" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>',
         f'<rect data-load-plot="background" x="{left}" y="{top}" '
         f'width="{plot_width}" height="{plot_height}" fill="white"/>',

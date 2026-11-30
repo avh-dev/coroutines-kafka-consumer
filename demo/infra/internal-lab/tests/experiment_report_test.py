@@ -1015,7 +1015,11 @@ class ExperimentReportTest(unittest.TestCase):
 
         legend = root.find(f'{namespace}g[@data-event-legend="true"]')
         legend_frame = legend.find(f"{namespace}rect")
-        self.assertEqual(frame.attrib["x"], legend_frame.attrib["x"])
+        profile_frame = root.find(f'{namespace}rect[@data-boundary="load-profile"]')
+        profile_bottom = float(profile_frame.attrib["y"]) + float(profile_frame.attrib["height"])
+        self.assertEqual(float(profile_frame.attrib["x"]), float(legend_frame.attrib["x"]))
+        self.assertGreater(float(legend_frame.attrib["y"]), profile_bottom)
+        self.assertLess(float(legend_frame.attrib["y"]) + float(legend_frame.attrib["height"]), float(root.attrib["height"]))
         self.assertEqual("#fffbeb", legend_frame.attrib["fill"])
         self.assertEqual("#64748b", legend_frame.attrib["stroke"])
         self.assertGreater(float(legend_frame.attrib["y"]), float(frame.attrib["y"]) + float(frame.attrib["height"]))
@@ -1576,6 +1580,47 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("20 s average", long_svg)
         self.assertIn("p99 · seconds · 5 s window", long_svg)
         self.assertNotIn("Planned load", long_svg)
+
+    def test_results_timeline_aligns_pods_to_peak_and_keeps_highest_count_visible(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+        first = report.targets[0]
+        first.test_definition.update(
+            load_duration_seconds=150,
+            load_profile="0 -> (1m, ramp) -> 100 -> (1m, steady) -> 100 -> (30s, cooldown) -> 0",
+        )
+        first.audit_timeline = {
+            "observed_until_second": 150,
+            "points": [
+                {"second": second, "published": 1000 if second < 120 else 100, "processed": 500}
+                for second in range(150)
+            ],
+        }
+        second = deepcopy(first)
+        stale = deepcopy(first)
+        report.targets.extend([second, stale])
+        for target, pods in ((first, 4), (second, 8)):
+            target.time_series = {"application_ready_replicas": [
+                {"at_seconds": 115, "value": pods},
+                {"at_seconds": 120, "value": pods * 2},
+            ]}
+        stale.time_series = {"application_ready_replicas": [{"at_seconds": 110, "value": 4}]}
+        ns = {"svg": "http://www.w3.org/2000/svg"}
+        svgs = list(results_timeline_svgs(report).values())
+        for pods, svg in zip((4, 8), svgs[:2], strict=True):
+            document = ET.fromstring(svg)
+            panel = document.find('svg:rect[@data-plot-background="true"]', ns)
+            published = document.find('svg:g[@data-series="published"]/svg:path', ns)
+            worker = document.find('svg:g[@data-series="worker-pods"]', ns)
+            published_y = published.get("d").split(",", 1)[1].split("h", 1)[0]
+            worker_start, worker_end = worker.find("svg:path", ns).get("d").split("V")
+            self.assertEqual(published_y, worker_start.split(",", 1)[1].split("h", 1)[0])
+            self.assertGreaterEqual(float(worker_end), float(panel.get("y")))
+            self.assertIn(f"{pods} pods before 120 s align with 1,000.00 msg/s", worker.findtext("svg:title", namespaces=ns))
+        self.assertNotIn("align with", svgs[2])
 
     def test_flow_average_resets_at_gaps_and_drain_uses_raw_events(self) -> None:
         raw = [{"second": seconds, "published": 20 if not seconds else 0, "processed": 0} for seconds in range(22)]
