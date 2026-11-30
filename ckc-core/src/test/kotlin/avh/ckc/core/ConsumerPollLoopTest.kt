@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CompletableDeferred
@@ -568,6 +569,45 @@ class ConsumerPollLoopTest {
 
     @Nested
     inner class AT_LEAST_ONCE_NO_ORDERING {
+
+        @Test
+        fun `when loading a committed position times out then close cannot reset the group offset`() = runBlocking {
+            val listener = AtomicReference<ConsumerRebalanceListener?>()
+            val groupOffset = AtomicLong(42L)
+            val revokedOnClose = AtomicBoolean(false)
+            val fixture = PollLoopFixture(
+                processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
+                workChannelCapacity = 1,
+                listenerRef = listener,
+                committedOffsets = mapOf(TopicPartition("topic-a", 0) to OffsetAndMetadata(groupOffset.get())),
+                pollAnswer = { emptyRecords() }
+            )
+            whenever(fixture.consumer.committed(setOf(fixture.topicPartition)))
+                .thenThrow(org.apache.kafka.common.errors.TimeoutException("could not load group offset"))
+            doAnswer { invocation ->
+                val offsets = invocation.getArgument<Map<TopicPartition, OffsetAndMetadata>>(0)
+                groupOffset.set(offsets.getValue(fixture.topicPartition).offset())
+                null
+            }.whenever(fixture.consumer).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>(), any<Duration>())
+            doAnswer {
+                revokedOnClose.set(true)
+                checkNotNull(listener.get()).onPartitionsRevoked(listOf(fixture.topicPartition))
+                null
+            }.whenever(fixture.consumer).close()
+
+            val job = fixture.start()
+            try {
+                withTimeout(2_000) { job.join() }
+                assertTrue(job.isCancelled)
+                assertTrue(revokedOnClose.get())
+                assertEquals(42L, groupOffset.get())
+                verify(fixture.consumer, never()).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>(), any<Duration>())
+            } finally {
+                job.cancel()
+                job.join()
+                fixture.loop.releaseResources()
+            }
+        }
 
         @Test
         fun `when revoke discards a stashed rejected record then handoff is suppressed`() = runBlocking {

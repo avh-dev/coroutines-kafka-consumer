@@ -110,6 +110,7 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
         var envelopeToSend: Envelope<K, V>? = null
         var replacedRecord: ConsumerRecord<K, V>? = null
         var dropIncoming = false
+        var assigned = false
         var accepting = false
 
         // All per-key transitions happen under ConcurrentHashMap.compute() so admission, replacement,
@@ -117,26 +118,33 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
         states.compute(key) { _, current ->
             if (!acceptingRecords.get()) return@compute current
             accepting = true
-            val state = current ?: KeyState()
-            val queued = state.queued
-            if (queued != null) {
-                replacedRecord = queued.record
-                queued.record = record
-                state
-            } else if (admissionBudget.tryAcquire()) {
-                val envelope = Envelope(key, record)
-                state.queued = envelope
-                if (!state.inFlight) {
-                    envelopeToSend = envelope
+            var next = current
+            assigned = processedRecordTracker.admitToQueue(record) {
+                val state = current ?: KeyState()
+                val queued = state.queued
+                when {
+                    queued != null -> {
+                        replacedRecord = queued.record
+                        queued.record = record
+                        next = state
+                    }
+                    admissionBudget.tryAcquire() -> {
+                        val envelope = Envelope(key, record)
+                        state.queued = envelope
+                        if (!state.inFlight) envelopeToSend = envelope
+                        next = state
+                    }
+                    else -> dropIncoming = true
                 }
-                state
-            } else {
-                dropIncoming = true
-                current
             }
+            next
         }
 
         if (!accepting) return false
+        if (!assigned) {
+            abandonQueuedRecord(record)
+            return true
+        }
         replacedRecord?.let {
             if (processedRecordTracker.hasCurrentAssignment(it)) {
                 metrics.onRecordDropped(it, RecordDropReason.REPLACED_BY_NEWER_KEY_RECORD)

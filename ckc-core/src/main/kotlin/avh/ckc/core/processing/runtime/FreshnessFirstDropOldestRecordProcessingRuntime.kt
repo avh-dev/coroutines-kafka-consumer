@@ -51,17 +51,21 @@ internal class FreshnessFirstDropOldestRecordProcessingRuntime<K, V>(
     private var closed = false
 
     override fun enqueueWork(record: ConsumerRecord<K, V>): Boolean {
-        val waiter: CancellableContinuation<ConsumerRecord<K, V>?>?
-        val evicted = synchronized(queue) {
+        var waiter: CancellableContinuation<ConsumerRecord<K, V>?>? = null
+        var evicted: ConsumerRecord<K, V>? = null
+        val assigned = synchronized(queue) {
             if (closed) return false
-            waiter = waitingWorkers.removeFirstOrNull()
-            if (waiter == null) {
-                val oldest = if (queue.size == workChannelCapacity) queue.removeFirst() else null
-                queue.addLast(record)
-                oldest
-            } else {
-                null
+            processedRecordTracker.admitToQueue(record) {
+                waiter = waitingWorkers.removeFirstOrNull()
+                if (waiter == null) {
+                    if (queue.size == workChannelCapacity) evicted = queue.removeFirst()
+                    queue.addLast(record)
+                }
             }
+        }
+        if (!assigned) {
+            discardQueuedWork(record)
+            return true
         }
         waiter?.deliver(record)
         evicted?.let { oldest ->

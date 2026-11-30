@@ -107,6 +107,7 @@ internal class PartitionState(
     fun acceptedRecordsPendingCommit(): Long = acceptedRecordsSinceCommit
 
     fun advanceAndGetCommitData(forceMetadata: Boolean = false): OffsetCommitData? {
+        if (!initialized) return null
         offsetTracker.advanceProcessedFrontier()
         val offset = offsetTracker.lastProcessedOffset
         if (offset <= lastCommittedOffset && !forceMetadata) return null
@@ -122,6 +123,7 @@ internal class PartitionState(
 
     /** Returns the latest accepted position without depending on processing completion. */
     fun getAcceptedCommitData(): OffsetCommitData? {
+        if (!initialized) return null
         if (latestAcceptedOffset <= lastCommittedOffset) return null
         return OffsetCommitData(
             offset = latestAcceptedOffset,
@@ -184,15 +186,23 @@ internal class PartitionState(
         offsetTracker.isProcessed(offset)
 
     /** Closes admission for this assignment before revoke/loss cleanup begins. */
-    @Synchronized
     fun revoke() {
-        accepting = false
+        synchronized(this) { accepting = false }
+        // A resumed worker may finish through the queue while an admission waits on this monitor.
         revokeSignal.complete(Unit)
     }
 
     @Synchronized
     fun currentLease(): PartitionLease? =
         lease.takeIf { accepting }
+
+    /** Serializes queue admission with the point that closes this assignment. */
+    @Synchronized
+    fun mutateQueueWhileAssigned(mutate: () -> Unit): Boolean {
+        if (!accepting) return false
+        mutate()
+        return true
+    }
 
     /** Atomically validates ownership and registers the whole processing pipeline as in-flight. */
     @Synchronized

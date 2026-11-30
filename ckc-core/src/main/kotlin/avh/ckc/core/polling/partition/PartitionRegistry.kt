@@ -151,6 +151,12 @@ internal class PartitionRegistry(
         return lease.state.currentLease() != null
     }
 
+    fun admitToQueue(record: ConsumerRecord<*, *>, enqueue: () -> Unit): Boolean {
+        if (terminal) return false
+        val lease = synchronized(recordLeases) { recordLeases[record] } ?: return false
+        return lease.state.mutateQueueWhileAssigned(enqueue)
+    }
+
     fun finish(record: ConsumerRecord<*, *>) {
         val lease = synchronized(recordLeases) {
             activeJobs.remove(record)

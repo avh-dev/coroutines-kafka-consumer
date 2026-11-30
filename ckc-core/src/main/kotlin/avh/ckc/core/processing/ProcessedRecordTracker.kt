@@ -16,6 +16,12 @@ internal interface ProcessedRecordTracker {
 
     fun hasCurrentAssignment(record: ConsumerRecord<*, *>): Boolean = true
 
+    /** Mutates the queue only while this record's original assignment accepts work. */
+    fun admitToQueue(record: ConsumerRecord<*, *>, enqueue: () -> Unit): Boolean {
+        enqueue()
+        return true
+    }
+
     fun <K, V> finish(record: ConsumerRecord<K, V>) = Unit
 
     /** Releases ownership bookkeeping when the record leaves a queue without ever starting. */
@@ -61,6 +67,9 @@ internal class PartitionProcessedRecordTracker(
 
     override fun hasCurrentAssignment(record: ConsumerRecord<*, *>): Boolean =
         partitionRegistry.hasCurrentAssignment(record)
+
+    override fun admitToQueue(record: ConsumerRecord<*, *>, enqueue: () -> Unit): Boolean =
+        partitionRegistry.admitToQueue(record, enqueue)
 
     override fun <K, V> finish(record: ConsumerRecord<K, V>) = partitionRegistry.finish(record)
 

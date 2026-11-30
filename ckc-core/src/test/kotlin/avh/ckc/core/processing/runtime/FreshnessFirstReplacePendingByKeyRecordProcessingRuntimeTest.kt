@@ -40,6 +40,38 @@ import kotlin.time.Duration.Companion.seconds
 
 class FreshnessFirstReplacePendingByKeyRecordProcessingRuntimeTest {
     @Test
+    fun `when old owner emits after new owner queued the same key then the new record is processed`() = runBlocking {
+        val partition = TopicPartition("topic-a", 0)
+        val registry = PartitionRegistry(tracksProcessedOffsets = false)
+        val old = registry.onPartitionsAssigned(listOf(partition)).single().apply { init(16L) }
+        val metrics = RecordingMetrics<String, String>()
+        val runtime = freshnessByKeyRuntime(
+            workerConcurrency = 1,
+            workChannelCapacity = 1,
+            metrics = metrics,
+            handler = KafkaRecordHandler {},
+            tracker = PartitionProcessedRecordTracker(registry, trackOffsets = false)
+        )
+        val late = typedTestRecord(offset = 16L)
+        registry.observe(late, observeOffset = false, acceptOffset = true)
+
+        val current = registry.onPartitionsAssigned(listOf(partition)).single().apply { init(16L) }
+        old.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED)
+        val newRecord = typedTestRecord(offset = 17L)
+        registry.observe(newRecord, observeOffset = false, acceptOffset = true)
+        assertTrue(runtime.tryEmit(newRecord))
+        current.markCommitted(newRecord.offset())
+        assertTrue(runtime.tryEmit(late))
+
+        runtime.start { throw AssertionError(it) }
+        withTimeout(2_000) { runtime.stop() }
+
+        assertEquals(listOf(newRecord), metrics.processed.map { it.record })
+        assertEquals(listOf(late), metrics.handedOff.map { it.record })
+        assertTrue(metrics.dropped.isEmpty())
+    }
+
+    @Test
     fun `when initial send fails after concurrent replacement then cleanup reports the accepted successor`() = runBlocking {
         val partition = TopicPartition("topic-a", 0)
         val registry = PartitionRegistry(tracksProcessedOffsets = false)

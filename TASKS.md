@@ -7355,3 +7355,5 @@ Cover accepted and unobserved stash records, interrupted retries, canceled handl
 Passed 247 core, 161 warm-up, 65 Spring Boot starter, 121 demo, and 35 audit analyzer tests.
 After review, isolate commits, cancellation, and cleanup by poll-loop assignment. Audit the current queued record when the first send loses a race with a replacement and channel close. Distinguish actual buffer eviction from cancellation during worker handoff.
 Passed 252 core and 161 warm-up tests, plus four Kafka integration tests for freshness-first and rebalance.
+After the second review, exclude uninitialized partitions from commits and serialize queue mutation with revocation of the incoming record’s assignment.
+Passed 255 core tests, 161 warm-up tests, and four Kafka integration tests.

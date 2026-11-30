@@ -19,6 +19,49 @@ import org.junit.jupiter.api.Test
 
 class FreshnessFirstDropOldestRecordProcessingRuntimeTest {
     @Test
+    fun `when old owner emits into full buffer then the new owner keeps its record`() {
+        val dispatcher = StandardTestDispatcher()
+        val parent = Job()
+        val partition = TopicPartition("topic-a", 0)
+        val registry = PartitionRegistry(tracksProcessedOffsets = false)
+        val old = registry.onPartitionsAssigned(listOf(partition)).single().apply { init(16L) }
+        val metrics = RecordingMetrics<String, String>()
+        val runtime = FreshnessFirstDropOldestRecordProcessingRuntime(
+            workerConcurrency = 1,
+            workChannelCapacity = 1,
+            freshnessMaxRecordAge = null,
+            processingDispatcher = dispatcher,
+            scope = CoroutineScope(parent + dispatcher),
+            metrics = metrics,
+            handler = KafkaRecordHandler {},
+            retryPolicy = RetryPolicy.none(),
+            processingFailureHandler = ProcessingFailureHandler.skip(),
+            recordProcessingContext = null,
+            processedRecordTracker = PartitionProcessedRecordTracker(registry, trackOffsets = false)
+        )
+        val late = typedTestRecord(offset = 16L)
+        registry.observe(late, observeOffset = false, acceptOffset = true)
+
+        val current = registry.onPartitionsAssigned(listOf(partition)).single().apply { init(16L) }
+        old.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED)
+        val newRecord = typedTestRecord(offset = 17L)
+        registry.observe(newRecord, observeOffset = false, acceptOffset = true)
+        assertTrue(runtime.tryEmit(newRecord))
+        current.markCommitted(newRecord.offset())
+        assertTrue(runtime.tryEmit(late))
+
+        runtime.start { throw AssertionError(it) }
+        dispatcher.scheduler.runCurrent()
+        runtime.close(null)
+        dispatcher.scheduler.runCurrent()
+
+        assertEquals(listOf(newRecord), metrics.processed.map { it.record })
+        assertEquals(listOf(late), metrics.handedOff.map { it.record })
+        assertTrue(metrics.dropped.isEmpty())
+        assertEquals(0, runtime.stateSnapshot().workQueueSize)
+    }
+
+    @Test
     fun `when a signaled worker is cancelled before resuming then its record follows the commit outcome`() {
         for (committed in listOf(false, true)) {
             val dispatcher = StandardTestDispatcher()
