@@ -7,11 +7,11 @@ from typing import Any
 
 from .model import ExperimentReport, TargetReport
 from .prometheus import report_time_series_step
-from .svg import esc, horizontal_tick_seconds, nice_step, svg_document
+from .svg import esc, estimated_text_width, horizontal_tick_seconds, nice_step, svg_document
 from .theme import TOPIC_PALETTE, topic_palette
 
 
-THROUGHPUT_WINDOW_SECONDS = 15
+THROUGHPUT_WINDOW_SECONDS = 20
 PUBLISHED = "#1d4ed8"
 PROCESSED = "#047857"
 REPLICAS = "#7e22ce"
@@ -117,20 +117,6 @@ def axis_scale(maximum: float, ticks: int = 3) -> tuple[float, float]:
     return max(step, math.ceil(maximum / step) * step), step
 
 
-def timeline_method(report: ExperimentReport) -> str:
-    windows = {
-        data["window_seconds"]
-        for target in report.targets for topic in TOPIC_PALETTE
-        if (data := topic_timeline(target, topic)).get("points") and data.get("window_seconds")
-    }
-    latency_window = " / ".join(f"{window:g} s" for window in sorted(windows))
-    return (
-        f"Throughput · {THROUGHPUT_WINDOW_SECONDS} s average"
-        f"   |   E2E latency p99{f' · {latency_window} window' if latency_window else ''}"
-        " by successful completion time"
-    )
-
-
 def drain_description(target: TargetReport) -> str | None:
     points = target.audit_timeline.get("points", [])
     published = max((point["second"] for point in points if point.get("published")), default=None)
@@ -169,16 +155,9 @@ def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:
     pod_max = max([1, *(math.ceil(point["value"]) for series, _ in replica_data for point in series)])
     pod_step = max(1, math.ceil(nice_step(pod_max, target_ticks=4)))
     pod_scale = (math.ceil(pod_max / pod_step) * pod_step, pod_step)
-    topic_scales = {}
-    for topic in topics:
-        timelines = [topic_timeline(target, topic) for target in report.targets]
-        topic_scales[topic] = axis_scale(max([
-            1, *(data.get("threshold_ms") or 0 for data in timelines),
-            *(point.get("p99_ms") or 0 for data in timelines for point in data.get("points", [])),
-        ]) / 1000)
     return {
         timeline_filename(index): render_target_timeline(
-            target, flow, flow_scale, replicas, ready, pod_scale, topic_scales,
+            target, flow, flow_scale, replicas, ready, pod_scale, topics,
         )
         for index, (target, flow, (replicas, ready)) in enumerate(
             zip(report.targets, flows, replica_data, strict=True)
@@ -193,24 +172,37 @@ def render_target_timeline(
     worker_points: list[dict[str, Any]],
     ready: bool,
     pod_scale: tuple[int, int],
-    topic_scales: dict[str, tuple[float, float]],
+    topics: list[str],
 ) -> str:
-    width, left, right = 1100, 190, 1010
-    flow_top, flow_height = 86, 220
-    first_topic = flow_top + flow_height + 27
-    bottom = first_topic + 89 * len(topic_scales)
+    width, left, right = 1100, 100, 996
+    panel_inset, content_left = 8, 24
+    flow_panel_top, flow_top, flow_height = 8, 96, 220
+    flow_bottom = flow_top + flow_height
+    latency_panel_top = flow_bottom + 30
+    topic_height, topic_spacing = 114, 156
+    first_topic = latency_panel_top + 80
+    topic_tops = {topic: first_topic + row * topic_spacing for row, topic in enumerate(topics)}
+    latency_data = {topic: topic_timeline(target, topic) for topic in topics}
+    plot_regions = [(flow_top, flow_height), *((top, topic_height) for top in topic_tops.values())]
+    bottom = max(top + plot_height for top, plot_height in plot_regions)
+    latency_panel_bottom = bottom + 58
     observed_end = target.audit_timeline.get("observed_until_second")
     if observed_end is None:
         observed_end = max([
             0, *(point["at_seconds"] for point in worker_points),
             *(second + 1 for series in flow.values() for second, _ in series),
-            *(point["second"] + 1 for topic in topic_scales
-              for point in topic_timeline(target, topic).get("points", [])),
+            *(point["second"] + 1 for data in latency_data.values() for point in data.get("points", [])),
         ])
     total = max(1, observed_end)
     events = [event for event in chaos_events(target) if 0 <= event[0] <= observed_end]
     event_labels = events[:8]
-    height = bottom + 43 + 17 * (math.ceil(len(event_labels) / 2) + (len(events) > len(event_labels)))
+    event_rows = math.ceil(len(event_labels) / 2)
+    events_top = latency_panel_bottom + 25
+    height = latency_panel_bottom + panel_inset
+    if events:
+        height = events_top + event_rows * 23 + 16
+        if len(events) > len(event_labels):
+            height += 23
 
     def x(second: float) -> float:
         return left + (right - left) * second / total
@@ -238,62 +230,137 @@ def render_target_timeline(
         fill = color if outcome in {"Applied", "Recovered"} else "white"
         return f'<path d="M{px:.2f},{py - 5}l5,5 -5,5 -5,-5z" fill="{fill}" stroke="{color}"/>'
 
-    body = [f'<rect width="{width}" height="{height}" fill="white" rx="12"/>']
-    for px, color, name in (
-        (22, PUBLISHED, "Published"), (151, PROCESSED, "Successfully processed"),
-        (355, REPLICAS, "Worker pods"), (485, THRESHOLD, "E2E target / p99 above target"),
+    badge_radius, badge_gap = 9, 4
+
+    def source_badge(px: float, py: float, source: str) -> str:
+        letter, meaning, fill, border = (
+            ("A", "Audit records", "#eff6ff", "#93c5fd") if source == "audit"
+            else ("P", "Prometheus", "#fff7ed", "#fdba74")
+        )
+        return (
+            f'<g data-metric-source="{source}"><title>{meaning}</title>'
+            f'<circle cx="{px:.2f}" cy="{py:.2f}" r="{badge_radius}" fill="{fill}" stroke="{border}"/>'
+            f'{label(px, py + 4, letter, f"source-{source}", "middle")}</g>'
+        )
+
+    swatch_width, swatch_gap = 22, 7
+
+    def series_key_width(name: str) -> float:
+        return swatch_width + swatch_gap + estimated_text_width(name, 14) * 0.9 + badge_gap + 2 * badge_radius
+
+    def series_key(px: float, py: float, name: str, color: str, source: str) -> list[str]:
+        name_x = px + swatch_width + swatch_gap
+        badge_x = px + series_key_width(name) - badge_radius
+        name_width = badge_x - badge_radius - badge_gap - name_x
+        return [
+            trace(f"M{px:.2f},{py}h{swatch_width}", color, 2.2),
+            f'<text class="legend-label" x="{name_x:.2f}" y="{py + 5:.2f}" '
+            f'textLength="{name_width:.2f}" lengthAdjust="spacing">{esc(name)}</text>',
+            source_badge(badge_x, py, source),
+        ]
+
+    body = [
+        "<style>"
+        ".panel-title{font-size:22px;font-weight:650;fill:#1e3a5f}"
+        ".topic-title{font-size:16px;font-weight:650;fill:#1e3a5f}"
+        ".legend-title{font-size:15px;font-weight:600;fill:#1e3a5f}"
+        ".legend-label,.axis-label{font-size:14px;fill:#475569}"
+        ".source-audit,.source-prometheus{font-size:12px;font-weight:700}"
+        ".source-audit{fill:#1d4ed8}.source-prometheus{fill:#c2410c}"
+        "</style>",
+        f'<rect data-panel="throughput" x="{panel_inset}" y="{flow_panel_top}" width="{width - 2 * panel_inset}" '
+        f'height="{flow_bottom - flow_panel_top + 16}" rx="12" fill="#edf4fc" stroke="#b5c8e3"/>',
+        f'<rect data-panel="latency" x="{panel_inset}" y="{latency_panel_top}" width="{width - 2 * panel_inset}" '
+        f'height="{latency_panel_bottom - latency_panel_top}" rx="12" fill="#f0f5f9" stroke="#b5c8e3"/>',
+        label(content_left, flow_panel_top + 30, "Throughput", "panel-title"),
+        label(179, flow_panel_top + 30, f"{THROUGHPUT_WINDOW_SECONDS} s average", "legend-label"),
+        label(left - 9, flow_top - 11, "msg/s", "legend-label", "end"),
+    ]
+    for px, color, name, source in (
+        (left, PUBLISHED, "Published", "audit"),
+        (left + series_key_width("Published") + 25, PROCESSED, "Successfully processed", "audit"),
+        (right - series_key_width("Application pods"), REPLICAS, "Application pods", "prometheus"),
     ):
-        body.extend((trace(f"M{px},23h20", color, 2.2), label(px + 27, 27, name, "legend-label")))
+        body.extend(series_key(px, flow_panel_top + 56, name, color, source))
 
-    def grid(top: float, panel_height: float, maximum: float, step: float) -> Callable[[float], float]:
+    panel_title_y = latency_panel_top + 30
+    windows = sorted({
+        data["window_seconds"] for data in latency_data.values() if data.get("points") and data.get("window_seconds")
+    })
+    windows_label = " / ".join(f"{window:g} s" for window in windows)
+    latency_note = "p99 · seconds" + (f" · {windows_label} window" if windows_label else "")
+    latency_title = "End-to-end latency"
+    latency_title_end = content_left + estimated_text_width(latency_title, 22) * 0.93
+    latency_badge_x = latency_title_end + badge_gap + badge_radius
+    body.extend([
+        label(latency_title_end, panel_title_y, latency_title, "panel-title", "end"),
+        source_badge(latency_badge_x, panel_title_y - 7, "audit"),
+        label(latency_badge_x + 19, panel_title_y, latency_note, "legend-label"),
+    ])
+    if any(data.get("threshold_ms") is not None for data in latency_data.values()):
+        body.extend([
+            line(772, panel_title_y - 5, 794, panel_title_y - 5, THRESHOLD, "4 3"),
+            label(802, panel_title_y, "E2E target", "legend-label"),
+            f'<circle cx="916" cy="{panel_title_y-5}" r="3" fill="{THRESHOLD}"/>',
+            label(926, panel_title_y, "p99 above target", "legend-label"),
+        ])
+
+    time_divisor, time_unit = (60, "min") if total >= 300 else (1, "s")
+    tick = max(time_divisor, horizontal_tick_seconds(total, right - left))
+    ticks = list(range(0, math.floor(total) + 1, tick))
+    if total != ticks[-1]:
+        same_label = round(total / time_divisor) == round(ticks[-1] / time_divisor)
+        if len(ticks) > 1 and (total - ticks[-1] < tick * 0.45 or same_label):
+            ticks.pop()
+        ticks.append(total)
+
+    def grid(top: float, plot_height: float, maximum: float, step: float) -> Callable[[float], float]:
         def y(value: float) -> float:
-            return top + panel_height * (1 - value / maximum)
+            return top + plot_height * (1 - value / maximum)
 
+        body.append(
+            f'<rect data-plot-background="true" x="{left}" y="{top}" width="{right-left}" height="{plot_height}" '
+            'rx="3" fill="white" stroke="#dbe5f0"/>'
+        )
+        for second in ticks:
+            px = x(second)
+            body.append(line(px, top, px, top + plot_height, "#e2e8f0"))
         for index in range(round(maximum / step) + 1):
             value = index * step
             body.append(line(left, y(value), right, y(value), "#e2e8f0"))
-            body.append(label(left - 8, y(value) + 4, f"{value:,.4f}".rstrip("0").rstrip("."), anchor="end"))
+            body.append(label(left - 9, y(value) + 5, f"{value:,.4f}".rstrip("0").rstrip("."), anchor="end"))
         return y
 
-    tick = horizontal_tick_seconds(total, right - left)
-    ticks = list(range(0, math.floor(total) + 1, tick))
-    if total != ticks[-1]:
-        if len(ticks) > 1 and total - ticks[-1] < tick * 0.45:
-            ticks.pop()
-        ticks.append(total)
-    for second in ticks:
-        body.append(line(x(second), flow_top, x(second), bottom, "#e2e8f0"))
-        body.append(label(x(second), bottom + 17, f"{second:,.0f} s", anchor="middle"))
-    body.append(line(left, bottom, right, bottom, "#94a3b8"))
-    body.append(label((left + right) / 2, bottom + 32, "Elapsed time from target start", anchor="middle"))
-
-    last_publish = max(
-        (point["second"] for point in target.audit_timeline.get("points", []) if point.get("published")),
-        default=None,
-    )
-    if events:
-        body.append(label(22, 48, "Chaos", "legend-title"))
-        outcomes = [status for status in CHAOS_COLORS if any(event[1] == status for event in events)]
-        for index, outcome in enumerate(outcomes):
-            px = 86 + 110 * index
-            body.extend((chaos_symbol(px, 44, outcome), label(px + 11, 48, outcome, "legend-label")))
     y_flow = grid(flow_top, flow_height, *flow_scale)
-    body.append(label(22, flow_top + 13, "Throughput", "legend-title"))
-    body.append(label(22, flow_top + 31, "msg/s", "legend-label"))
-    if last_publish is not None and 0 <= last_publish <= observed_end:
-        px = x(last_publish)
-        body.extend([
-            f'<g data-event="last-publication"><title>Last publication · {last_publish:g} s</title>',
-            line(px, flow_top, px, bottom, "#64748b", "4 3"),
-            label(px - 4, flow_top - 5, "Last publication", anchor="end"),
-            "</g>",
-        ])
+    latency_axes = {}
+    for topic, data in latency_data.items():
+        top = topic_tops[topic]
+        threshold = (data.get("threshold_ms") or 0) / 1000
+        peak = max((
+            value / 1000 for point in data.get("points", [])
+            if 0 <= point["second"] <= observed_end
+            and (value := point.get("p99_ms")) is not None and math.isfinite(value)
+        ), default=0)
+        scale = (threshold, threshold / 2) if threshold > 0 and peak <= threshold else axis_scale(max(0.001, peak))
+        body.append(label(left, top - 11, topic, "topic-title"))
+        latency_axes[topic] = grid(top, topic_height, *scale)
+
+    body.append('<g data-time-axis="shared">')
+    for second in ticks:
+        value = f"{second / time_divisor:,.0f}" if time_unit == "min" else f"{second:,.2f}".rstrip("0").rstrip(".")
+        body.append(label(x(second), bottom + 24, value, anchor="middle"))
+    body.append(label((left + right) / 2, bottom + 45, f"Elapsed time · {time_unit}", anchor="middle"))
+    body.append("</g>")
+
+    def plot_markers(px: float, color: str, dash: str) -> list[str]:
+        return [line(px, top, px, top + plot_height, color, dash) for top, plot_height in plot_regions]
+
     for second, outcome, title in events:
-        px, py = x(second), flow_top
+        px = x(second)
         body.extend([
             f'<g data-event="{outcome}" data-second="{second:g}"><title>{esc(outcome)} · {esc(title)} · {second:g} s</title>',
-            line(px, py, px, bottom, CHAOS_COLORS[outcome], "3 4"),
-            chaos_symbol(px, py, outcome),
+            *plot_markers(px, CHAOS_COLORS[outcome], "3 4"),
+            chaos_symbol(px, flow_top, outcome),
             "</g>",
         ])
     has_flow = False
@@ -301,15 +368,15 @@ def render_target_timeline(
         path = series_path(((t, value) for t, value in flow[key] if 0 <= t <= observed_end), x, y_flow, step=1)
         if path:
             has_flow = True
-            body.append(f'<g data-series="{key}">{trace(path, color, weight)}</g>')
+            body.append(f'<g data-series="{key}" data-source="audit">{trace(path, color, weight)}</g>')
     if not has_flow:
         body.append(label(left + 10, flow_top + 19, "Audit throughput unavailable", "legend-label"))
 
     worker_points = [point for point in worker_points if 0 <= point["at_seconds"] <= observed_end]
     if worker_points:
         sample_step = report_time_series_step(target.test_definition.get("load_duration_seconds") or total)
-        source = "Ready worker pods · 30 s lookback" if ready else "Observed worker containers · 60 s lookback"
-        body.append(label(right, 65, f"{source} · {sample_step} s step", "legend-label", "end"))
+        source = "Ready application pods · 30 s lookback" if ready else "Observed application containers · 60 s lookback"
+        body.append(label(right + 8, flow_top - 11, "pods", "legend-label"))
         pod_max, pod_step = pod_scale
         for value in range(0, pod_max + 1, pod_step):
             body.append(label(right + 8, flow_top + flow_height * (1 - value / pod_max) + 4, value))
@@ -318,17 +385,17 @@ def render_target_timeline(
             x, lambda value: flow_top + flow_height * (1 - value / pod_max),
             step=sample_step, stepped=True,
         )
-        body.append(f'<g data-series="worker-pods">{trace(path, REPLICAS)}</g>')
+        body.append(
+            '<g data-series="worker-pods" data-source="prometheus">'
+            f'<title>{source} · {sample_step} s step</title>{trace(path, REPLICAS)}</g>'
+        )
     else:
-        body.append(label(right, 65, "Worker pod history unavailable", "legend-label", "end"))
+        body.append(label(right, flow_top - 11, "Application pod history unavailable", "legend-label", "end"))
 
-    for row, (topic, scale) in enumerate(topic_scales.items()):
-        panel_top = first_topic + row * 89
-        body.append(f'<g data-topic="{esc(topic)}">')
-        body.append(label(22, panel_top + 14, topic, "legend-title"))
-        body.append(label(22, panel_top + 32, "E2E latency p99 · s", "legend-label"))
-        y_latency = grid(panel_top, 65, *scale)
-        data = topic_timeline(target, topic)
+    for topic, data in latency_data.items():
+        panel_top = topic_tops[topic]
+        y_latency = latency_axes[topic]
+        body.append(f'<g data-topic="{esc(topic)}" data-source="audit">')
         for episode in data.get("episodes", []):
             start, end = max(0, episode["start_second"]), min(observed_end, episode["end_second"])
             if end <= start:
@@ -336,7 +403,7 @@ def render_target_timeline(
             peak = episode["peak_p99_ms"] / 1000
             body.append(
                 f'<rect x="{x(start):.2f}" y="{panel_top}" width="{x(end) - x(start):.2f}" '
-                f'height="65" fill="#fee2e2" opacity="0.65"><title>{start:g}–{end:g} s · '
+                f'height="{topic_height}" fill="#fee2e2" opacity="0.65"><title>{start:g}–{end:g} s · '
                 f'peak p99 {peak:g} s</title></rect>'
             )
             body.append(
@@ -369,14 +436,20 @@ def render_target_timeline(
             body.append(label(left + 10, panel_top + 24, message, "legend-label"))
         body.append("</g>")
 
-    for index, (second, outcome, title) in enumerate(event_labels):
-        px = 27 + 535 * (index % 2)
-        py = bottom + 49 + 17 * (index // 2)
-        text = f"{second:,.1f} s · {outcome} · {title}"
-        body.extend((
-            chaos_symbol(px, py - 4, outcome),
-            label(px + 12, py, text if len(text) <= 76 else text[:75] + "…", "legend-label"),
-        ))
-    if len(events) > len(event_labels):
-        body.append(label(22, height - 6, f"{len(events) - len(event_labels):,} more markers shown on the axis", "legend-label"))
+    if events:
+        body.append(label(content_left, events_top, "Chaos · event journal", "legend-title"))
+        for index, (second, outcome, title) in enumerate(event_labels):
+            px = content_left + 524 * (index % 2)
+            py = events_top + 23 + 23 * (index // 2)
+            text = f"{second:,.1f} s · {outcome} · {title}"
+            if estimated_text_width(text, 14) > 486:
+                while estimated_text_width(text + "…", 14) > 486:
+                    text = text[:-1]
+                text = text.rstrip() + "…"
+            body.extend((chaos_symbol(px + 5, py - 4, outcome), label(px + 17, py, text, "legend-label")))
+        if len(events) > len(event_labels):
+            body.append(label(
+                content_left, events_top + 23 + event_rows * 23,
+                f"{len(events) - len(event_labels):,} more markers shown on the timeline", "legend-label",
+            ))
     return svg_document(width, height, body, "Experiment results timeline")

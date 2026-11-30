@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from .model import ExperimentReport, TargetReport
-from .results_timeline import drain_description, timeline_filename, timeline_method
+from .results_timeline import THROUGHPUT_WINDOW_SECONDS, drain_description, timeline_filename
 from .theme import topic_palette
 from .warmup import RESOURCE_ROWS, WARMUP_PROFILE_KEYS
 
@@ -79,7 +79,9 @@ def report_methodology() -> list[str]:
     return [
         "## Methodology and artifacts",
         "",
-        "Audit throughput groups unique Kafka publications and first successful completions by their event time. Timeline throughput uses a trailing 15-second mean. Per-topic E2E latency p99 uses valid completion latencies in the saved rolling window and leaves gaps where the sample is insufficient.",
+        "Audit throughput groups unique Kafka publications and first successful completions by their event time. "
+        f"Timeline throughput uses a trailing {THROUGHPUT_WINDOW_SECONDS}-second mean. "
+        "Per-topic E2E latency p99 uses valid completion latencies in the saved rolling window and leaves gaps where the sample is insufficient.",
         "",
         "An exceedance uses a strict greater-than comparison with the configured E2E target. Time above target counts only observed p99 exceedances, with overlapping topic intervals counted once.",
         "",
@@ -1676,7 +1678,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
 
     lines.extend(["</tbody></table>", ""])
     if targets:
-        lines.extend(["## Results timeline", "", timeline_method(report), ""])
+        lines.extend(["## Results timeline", ""])
         for index, target in enumerate(targets):
             enabled = target.warmup.get("enabled")
             variant = " · warmup on" if enabled is True else " · warmup off" if enabled is False else ""
