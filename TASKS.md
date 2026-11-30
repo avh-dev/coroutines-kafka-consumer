@@ -579,6 +579,7 @@
 | [INFRA-371](#infra-371) | Add audit-derived throughput, rolling E2E latency, and latency episodes to experiment reports. | DONE |
 | [INFRA-372](#infra-372) | Render a per-target SVG timeline for experiment results. | DONE |
 | [INFRA-373](#infra-373) | Restructure experiment reports around comparable highlights and portable evidence. | DONE |
+| [INFRA-374](#infra-374) | Compact the planned load diagram and align its typography with the topology. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7282,3 +7283,13 @@ Standardize small percentages and compare latency and network results with the b
 Use all published messages for the Highlights drop rate, simplify zero issue counts, and show audit throughput ranges and topic results in each window and the full run.
 Render separate measurement-window tables and remove the extra diagnostics document and evidence links from the report. Preserve the model, evidence bundle, and audit archive.
 Before merge, passed 251 internal-lab, 97 AWS, and 156 shared report, orchestration, and result-bundle tests.
+
+<a id="infra-374"></a>
+### INFRA-374 - Compact the planned load diagram
+
+_Date: 2026-11-30_
+
+Reuse free rows for time intervals and event cards. Draw intervals from a dot to an arrow, and fit card labels at the rendered font sizes.
+Frame the diagram using the topology style and verify it against the saved experiment model.
+Verified the saved 28 November report at 760 pixels wide. The three measurement windows use two rows, and the SVG height drops from 676 to 610 with the framed legend.
+Before merge, passed 252 internal-lab, 97 AWS, and 42 shared reporting and dashboard tests.
