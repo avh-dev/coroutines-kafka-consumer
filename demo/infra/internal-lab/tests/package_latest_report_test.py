@@ -7,6 +7,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
+import yaml
+
 
 SCRIPT = Path(__file__).resolve().parents[1] / "assets/bin/package-latest-report.sh"
 
@@ -27,9 +29,20 @@ class PackageLatestReportTest(unittest.TestCase):
             aws_report = aws / "reports/aws"
             aws_report.mkdir(parents=True)
             (aws / "summary.json").write_text("{}", encoding="utf-8")
-            (aws_report / "report.md").write_text("aws", encoding="utf-8")
+            (aws_report / "report.md").write_text(
+                "aws\n\n[Report model](report-model.yaml) · [Detailed diagnostics](report-diagnostics.md)\n\n"
+                "## Full evidence\n\n[Evidence bundle](../evidence.tar.gz) · [Audit archive](../audit.tar.gz)\n",
+                encoding="utf-8",
+            )
             (aws_report / "load-profile.svg").write_text("<svg/>", encoding="utf-8")
-            (aws_report / "report-model.yaml").write_text("ignored", encoding="utf-8")
+            model = aws_report / "report-model.yaml"
+            original = (
+                f"run_dir: {aws}/runs/run-a\n"
+                f"lab_config: {lab_root}/config/example.yaml\n"
+                "settings:\n  api_token: test-only-token\n"
+            )
+            model.write_text(original, encoding="utf-8")
+            (aws_report / "report-diagnostics.md").write_text("[Main report](report.md)", encoding="utf-8")
             os.utime(aws_report / "report.md", (200, 200))
 
             incomplete = aws_root / "s-002/result"
@@ -51,8 +64,28 @@ class PackageLatestReportTest(unittest.TestCase):
             self.assertEqual(str(archive), result.stdout.strip())
             self.assertIn("source=aws:", result.stderr)
             with zipfile.ZipFile(archive) as package:
-                self.assertEqual(["load-profile.svg", "report.md"], sorted(package.namelist()))
-                self.assertEqual("aws", package.read("report.md").decode())
+                self.assertEqual(
+                    ["load-profile.svg", "report-model.yaml", "report.md"],
+                    sorted(package.namelist()),
+                )
+                self.assertEqual("aws\n\n[Report model](report-model.yaml)", package.read("report.md").decode().strip())
+                self.assertEqual({
+                    "run_dir": "$RESULT_DIR/runs/run-a",
+                    "lab_config": "$LAB_ROOT/config/example.yaml",
+                    "settings": {"api_token": "<redacted>"},
+                }, yaml.safe_load(package.read("report-model.yaml")))
+            self.assertEqual(original, model.read_text(encoding="utf-8"))
+
+            previous_archive = archive.read_bytes()
+            model.write_text("settings: [unterminated", encoding="utf-8")
+            invalid = subprocess.run(
+                ["bash", str(SCRIPT)],
+                env={**os.environ, "LAB_ROOT": str(lab_root), "AWS_EXPERIMENTS_ROOT": str(aws_root)},
+                capture_output=True,
+            )
+            self.assertNotEqual(0, invalid.returncode)
+            self.assertEqual(previous_archive, archive.read_bytes())
+            model.write_text(original, encoding="utf-8")
 
             previous = subprocess.run(
                 ["bash", str(SCRIPT), "1"],

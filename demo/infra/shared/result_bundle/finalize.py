@@ -82,9 +82,13 @@ def copy_evidence_file(source: Path, target: Path, replacements: dict[str, str] 
             pass
     if source.suffix.lower() in {".yaml", ".yml"}:
         try:
-            document = yaml.safe_load(source.read_text(encoding="utf-8"))
+            document = yaml.load(source.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
             target.write_text(
-                yaml.safe_dump(portable_value(redact_value(document), replacements), sort_keys=False),
+                yaml.dump(
+                    portable_value(redact_value(document), replacements),
+                    Dumper=getattr(yaml, "CSafeDumper", yaml.SafeDumper),
+                    sort_keys=False,
+                ),
                 encoding="utf-8",
             )
             return
@@ -111,6 +115,21 @@ def copy_portable(source: Path, target: Path, replacements: dict[str, str]) -> b
     target.parent.mkdir(parents=True, exist_ok=True)
     copy_evidence_file(source, target, replacements)
     return True
+
+
+def copy_report_model(source: Path, target: Path, replacements: dict[str, str]) -> None:
+    if not source.is_file():
+        return
+    with source.open(encoding="utf-8") as stream:
+        model = yaml.load(stream, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if not isinstance(model, dict):
+        raise ValueError(f"Expected a YAML mapping in {source}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8") as stream:
+        yaml.dump(
+            portable_value(redact_value(model), replacements), stream,
+            Dumper=getattr(yaml, "CSafeDumper", yaml.SafeDumper), sort_keys=False,
+        )
 
 
 def copy_portable_tree(
@@ -190,6 +209,18 @@ def create_archive(source: Path, target: Path, root_name: str) -> None:
     os.replace(partial, target)
 
 
+def strip_legacy_report_links(markdown: str) -> str:
+    markdown = markdown.replace(" · [Detailed diagnostics](report-diagnostics.md)", "")
+    return re.sub(
+        r"^#{2,3} Full evidence\n\n"
+        r"(?:Evidence bundle and audit archive links are added when the result is finalized\."
+        r"|\[Evidence bundle(?: index)?\]\([^\n]+)[ \t]*\n?",
+        "",
+        markdown,
+        flags=re.MULTILINE,
+    )
+
+
 def copy_report(
     report_dir: Path,
     output_dir: Path,
@@ -197,8 +228,8 @@ def copy_report(
     experiment: str,
     environment: str,
     status: str,
-    evidence_name: str | None = None,
-    audit_name: str | None = None,
+    replacements: dict[str, str] | None = None,
+    embedded: bool = False,
 ) -> None:
     report = report_dir / "report.md"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -206,23 +237,18 @@ def copy_report(
     markdown = (
         report.read_text(encoding="utf-8")
         if report.is_file()
-        else f"# Experiment {experiment}\n\n- Environment: `{environment}`\n- Status: `{status}`\n\nNo generated metrics report was available. See `evidence.tar.gz` for collected diagnostics.\n"
+        else f"# Experiment {experiment}\n\n- Environment: `{environment}`\n- Status: `{status}`\n\nNo generated metrics report was available.\n"
     )
     if report.is_file():
         lines = markdown.splitlines(keepends=True)
         insertion = 1 if lines and lines[0].startswith("#") else 0
         lines[insertion:insertion] = [f"\n> Environment: `{environment}` · Status: `{status}`\n"]
         markdown = "".join(lines)
-    if evidence_name and audit_name:
-        links = (
-            f"[Evidence bundle](../{evidence_name}) · "
-            f"[Audit archive](../{audit_name})"
-        )
-        placeholder = "Evidence bundle and audit archive links are added when the result is finalized."
-        if placeholder in markdown:
-            markdown = markdown.replace(placeholder, links)
-        elif links not in markdown:
-            markdown = markdown.rstrip() + f"\n\n## Full evidence\n\n{links}\n"
+    markdown = strip_legacy_report_links(markdown)
+    if embedded:
+        for source in sorted((report_dir / "raw").glob("*-audit-summary.yaml")):
+            copy_portable(source, output_dir / "audit" / source.name, replacements or {})
+    copy_report_model(report_dir / "report-model.yaml", output_dir / "report-model.yaml", replacements or {})
     asset_names = {
         path.name for path in report_dir.iterdir()
         if report_dir.is_dir() and path.is_file() and path.suffix.lower() in {".svg", ".png", ".webp", ".jpg", ".jpeg"}
@@ -308,14 +334,18 @@ def repository_root() -> Path | None:
     return None
 
 
-def portable_replacements(result_root: Path) -> dict[str, str]:
+def portable_replacements(
+    result_root: Path, *, lab_root: Path | None = None, checkout: Path | None = None,
+) -> dict[str, str]:
     result = result_root.resolve()
     values = {
         str(result): "$RESULT_DIR",
         "/opt/ckc-lab": "$LAB_ROOT",
         "/opt/ckc-runner": "$RUNNER_ROOT",
     }
-    repository = repository_root()
+    if lab_root is not None:
+        values.setdefault(str(lab_root.resolve()), "$LAB_ROOT")
+    repository = checkout.resolve() if checkout is not None else repository_root()
     if repository is not None:
         values[str(repository)] = "$REPOSITORY"
     if result.name == "result":
@@ -538,8 +568,10 @@ def finalize(
         (evidence_root / "README.md").write_text(
             evidence_readme(identity, experiment, environment, status), encoding="utf-8"
         )
-        copy_report(report_dir, evidence_root / "report", experiment=experiment, environment=environment, status=status)
-        copy_portable(report_dir / "report-model.yaml", evidence_root / "report/report-model.yaml", replacements)
+        copy_report(
+            report_dir, evidence_root / "report", experiment=experiment,
+            environment=environment, status=status, replacements=replacements, embedded=True,
+        )
         build_restore(result_root, evidence_root / "restore", restore_sources, replacements)
         build_deployment(result_root, report_dir, evidence_root / "deployment", replacements)
         build_lab(result_root, evidence_root / "lab", environment, replacements)
@@ -553,8 +585,7 @@ def finalize(
             experiment=experiment,
             environment=environment,
             status=status,
-            evidence_name=evidence_name,
-            audit_name=audit_name,
+            replacements=replacements,
         )
         if final_dir.exists():
             shutil.rmtree(final_dir)

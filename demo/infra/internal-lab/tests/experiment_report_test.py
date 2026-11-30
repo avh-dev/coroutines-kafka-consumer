@@ -36,13 +36,17 @@ from experiment_report.markdown import (  # noqa: E402
     freshness_count_over,
     render_markdown,
 )
-from experiment_report.model import LatencySlaResult  # noqa: E402
+from experiment_report.model import ExperimentReport, LatencySlaResult  # noqa: E402
 from experiment_report.prometheus import STANDARD_MEASUREMENTS  # noqa: E402
 from experiment_report import svg as svg_renderer  # noqa: E402
 from experiment_report.results_timeline import drain_description, results_timeline_svgs, smooth_flow  # noqa: E402
 
 
 class ExperimentReportTest(unittest.TestCase):
+    def render_diagnostics(self, report_dir: Path) -> str:
+        model = yaml.safe_load((report_dir / "report-model.yaml").read_text(encoding="utf-8"))
+        return render_markdown(ExperimentReport.from_dict(model), diagnostics=True)
+
     def test_requested_pod_capacity_uses_observed_replicas_and_resolved_requests(self) -> None:
         measurements = {"application_replicas_average": 3.5}
 
@@ -122,7 +126,7 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("95.50% within SLA", cells[0])
         self.assertIn("4.50% outside SLA · 45 messages · baseline", cells[0])
         self.assertIn("99.50% within SLA", cells[1])
-        self.assertIn("0.50% outside SLA · 5 messages · 9.00× fewer SLA misses", cells[1])
+        self.assertIn("0.500% outside SLA · 5 messages · 9.00× fewer SLA misses", cells[1])
         self.assertIn('class="champion"', cells[1])
         self.assertNotIn("1.04×", "".join(cells))
 
@@ -141,7 +145,7 @@ class ExperimentReportTest(unittest.TestCase):
         )
 
         self.assertIn("100.00% within SLA", cells[1])
-        self.assertIn("0.00% outside SLA · 0 messages · no observed SLA misses", cells[1])
+        self.assertIn("0% outside SLA · 0 messages · no observed SLA misses", cells[1])
         self.assertNotIn("∞", "".join(cells))
 
         reversed_cells = e2e_compliance_cells(
@@ -165,7 +169,7 @@ class ExperimentReportTest(unittest.TestCase):
         )
 
         self.assertIn("100.00% within SLA · 340 measured", cells[0])
-        self.assertIn("0.00% outside SLA · 0 messages", cells[0])
+        self.assertIn("0% outside SLA · 0 messages", cells[0])
         self.assertIn("660 unmeasured (invalid or unavailable timestamps)", cells[0])
 
     def test_application_resources_are_averaged_after_summing_live_pods(self) -> None:
@@ -1427,7 +1431,7 @@ class ExperimentReportTest(unittest.TestCase):
             latency_path = latency.find("svg:path", ns).get("d")
             self.assertTrue(latency_path.startswith(f"M{px},"))
             self.assertEqual(2, latency_path.count("M"))
-            self.assertEqual("p99 exceedance · 90–91 s", latency.findtext("svg:circle/svg:title", namespaces=ns))
+            self.assertEqual("p99 above target · 90–91 s", latency.findtext("svg:circle/svg:title", namespaces=ns))
         self.assertNotEqual(published_xy[0][0], published_xy[1][0])
         self.assertEqual(published_xy[0][1], published_xy[1][1])
         self.assertIn(">101 s</text>", short_svg)
@@ -1438,11 +1442,11 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("Audit throughput unavailable", legacy_svg)
         self.assertNotIn("data-event", legacy_svg)
         self.assertNotIn("Planned only for the treatment", legacy_svg)
-        self.assertIn("SLA 2 s", long_svg)
+        self.assertIn("Target 2 s", long_svg)
         markdown = render_markdown(report)
         self.assertLess(markdown.index("</tbody></table>", markdown.index("## Results")), markdown.index("## Results timeline"))
         self.assertIn("### partial · warmup off", markdown)
-        self.assertIn("Throughput · 15 s average   |   E2E p99 · 5 s window", markdown)
+        self.assertIn("Throughput · 15 s average   |   E2E latency p99 · 5 s window", markdown)
         self.assertNotIn("Planned load", long_svg)
 
     def test_flow_average_resets_at_gaps_and_drain_uses_raw_events(self) -> None:
@@ -1585,7 +1589,7 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertFalse((report_dir / "stub-latency.svg").exists())
             self.assertFalse((report_dir / "runtime-time-series.svg").exists())
             self.assertIn("## Results", markdown)
-            self.assertLess(markdown.index("### Measurement-window highlights"), markdown.index("## Detailed results"))
+            self.assertLess(markdown.index("### Highlights"), markdown.index("## Results timeline"))
             self.assertNotIn("Runtime time series", markdown)
             self.assertNotIn("Baseline<br>", markdown)
             self.assertIn("Application CPU average", markdown)
@@ -1593,8 +1597,10 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertNotIn("Configured application node range", markdown)
             self.assertNotIn("Application node-hours", markdown)
 
-            self.assertIn("Kafka buffer utilization maximum", markdown)
-            self.assertIn("42.5%", markdown)
+            diagnostics = self.render_diagnostics(report_dir)
+            self.assertNotIn("Kafka buffer utilization maximum", markdown)
+            self.assertIn("Kafka buffer utilization maximum", diagnostics)
+            self.assertIn("42.5%", diagnostics)
             self.assertNotIn('class="status-fail"', markdown)
             self.assertIn("<thead><tr><th></th>", markdown)
             self.assertNotIn("<th scope=\"row\">HTTP client</th>", markdown)
@@ -1611,9 +1617,10 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertFalse((report_dir / "kafka-wire-breakdown.svg").exists())
             self.assertNotIn("### Total captured traffic and logical record payload", markdown)
             self.assertNotIn("](raw/", markdown)
-            self.assertIn("### Full evidence", markdown)
-            self.assertIn("Evidence bundle", markdown)
-            self.assertIn("audit archive", markdown)
+            self.assertNotIn("Full evidence", markdown)
+            self.assertNotIn("Detailed diagnostics", markdown)
+            self.assertNotIn("audit archive", markdown)
+            self.assertFalse((report_dir / "report-diagnostics.md").exists())
             self.assertNotIn("- Definition:", markdown)
             self.assertIn(">TPS</text>", svg)
             self.assertNotIn(">Load profile and planned chaos events</text>", svg)
@@ -2396,8 +2403,15 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual(33554432, order_configuration["producer"]["buffer_memory"])
             markdown = outputs[0].read_text(encoding="utf-8")
             self.assertIn("steady-state window · 20–50 s", markdown)
-            self.assertIn("Processed duplicates", markdown)
-            self.assertIn("Processed within E2E limit", markdown)
+            window = markdown.split("## Measurement windows", 1)[1].split("### Full run", 1)[0]
+            self.assertIn('<span class="topic-name">order.events.v1</span>', window)
+            self.assertIn(">E2E latency p99<span", window)
+            self.assertRegex(window, r'Messages above E2E target<span[^>]+>A</span></th><td><span class="no-issues">0</span>')
+            self.assertIn("Published throughput", window)
+            self.assertIn("Successfully processed throughput", window)
+            primary = markdown
+            markdown = self.render_diagnostics(outputs[0].parent)
+            self.assertIn("Processed within E2E target", markdown)
             self.assertNotIn("Published with on-time processed outcome", markdown)
             self.assertIn("100.00% within target · 1 measured", markdown)
             self.assertIn(
@@ -2405,11 +2419,6 @@ class ExperimentReportTest(unittest.TestCase):
                 markdown,
             )
             self.assertIn("1 · 100.000% of published", markdown)
-            self.assertIn(
-                'Producer sent rate<span class="metric-source source-p" title="Prometheus time series">P</span></th><td>100 msg/s</td>',
-                markdown,
-            )
-
             self.assertNotIn("38 msg/s", markdown)
             self.assertIn("Full run completion", markdown)
             self.assertIn(
@@ -2424,7 +2433,7 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertIn("Processed duplicates", markdown)
             self.assertNotIn("Terminal outcomes without publish", markdown)
             self.assertNotIn("Conflicting terminal outcomes", markdown)
-            self.assertIn("order.events.v1 E2E latency p99", markdown)
+            self.assertIn(">E2E latency p99<span", primary)
             self.assertNotIn("Order E2E latency p99", markdown)
             self.assertNotIn("E2E latency p95 · all topics", markdown)
             self.assertIn("Intentionally dropped", markdown)
@@ -2448,15 +2457,15 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertIn("JVM thread context switches", markdown)
             self.assertIn("Voluntary", markdown)
             self.assertIn("Involuntary", markdown)
-            self.assertIn("### Measurement-window highlights", markdown)
-            highlights = markdown.split("### Measurement-window highlights", 1)[1].split("## Detailed results", 1)[0]
+            self.assertIn("## Measurement windows", primary)
+            highlights = primary.split("## Measurement windows", 1)[1].split("## Network diagnostics", 1)[0]
             self.assertNotIn("context switches", highlights)
-            self.assertIn("Processed throughput", highlights)
+            self.assertIn("Successfully processed throughput", highlights)
             self.assertNotIn("Producer acknowledged rate", highlights)
             self.assertNotIn("Kafka broker metrics", markdown)
             self.assertNotIn("Application network receive average¹", markdown)
             self.assertEqual(1, markdown.count("¹ **Network metrics.**"))
-            self.assertIn("Producer sent rate", markdown)
+            self.assertIn("Actual producer sent rate", markdown)
             self.assertNotIn("Audit published rate", markdown)
             self.assertNotIn("Audit E2E latency", markdown)
             self.assertNotIn("Prometheus processed throughput", markdown)
@@ -2470,12 +2479,12 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertIn('<div><span class="metric-source source-c">C</span>Network packet capture</div>', markdown)
             self.assertIn('title="Network packet capture">C</span>', markdown)
             self.assertNotIn('<th scope="row">Kafka traffic<span class="metric-source source-c"', markdown)
-            self.assertLess(markdown.index("## Experiment conditions"), markdown.index("## Results"))
-            configuration_start = markdown.index("### Application target configurations")
-            self.assertLess(configuration_start, markdown.index('<th scope="row">Application</th>'))
-            self.assertNotIn("Actual application nodes", markdown)
-            self.assertIn("Topics configuration", markdown)
-            self.assertLess(markdown.index('<th scope="row">Application</th>'), markdown.index("## Detailed results"))
+            self.assertLess(primary.index("## Experiment conditions"), primary.index("## Results"))
+            configuration_start = primary.index("### Application target configurations")
+            self.assertLess(configuration_start, primary.index('<th scope="row">Application</th>'))
+            self.assertNotIn("Actual application nodes", primary)
+            self.assertIn("Topics configuration", primary)
+            self.assertLess(primary.index('<th scope="row">Application</th>'), primary.index("### Highlights"))
             steady_start = markdown.index("steady-state window · 20–50 s")
             full_start = markdown.index("Full run completion · 80 s")
             wire_start = markdown.index("Network diagnostics")
@@ -2485,9 +2494,9 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual(1, markdown.count('<tr class="subsection"><th colspan="2">Application scaling</th></tr>'))
             self.assertEqual(1, markdown.count('<tr class="subsection"><th colspan="2">Application resources</th></tr>'))
             self.assertNotIn("Kafka broker memory", markdown)
-            self.assertIn("Load producer linger.ms", markdown)
-            self.assertIn("Load producer batch.size", markdown)
-            self.assertIn("effective values after shared defaults and per-topic overrides", markdown)
+            self.assertIn("Load producer linger.ms", primary)
+            self.assertIn("Load producer batch.size", primary)
+            self.assertIn("effective values after shared defaults and per-topic overrides", primary)
 
     def test_warmup_requests_use_actual_elapsed_time_for_each_target(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2571,9 +2580,166 @@ class ExperimentReportTest(unittest.TestCase):
             for row, profile in zip(profile_rows, ["1 -&gt; 300", "2 -&gt; 200", "3 -&gt; 100"], strict=True):
                 self.assertIn(f'<td>—</td><td>{profile}</td>', row)
                 self.assertTrue(row.startswith('<tr class="configuration-difference">'))
-            self.assertIn("Full target including preparation · 240.0 s", markdown)
-            self.assertIn("Full target including preparation · 360.0 s", markdown)
-            self.assertIn("| Average memory working set (MiB) | no data | 256 | no data |", markdown)
+            diagnostics = self.render_diagnostics(outputs[0].parent)
+            self.assertIn("Full target including preparation · 240.0 s", diagnostics)
+            self.assertIn("Full target including preparation · 360.0 s", diagnostics)
+            self.assertIn("| Average memory working set (MiB) | no data | 256 | no data |", diagnostics)
+
+    def test_highlights_report_exact_misses_and_union_duration_separately(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+        target = report.targets[0]
+        target.topic_evidence = {
+            "order.events.v1": {
+                "e2e_latency": {"limit_ms": 2000, "count": 6_201_617, "exceeded": 91},
+                "timeline": {"episodes": []},
+            },
+            "batch.events.v1": {"timeline": {"episodes": [
+                {"start_second": 100, "end_second": 110, "duration_seconds": 10, "threshold_ms": 2000,
+                 "peak_p99_ms": 4000, "peak_p99_samples": 200, "peak_p999_ms": None},
+            ]}},
+            "cauldron.events.v1": {"timeline": {"episodes": [
+                {"start_second": 105, "end_second": 115, "duration_seconds": 10, "threshold_ms": 1000,
+                 "peak_p99_ms": 3000, "peak_p99_samples": 1200, "peak_p999_ms": 5500,
+                 "peak_p999_samples": 1250},
+            ]}},
+        }
+        target.audit_timeline = {
+            "status": "PARTIAL", "observed_from_second": 0, "observed_until_second": 120,
+            "episodes": [{"start_second": 100, "end_second": 115, "duration_seconds": 15}],
+        }
+        target.full_target_budget = {"application": {"requested_cpu": 1.9237}, "broker": {"requested_cpu": 0.4282}}
+        target.warmup["broker_enabled"] = True
+
+        markdown = render_markdown(report)
+        self.assertIn("91 / 6,201,617 · 0.001%", markdown)
+        self.assertLess(markdown.index("### Planned load"), markdown.index("### End-to-end latency targets"))
+        self.assertLess(markdown.index("### End-to-end latency targets"), markdown.index("## Results"))
+        self.assertIn("≤ 2,000 ms", markdown)
+        highlights = markdown.split("### Highlights", 1)[1].split("## Results timeline", 1)[0]
+        self.assertIn('<strong>order.events.v1</strong><span class="metric-source', highlights)
+        self.assertNotIn("2,000 ms", highlights)
+        self.assertIn("1 detected interval · 15 s<br>partial audit coverage", markdown)
+        self.assertIn("2.3519 vCPU·h", markdown)
+        self.assertIn(">End-to-end latency</th></tr>", markdown)
+        self.assertIn(">Application CPU budget</th></tr>", markdown)
+        self.assertRegex(markdown, r"Application · reserved CPU<span[^>]+>P</span></th><td>1.9237 vCPU·h</td>")
+        self.assertIn("Warmup Kafka · reserved CPU (configured)</th><td>0.4282 vCPU·h</td>", markdown)
+        self.assertNotIn("Latency SLA", markdown)
+        self.assertNotIn("## Latency episodes", markdown)
+        self.assertNotIn("Episode sample sizes", markdown)
+
+        target.audit_timeline.update(status="AVAILABLE", episodes=[])
+        target.topic_evidence["batch.events.v1"]["timeline"]["episodes"] = []
+        target.topic_evidence["cauldron.events.v1"]["timeline"]["episodes"] = []
+        target.topic_evidence["order.events.v1"]["timeline"]["unavailable_p99_seconds"] = 34
+        target.topic_evidence["batch.events.v1"]["timeline"]["unavailable_p99_seconds"] = 34
+        target.topic_evidence["unknown-topic-101"] = {"timeline": {"unavailable_p99_seconds": 120}}
+        target.audit_timeline["diagnostic_topics"] = ["unknown-topic-101"]
+        target.full_target_budget["broker"]["requested_cpu"] = None
+        markdown = render_markdown(report)
+        self.assertIn("91 / 6,201,617", markdown)
+        self.assertIn("0 detected intervals · 0 s</td>", markdown)
+        self.assertNotIn("p99 unavailable", markdown)
+        self.assertIn("Warmup Kafka · reserved CPU (configured)</th><td>unavailable</td>", markdown)
+        self.assertIn("partial · application 1.9237 vCPU·h", markdown)
+
+    def test_highlights_use_target_processing_modes_when_contracts_are_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+        report.test_definition["topic_contracts"] = {"batch.events.v1": {"ordering": "per_partition"}}
+        first = report.targets[0]
+        second = deepcopy(first)
+        second.name = "warmup"
+        report.targets.append(second)
+        for target in report.targets:
+            target.delivery_evaluation_status = "NOT_EVALUATED"
+            target.configuration["topics"] = [
+                {"name": "order", "kafka_topic": "order.events.v1", "processing_mode": "AT_LEAST_ONCE_KEY_ORDERING"},
+                {"name": "batch", "kafka_topic": "batch.events.v1", "processing_mode": "AT_LEAST_ONCE_KEY_ORDERING"},
+                {"name": "telemetry", "kafka_topic": "cauldron.events.v1",
+                 "processing_mode": "FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY"},
+            ]
+            target.topic_evidence = {
+                "order.events.v1": {"ordering": {"by_key": {"out_of_order": 0}}, "missing_terminal": 0},
+                "batch.events.v1": {"ordering": {"by_partition": {"out_of_order": 1}}},
+                "cauldron.events.v1": {"published": 1_000, "dropped": 8, "missing_terminal": 0},
+            }
+        second.configuration["topics"][0]["processing_mode"] = "AT_LEAST_ONCE_UNORDERED"
+        second.topic_evidence["cauldron.events.v1"].update(dropped=4, missing_terminal=177)
+        first.delivery.update(published=32_993_489, missing_terminal=0)
+        first.full_target_budget = {"application": {"requested_cpu": 1.5}}
+        first.warmup["broker_enabled"] = False
+        second.full_target_budget = {"application": {"requested_cpu": 1.0}, "broker": {"requested_cpu": 0.2}}
+        second.warmup["broker_enabled"] = True
+        second.delivery.update(published=32_993_489, missing_terminal=177)
+        first.topic_evidence["cauldron.events.v1"]["dropped"] = 6_237
+        second.topic_evidence["cauldron.events.v1"]["dropped"] = 75
+        report.environment_topologies = []
+        report.environment["kafka"] = {"mode": "docker", "brokers": 3, "cpu_limit_per_broker": 2}
+        first.measurements.update(broker_cpu_average_cores=1.5, broker_cpu_max_cores=3.0)
+        second.measurements.update(broker_cpu_average_cores=2.0)
+        first.network_counters = {"status": "success", "producer": {"total_bytes": 2**30, "bytes_per_message": 100}}
+        second.network_counters = {"status": "unavailable", "producer": {"total_bytes": 0}}
+        highlights = render_markdown(report).split("### Highlights", 1)[1].split("## Results timeline", 1)[0]
+        rows = highlights.splitlines()
+        self.assertIn("Delivery contract</th><td>NOT_EVALUATED</td><td>NOT_EVALUATED</td>", highlights)
+        self.assertTrue(next(row for row in rows if "order.events.v1</strong> · per-key" in row).endswith("<td>0</td><td>—</td></tr>"))
+        self.assertTrue(next(row for row in rows if "batch.events.v1</strong> · per-partition" in row).endswith("<td>1</td><td>1</td></tr>"))
+        self.assertNotIn("batch.events.v1</strong> · per-key", highlights)
+        drops = next(row for row in rows if "cauldron.events.v1</strong> · freshness-first drops" in row)
+        self.assertIn("6,237 · 0.019%", drops)
+        self.assertIn('<span class="champion">75 · &lt;0.001%', drops)
+        self.assertIn("83.16× lower", drops)
+        delivery_rows = ("Published messages", "Lost messages", "Duplicate successful processing", "Processing failures")
+        self.assertEqual(sorted(delivery_rows, key=highlights.index), list(delivery_rows))
+        self.assertIn('Warmup Kafka · reserved CPU (configured)</th><td>—</td><td>0.2000 vCPU·h</td>', highlights)
+        self.assertIn('<span class="champion">1.2000 vCPU·h', highlights)
+        self.assertIn("3 brokers · 6 cores available", highlights)
+        self.assertRegex(highlights, r"Average broker CPU · % of capacity<span[^>]+>P</span></th><td>25.0%</td><td>33.3%</td>")
+        self.assertRegex(highlights, r"Peak broker CPU<span[^>]+>P</span></th><td>3.000 cores</td><td>—</td>")
+        self.assertRegex(highlights, r"Producer<span[^>]+>P</span></th><td>1.00 GiB</td><td>—</td>")
+        self.assertRegex(highlights, r"Producer<span[^>]+>P</span></th><td>100 B</td><td>—</td>")
+        first.network_counters["consumer"] = {"total_bytes": 2**31, "bytes_per_message": 50.3}
+        second.network_counters = {
+            "status": "success",
+            "producer": {"total_bytes": 2**29, "bytes_per_message": 60.8},
+            "consumer": {"total_bytes": 2**30, "bytes_per_message": 39.3},
+        }
+        first.topic_evidence["order.events.v1"]["e2e_latency"] = {"limit_ms": 2_000, "count": 1_000_000, "exceeded": 10}
+        second.topic_evidence["order.events.v1"]["e2e_latency"] = {"limit_ms": 2_000, "count": 1_000_000, "exceeded": 1}
+        highlights = render_markdown(report).split("### Highlights", 1)[1].split("## Results timeline", 1)[0]
+        self.assertIn("10 / 1,000,000 · 0.001%", highlights)
+        self.assertIn('1 / 1,000,000 · &lt;0.001%<br><span class="delta">10.00× lower', highlights)
+        traffic = highlights.split(">Kafka network traffic</th>", 1)[1]
+        volumes, rates = traffic.split(">Bytes per message</th>", 1)
+        for group in (volumes, rates):
+            self.assertLess(group.index(">Producer<span"), group.index(">Consumer<span"))
+            self.assertLess(group.index(">Consumer<span"), group.index(">Total<span"))
+        self.assertIn('1.50 GiB<br><span class="delta">2.00× lower', volumes)
+        self.assertIn('61 B<br><span class="delta">1.64× lower', rates)
+        self.assertIn('100 B<br><span class="delta">1.50× lower', rates)
+
+        lost_rows = [row for row in highlights.splitlines() if "Lost messages" in row]
+        self.assertEqual(2, len(lost_rows))
+        self.assertIn("<strong>cauldron.events.v1</strong> · Lost messages", lost_rows[1])
+        for row in lost_rows:
+            self.assertTrue(row.endswith('<td><span class="no-issues">0</span></td><td><span class="audit-anomaly">177</span></td></tr>'))
+        second.delivery["missing_terminal"] = 0
+        second.topic_evidence["cauldron.events.v1"].update(missing_terminal=0, dropped=0)
+        second.topic_evidence["order.events.v1"]["e2e_latency"]["exceeded"] = 0
+        highlights = render_markdown(report).split("### Highlights", 1)[1].split("## Results timeline", 1)[0]
+        self.assertEqual(1, highlights.count("Lost messages"))
+        self.assertNotIn("lower than baseline", highlights)
+        for line in highlights.splitlines():
+            if "freshness-first drops" in line or "Messages above E2E target" in line:
+                self.assertTrue(line.endswith('<td><span class="no-issues">0</span></td></tr>'))
 
     def test_report_collects_and_renders_multiple_measurement_windows(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2583,12 +2749,20 @@ class ExperimentReportTest(unittest.TestCase):
             resolved_test = yaml.safe_load(resolved_test_path.read_text(encoding="utf-8"))
             resolved_test["load_test"]["measurement_windows"] = [
                 {"name": "baseline", "start_seconds": 10, "duration_seconds": 10},
-                {"name": "degraded", "start_seconds": 30, "duration_seconds": 10},
+                {"name": "degraded", "start_seconds": 30, "duration_seconds": 10, "description": "Measure recovery"},
             ]
             self.write_yaml(resolved_test_path, resolved_test)
             run_dir = root / "results/runs/run-a"
             audit_path = run_dir / "audit/summary.yaml"
             audit_document = yaml.safe_load(audit_path.read_text(encoding="utf-8"))
+            audit_document["audit"]["timeline"] = {
+                "status": "AVAILABLE", "observed_until_second": 41, "step_seconds": 1,
+                "points": [
+                    {"second": second, "published": 0 if second in (10, 40) else 20,
+                     "processed": 30 if second == 40 else 10}
+                    for second in range(41)
+                ],
+            }
             audit_document["audit"]["measurement_windows"] = [
                 {
                     "name": "baseline",
@@ -2604,7 +2778,13 @@ class ExperimentReportTest(unittest.TestCase):
                     "published_until_ms": 4,
                     "totals": {"published": 1, "processed": 1},
                     "topics": {"order.events.v1": {"published": 1, "processed": 1}},
-                    "timeline": {"status": "AVAILABLE", "episode_status": "NO_EPISODES", "episodes": []},
+                    "timeline": {
+                        "status": "AVAILABLE", "episode_status": "NO_EPISODES", "episodes": [],
+                        "coverage_by_topic": {
+                            "order.events.v1": {"unavailable_p99_seconds": 2},
+                            "batch.events.v1": {"unavailable_p99_seconds": 2},
+                        },
+                    },
                 },
             ]
             self.write_yaml(audit_path, audit_document)
@@ -2632,6 +2812,21 @@ class ExperimentReportTest(unittest.TestCase):
             markdown = outputs[0].read_text(encoding="utf-8")
             self.assertIn("baseline window · 10–20 s", markdown)
             self.assertIn("degraded window · 30–40 s", markdown)
+            self.assertIn("Measure recovery", markdown)
+            baseline, remainder = markdown.split("### baseline window · 10–20 s", 1)[1].split("### degraded window", 1)
+            self.assertIn("0–20 msg/s<br>avg 18 msg/s", baseline)
+            self.assertIn("10–10 msg/s<br>avg 10 msg/s", baseline)
+            self.assertIn('<span class="topic-name">order.events.v1</span>', baseline)
+            recovery, full_run = remainder.split("### Full run", 1)
+            full_run = full_run.split("## Network diagnostics", 1)[0]
+            for interval in (baseline, recovery, full_run):
+                self.assertEqual(1, interval.count('<table class="comparison">'))
+                self.assertEqual(1, interval.count('</tbody></table>'))
+            self.assertIn("10–30 msg/s<br>avg 10 msg/s", full_run)
+
+            self.assertIn("1 detected interval · 1 s", markdown)
+            self.assertIn("0 detected intervals · 0 s</td>", markdown)
+            self.assertNotIn("p99 unavailable", markdown)
             timeline = (outputs[0].parent / "load-profile.svg").read_text(encoding="utf-8")
             self.assertIn(">Baseline</text>", timeline)
             self.assertIn(">Degraded</text>", timeline)
@@ -2740,6 +2935,8 @@ class ExperimentReportTest(unittest.TestCase):
             with patch("experiment_report.analyze.collect_standard_measurements", return_value={}):
                 outputs = generate_experiment_reports(summary_path, root / "lab")
             markdown = outputs[0].read_text(encoding="utf-8")
+            self.assertIn("freshness-first drops", markdown)
+            markdown = self.render_diagnostics(outputs[0].parent)
             self.assertIn("Intentionally dropped", markdown)
             self.assertIn("6 · 0.600%", markdown)
             self.assertIn("Replaced by newer record for key", markdown)
@@ -2850,6 +3047,8 @@ class ExperimentReportTest(unittest.TestCase):
             with patch("experiment_report.analyze.collect_standard_measurements", return_value={}):
                 outputs = generate_experiment_reports(summary_path, root / "lab")
             markdown = outputs[0].read_text(encoding="utf-8")
+            self.assertNotIn("Terminal outcomes without publish", markdown)
+            markdown = self.render_diagnostics(outputs[0].parent)
             self.assertIn("Terminal outcomes without publish", markdown)
             self.assertIn("Conflicting terminal outcomes", markdown)
             self.assertIn("Replay dropped · already processed", markdown)
@@ -2882,6 +3081,8 @@ class ExperimentReportTest(unittest.TestCase):
                 outputs = generate_experiment_reports(summary_path, root / "lab")
             markdown = outputs[0].read_text(encoding="utf-8")
 
+            self.assertNotIn("Ownership handoff · reprocessed", markdown)
+            markdown = self.render_diagnostics(outputs[0].parent)
             self.assertIn("Ownership handoff · reprocessed", markdown)
             self.assertIn(
                 'Ownership handoff · reprocessed<span class="metric-source source-a" '
@@ -2987,11 +3188,14 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertTrue(stale.is_file())
 
             saved_output = output / "report-model.yaml"
+            stale_diagnostics = output / "report-diagnostics.md"
+            stale_diagnostics.write_text("# Experiment diagnostics", encoding="utf-8")
             report["targets"].pop()
             self.write_yaml(saved_output, report)
             subprocess.run([*command, str(saved_output)], check=True, capture_output=True)
 
             self.assertFalse(stale.exists())
+            self.assertFalse(stale_diagnostics.exists())
             for number in (1, 2):
                 self.assertTrue((output / f"results-timeline-{number}.svg").is_file())
             for illustration in (custom, numbered_custom):

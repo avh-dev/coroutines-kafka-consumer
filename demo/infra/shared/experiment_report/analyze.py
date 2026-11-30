@@ -51,7 +51,7 @@ def load_json(path: Path) -> dict[str, Any]:
 
 def load_yaml(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as file:
-        value = yaml.safe_load(file) or {}
+        value = yaml.load(file, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
     if not isinstance(value, dict):
         raise ValueError(f"YAML document must be an object: {path}")
     return value

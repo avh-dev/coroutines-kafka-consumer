@@ -166,7 +166,9 @@ class CanonicalFinalizerTest(unittest.TestCase):
             report = root / "generated-report"
             report.mkdir()
             (report / "report.md").write_text(
-                "# Report\n\n![](load.svg)\n\n![](results-timeline-1.svg)\n\n![](results-timeline-2.svg)\n\nEvidence: `evidence.tar.gz`.\n",
+                "# Report\n\n![](load.svg)\n\n![](results-timeline-1.svg)\n\n![](results-timeline-2.svg)\n\n"
+                "[Report model](report-model.yaml) · [Detailed diagnostics](report-diagnostics.md)\n\n"
+                "### Full evidence\n\nEvidence bundle and audit archive links are added when the result is finalized.\n",
                 encoding="utf-8",
             )
             (report / "load.svg").write_text("<svg/>\n", encoding="utf-8")
@@ -175,6 +177,9 @@ class CanonicalFinalizerTest(unittest.TestCase):
                 (report / filename).write_text("<svg/>\n", encoding="utf-8")
             raw = report / "raw"
             raw.mkdir()
+            (report / "report-model.yaml").write_text(f"source: {result}/input.yaml\n", encoding="utf-8")
+            (report / "report-diagnostics.md").write_text("[Main report](report.md)\n", encoding="utf-8")
+            (raw / "run-a-audit-summary.yaml").write_text("totals: {}\n", encoding="utf-8")
             (raw / "resolved-experiment.yaml").write_text(
                 f"source: {result}/input.yaml\n", encoding="utf-8"
             )
@@ -200,12 +205,15 @@ class CanonicalFinalizerTest(unittest.TestCase):
             self.assertEqual("<svg/>\n", (published / "report/assets/load.svg").read_text(encoding="utf-8"))
             self.assertIn("assets/load.svg", (published / "report/report.md").read_text(encoding="utf-8"))
             published_report = (published / "report/report.md").read_text(encoding="utf-8")
+            self.assertIn("](report-model.yaml)", published_report)
+            self.assertTrue((published / "report/report-model.yaml").is_file())
+            self.assertFalse((published / "report/report-diagnostics.md").exists())
             for filename in timelines:
                 self.assertIn(f"](assets/{filename})", published_report)
                 self.assertTrue((published / "report/assets" / filename).is_file())
             self.assertIn("Environment: `internal-lab`", published_report)
-            self.assertIn(f"[Evidence bundle](../{identity}-evidence.tar.gz)", published_report)
-            self.assertIn(f"[Audit archive](../{identity}-audit.tar.gz)", published_report)
+            for removed in ("Full evidence", "Evidence bundle", "Audit archive", "Detailed diagnostics"):
+                self.assertNotIn(removed, published_report)
             self.assertNotIn("](raw/", published_report)
             with tarfile.open(artifacts["audit"]) as archive:
                 audit_names = set(archive.getnames())
@@ -261,6 +269,12 @@ class CanonicalFinalizerTest(unittest.TestCase):
             self.assertIn(f"{identity}/report/assets/load.svg", evidence_names)
             extracted_report = extracted / identity / "report"
             evidence_report = (extracted_report / "report.md").read_text(encoding="utf-8")
+            self.assertIn("](report-model.yaml)", evidence_report)
+            self.assertTrue((extracted_report / "report-model.yaml").is_file())
+            self.assertTrue((extracted_report / "audit/run-a-audit-summary.yaml").is_file())
+            self.assertFalse((extracted_report / "report-diagnostics.md").exists())
+            for removed in ("Full evidence", "Evidence bundle index", "Audit summary for", "Detailed diagnostics"):
+                self.assertNotIn(removed, evidence_report)
             for filename in timelines:
                 self.assertIn(f"](assets/{filename})", evidence_report)
                 self.assertTrue((extracted_report / "assets" / filename).is_file())

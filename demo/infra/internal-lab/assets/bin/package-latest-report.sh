@@ -88,29 +88,45 @@ temporary_dir="$(mktemp -d "${EXPORTS_ROOT}/.latest-report.XXXXXX")"
 temporary_archive="${temporary_dir}/latest-report.zip"
 trap 'rm -rf -- "${temporary_dir}"' EXIT
 
-if (( ${#report_files[@]} == 1 )); then
-  report_dir="$(dirname -- "${report_files[0]}")"
-  mapfile -d '' archive_files < <(
-    cd "${report_dir}"
-    find . -type f \( -name report.md -o -name '*.svg' \) -print0 | sort -z
-  )
-  (
-    cd "${report_dir}"
-    zip -q "${temporary_archive}" "${archive_files[@]}"
-  )
-else
-  archive_files=()
-  for report_file in "${report_files[@]}"; do
-    report_dir="$(dirname -- "${report_file}")"
-    while IFS= read -r -d '' asset; do
-      archive_files+=("${asset#"${report_root}/"}")
-    done < <(find "${report_dir}" -type f \( -name report.md -o -name '*.svg' \) -print0 | sort -z)
-  done
-  (
-    cd "${report_root}"
-    zip -q "${temporary_archive}" "${archive_files[@]}"
-  )
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_helpers="${script_dir}/../../../shared"
+helpers="${LAB_ROOT}/helpers"
+if [[ -f "${repo_helpers}/result_bundle/finalize.py" ]]; then
+  helpers="${repo_helpers}"
 fi
+PYTHONPATH="${helpers}${PYTHONPATH:+:${PYTHONPATH}}" \
+  python3 - "${temporary_archive}" "${report_root}" "${LAB_ROOT}" "${CKC_REPOSITORY_ROOT:-}" "${report_files[@]}" <<'PY'
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from result_bundle.finalize import copy_report_model, portable_replacements, strip_legacy_report_links
+
+archive_path, reports_path, lab_path, checkout, *report_files = sys.argv[1:]
+reports_root = Path(reports_path)
+replacements = portable_replacements(
+    reports_root.parent, lab_root=Path(lab_path), checkout=Path(checkout) if checkout else None,
+)
+with TemporaryDirectory(dir=Path(archive_path).parent) as staging, ZipFile(
+    archive_path, "w", compression=ZIP_DEFLATED, strict_timestamps=False,
+) as archive:
+    for report_file in report_files:
+        directory = Path(report_file).parent
+        base = directory if len(report_files) == 1 else reports_root
+        for asset in sorted(directory.rglob("*")):
+            if asset.is_symlink() or not asset.is_file():
+                continue
+            name = asset.relative_to(base)
+            if asset.name == "report-model.yaml":
+                portable = Path(staging) / "report-model.yaml"
+                copy_report_model(asset, portable, replacements)
+                archive.write(portable, name)
+            elif asset.name == "report.md":
+                archive.writestr(name.as_posix(), strip_legacy_report_links(asset.read_text(encoding="utf-8")))
+            elif asset.suffix == ".svg":
+                archive.write(asset, name)
+PY
 
 chmod 0644 "${temporary_archive}"
 mv -f -- "${temporary_archive}" "${ARCHIVE}"

@@ -578,6 +578,7 @@
 | [INFRA-370](#infra-370) | Show completed offsets and holes together in CKC Runtime. | DONE |
 | [INFRA-371](#infra-371) | Add audit-derived throughput, rolling E2E latency, and latency episodes to experiment reports. | DONE |
 | [INFRA-372](#infra-372) | Render a per-target SVG timeline for experiment results. | DONE |
+| [INFRA-373](#infra-373) | Restructure experiment reports around comparable highlights and portable evidence. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7261,3 +7262,23 @@ Distinguish applied, recovered, failed, and unconfirmed chaos attempts. Preserve
 Re-rendered both targets of the 28 November comparison from the saved model and checked the cold-target trough and catch-up at 760 pixels wide.
 Passed 248 internal-lab, 97 AWS, and 20 shared report and packaging tests, including offline evidence links for both SVGs.
 Restrict SVG cleanup to generator-owned filenames and use only each target's event journal for chaos markers in results. Passed 249 internal-lab, 97 AWS, and 20 shared report and packaging tests after review.
+
+<a id="infra-373"></a>
+### INFRA-373 - Restructure the experiment report
+
+_Date: 2026-11-28_
+
+Compare full-target outcomes, latency episodes, and reserved CPU in Highlights.
+Place timelines, episode details, and compact window comparisons in reading order and verify portable evidence links.
+Keep publication-cohort latency separate from completion-time episode duration, and compare only windows with matching names and boundaries.
+Preserve detailed tables in a linked diagnostics report. Include the sanitized model and diagnostics in published reports and evidence, with relative audit-summary links in unpacked evidence.
+Rendered the saved 28 November internal-lab model and checked relative links after unpacking a preview archive outside the checkout.
+Passed 250 internal-lab, 97 AWS, and 67 shared report, packaging, and orchestration tests.
+After review, derive missing topic guarantees from each target's resolved processing mode, show p99 coverage gaps per topic, and sanitize ZIP report models through the same exporter as evidence bundles.
+The saved comparison shows zero order and batch violations, 177 warmup publications without a terminal outcome on cauldron, and 34 seconds without p99 per topic in the warmup scale-up window. Passed 251 internal-lab, 97 AWS, and 67 shared tests.
+Simplify the report after review: keep E2E target counts and timeline markers, highlight lost messages, and show the application and Warmup Kafka reserved CPU in a separate budget section.
+Show per-topic E2E target cards, compare freshness-first drop rates and reserved CPU with the baseline, and summarize main broker CPU pressure and Kafka network traffic.
+Standardize small percentages and compare latency and network results with the baseline. Group per-role traffic volumes and bytes per message with totals.
+Use all published messages for the Highlights drop rate, simplify zero issue counts, and show audit throughput ranges and topic results in each window and the full run.
+Render separate measurement-window tables and remove the extra diagnostics document and evidence links from the report. Preserve the model, evidence bundle, and audit archive.
+Before merge, passed 251 internal-lab, 97 AWS, and 156 shared report, orchestration, and result-bundle tests.
