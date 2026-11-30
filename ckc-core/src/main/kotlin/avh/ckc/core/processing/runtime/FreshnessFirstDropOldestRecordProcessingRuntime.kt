@@ -5,22 +5,23 @@ import avh.ckc.core.ProcessingFailureHandler
 import avh.ckc.core.RecordProcessingContext
 import avh.ckc.core.RetryPolicy
 import avh.ckc.core.metrics.ConsumerMetrics
-import avh.ckc.core.metrics.ConsumerRuntimeStatsTracker
 import avh.ckc.core.metrics.RecordDropReason
 import avh.ckc.core.processing.AdmittedRecordInterceptor
 import avh.ckc.core.processing.ProcessedRecordTracker
 import avh.ckc.core.processing.localRecordInterceptor
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.apache.kafka.clients.consumer.ConsumerRecord
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 import kotlin.time.Duration
 
 internal class FreshnessFirstDropOldestRecordProcessingRuntime<K, V>(
     workerConcurrency: Int,
-    workChannelCapacity: Int,
+    private val workChannelCapacity: Int,
     freshnessMaxRecordAge: Duration?,
     processingDispatcher: CoroutineDispatcher,
     scope: CoroutineScope,
@@ -45,34 +46,74 @@ internal class FreshnessFirstDropOldestRecordProcessingRuntime<K, V>(
     interceptor = interceptor,
     recordDropPolicy = FreshnessRecordAgeDropPolicy(freshnessMaxRecordAge, metrics)
 ) {
-    private val acceptingRecords = AtomicBoolean(true)
+    private val queue = ArrayDeque<ConsumerRecord<K, V>>()
+    private val waitingWorkers = ArrayDeque<CancellableContinuation<ConsumerRecord<K, V>?>>()
+    private var closed = false
 
-    override fun createChannel(
-        capacity: Int,
-        runtimeStats: ConsumerRuntimeStatsTracker
-    ): Channel<ConsumerRecord<K, V>> =
-        Channel(
-            capacity = capacity,
-            onBufferOverflow = BufferOverflow.DROP_OLDEST,
-            onUndeliveredElement = { record ->
-                runtimeStats.onWorkDequeued()
-                if (acceptingRecords.get() && processedRecordTracker.hasCurrentAssignment(record)) {
-                    metrics.onRecordDropped(record, RecordDropReason.QUEUE_OVERFLOW)
-                } else {
-                    reportAssignmentEnd(record)
-                }
-                processedRecordTracker.discard(record)
+    override fun enqueueWork(record: ConsumerRecord<K, V>): Boolean {
+        val waiter: CancellableContinuation<ConsumerRecord<K, V>?>?
+        val evicted = synchronized(queue) {
+            if (closed) return false
+            waiter = waitingWorkers.removeFirstOrNull()
+            if (waiter == null) {
+                val oldest = if (queue.size == workChannelCapacity) queue.removeFirst() else null
+                queue.addLast(record)
+                oldest
+            } else {
+                null
             }
-        )
-
-    override fun close(cause: Throwable?) {
-        acceptingRecords.set(false)
-        super.close(cause)
-        cancelQueuedWork()
+        }
+        waiter?.deliver(record)
+        evicted?.let { oldest ->
+            val reason = RecordDropReason.QUEUE_OVERFLOW.takeIf { processedRecordTracker.hasCurrentAssignment(oldest) }
+            discardQueuedWork(oldest, reason)
+        }
+        return true
     }
 
-    override suspend fun stop() {
-        acceptingRecords.set(false)
-        super.stop()
+    override suspend fun receiveWork(): ConsumerRecord<K, V>? {
+        currentCoroutineContext().ensureActive()
+        synchronized(queue) {
+            queue.removeFirstOrNull()?.let { return it }
+            if (closed) return null
+        }
+
+        return suspendCancellableCoroutine { worker ->
+            worker.invokeOnCancellation { synchronized(queue) { waitingWorkers.remove(worker) } }
+            val record = synchronized(queue) {
+                if (!worker.isActive) return@suspendCancellableCoroutine
+                queue.removeFirstOrNull().also {
+                    if (it == null && !closed) {
+                        waitingWorkers.addLast(worker)
+                        return@suspendCancellableCoroutine
+                    }
+                }
+            }
+            worker.deliver(record)
+        }
+    }
+
+    private fun CancellableContinuation<ConsumerRecord<K, V>?>.deliver(record: ConsumerRecord<K, V>?) {
+        // A worker may be cancelled after it was selected but before its dispatcher resumes it.
+        resume(record) { _, abandoned, _ -> abandoned?.let { discardQueuedWork(it) } }
+    }
+
+    override fun closeWork(cause: Throwable?) {
+        closeQueue(discard = false)
+    }
+
+    override fun close(cause: Throwable?) {
+        closeQueue(discard = true)
+    }
+
+    private fun closeQueue(discard: Boolean) {
+        val workers: List<CancellableContinuation<ConsumerRecord<K, V>?>>
+        val pending = synchronized(queue) {
+            closed = true
+            workers = waitingWorkers.toList().also { waitingWorkers.clear() }
+            if (discard) queue.toList().also { queue.clear() } else emptyList()
+        }
+        workers.forEach { it.resume(null) }
+        pending.forEach { discardQueuedWork(it) }
     }
 }

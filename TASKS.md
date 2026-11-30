@@ -7353,3 +7353,5 @@ Report `lifecycle_discard` only when a confirmed Kafka commit covers a freshness
 Emit handoff evidence for offsets eligible for replay and retain the old generation's commit frontier for late queue removals.
 Cover accepted and unobserved stash records, interrupted retries, canceled handlers, terminal queue cleanup, and replay replacing a stale queued record.
 Passed 247 core, 161 warm-up, 65 Spring Boot starter, 121 demo, and 35 audit analyzer tests.
+After review, isolate commits, cancellation, and cleanup by poll-loop assignment. Audit the current queued record when the first send loses a race with a replacement and channel close. Distinguish actual buffer eviction from cancellation during worker handoff.
+Passed 252 core and 161 warm-up tests, plus four Kafka integration tests for freshness-first and rebalance.

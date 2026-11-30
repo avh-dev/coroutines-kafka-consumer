@@ -17,7 +17,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -53,7 +52,10 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
     processingFailureHandler: ProcessingFailureHandler<K, V>,
     recordProcessingContext: RecordProcessingContext<K, V>?,
     private val processedRecordTracker: ProcessedRecordTracker,
-    interceptor: AdmittedRecordInterceptor<K, V> = localRecordInterceptor()
+    interceptor: AdmittedRecordInterceptor<K, V> = localRecordInterceptor(),
+    workChannelFactory: (Int, (Envelope<K, V>) -> Unit) -> Channel<Envelope<K, V>> = { capacity, onUndelivered ->
+        Channel(capacity, onUndeliveredElement = onUndelivered)
+    }
 ) : RecordProcessingRuntime<K, V> {
     private val recordProcessor = RecordProcessor(
         handler = handler,
@@ -76,11 +78,7 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
     // Set only for terminal/lifecycle cancellation. Graceful draining keeps failure reporting enabled.
     private val lifecycleCancellationRequested = AtomicBoolean(false)
     private val workChannel by lazy {
-        Channel<Envelope<K, V>>(
-            capacity = workChannelCapacity,
-            onBufferOverflow = BufferOverflow.SUSPEND,
-            onUndeliveredElement = { releaseQueuedEnvelope(it, abandoned = true) }
-        )
+        workChannelFactory(workChannelCapacity) { releaseQueuedEnvelope(it) }
     }
 
     private var workerJobs: List<Job> = emptyList()
@@ -155,8 +153,8 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
 
         val envelope = envelopeToSend ?: return true
         if (workChannel.trySend(envelope).isSuccess) return true
-        // A rejected admission returns to the poll stash with its lease. Cleanup may already own it.
-        return !releaseQueuedEnvelope(envelope, abandoned = false)
+        // Return this record to the stash only if nobody replaced or removed it.
+        return !releaseQueuedEnvelope(envelope, retryRecord = record)
     }
 
     override fun close(cause: Throwable?) {
@@ -238,28 +236,30 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
             }
         }
         successor?.let { envelope ->
-            if (!workChannel.trySend(envelope).isSuccess) releaseQueuedEnvelope(envelope, abandoned = true)
+            if (!workChannel.trySend(envelope).isSuccess) releaseQueuedEnvelope(envelope)
         }
     }
 
-    private fun releaseQueuedEnvelope(envelope: Envelope<K, V>, abandoned: Boolean): Boolean {
-        var released = false
-        states.compute(envelope.key) { _, state ->
-            if (state == null || state.queued !== envelope) {
+    /** Returns true when the caller still owns [retryRecord] and can return it to the poll stash. */
+    private fun releaseQueuedEnvelope(
+        envelope: Envelope<K, V>,
+        retryRecord: ConsumerRecord<K, V>? = null
+    ): Boolean {
+        var removed: ConsumerRecord<K, V>? = null
+        states.computeIfPresent(envelope.key) { _, state ->
+            if (state.queued !== envelope) {
                 state
             } else {
-                // Channel cancellation/close may report an undelivered envelope. Release capacity only if this
-                // exact envelope is still the current queued representative for its key.
+                removed = envelope.record
                 state.queued = null
-                released = true
                 if (state.inFlight) state else null
             }
         }
-        if (released) {
-            admissionBudget.release()
-            if (abandoned) abandonQueuedRecord(envelope.record)
-        }
-        return released
+        val record = removed ?: return false
+        admissionBudget.release()
+        if (record === retryRecord) return true
+        abandonQueuedRecord(record)
+        return false
     }
 
     private fun releaseAllQueuedEnvelopes() {
@@ -296,7 +296,7 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
         var inFlight: Boolean = false
     )
 
-    private class Envelope<K, V>(
+    internal class Envelope<K, V>(
         val key: RecordKeyIdentity,
         var record: ConsumerRecord<K, V>
     )

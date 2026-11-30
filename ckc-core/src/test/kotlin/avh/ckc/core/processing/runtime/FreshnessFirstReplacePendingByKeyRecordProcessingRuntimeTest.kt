@@ -20,6 +20,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -30,10 +33,84 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 class FreshnessFirstReplacePendingByKeyRecordProcessingRuntimeTest {
+    @Test
+    fun `when initial send fails after concurrent replacement then cleanup reports the accepted successor`() = runBlocking {
+        val partition = TopicPartition("topic-a", 0)
+        val registry = PartitionRegistry(tracksProcessedOffsets = false)
+        val state = registry.onPartitionsAssigned(listOf(partition)).single().apply { init(0L) }
+        val metrics = RecordingMetrics<String, String>()
+        val sending = CountDownLatch(1)
+        val channelClosed = CountDownLatch(1)
+        val allowSend = CountDownLatch(1)
+        val allowCleanup = CountDownLatch(1)
+        val runtime = FreshnessFirstReplacePendingByKeyRecordProcessingRuntime(
+            workerConcurrency = 1,
+            workChannelCapacity = 1,
+            freshnessMaxRecordAge = null,
+            processingDispatcher = Dispatchers.Default,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            metrics = metrics,
+            handler = KafkaRecordHandler { error("closed records must not start") },
+            retryPolicy = RetryPolicy.none(),
+            processingFailureHandler = ProcessingFailureHandler.skip(),
+            recordProcessingContext = null,
+            processedRecordTracker = PartitionProcessedRecordTracker(registry, trackOffsets = false),
+            workChannelFactory = { capacity, onUndelivered ->
+                val delegate = Channel(capacity, onUndeliveredElement = onUndelivered)
+                object : Channel<FreshnessFirstReplacePendingByKeyRecordProcessingRuntime.Envelope<String, String>> by delegate {
+                    override fun trySend(
+                        element: FreshnessFirstReplacePendingByKeyRecordProcessingRuntime.Envelope<String, String>
+                    ): ChannelResult<Unit> {
+                        sending.countDown()
+                        check(allowSend.await(5, TimeUnit.SECONDS))
+                        return delegate.trySend(element)
+                    }
+
+                    override fun close(cause: Throwable?): Boolean {
+                        val closed = delegate.close(cause)
+                        channelClosed.countDown()
+                        check(allowCleanup.await(5, TimeUnit.SECONDS))
+                        return closed
+                    }
+                }
+            }
+        )
+        val original = typedTestRecord(offset = 1L)
+        val successor = typedTestRecord(offset = 2L)
+        registry.observe(original, observeOffset = false, acceptOffset = true)
+        val first = async(Dispatchers.IO) { runtime.tryEmit(original) }
+        try {
+            assertTrue(sending.await(2, TimeUnit.SECONDS))
+            registry.observe(successor, observeOffset = false, acceptOffset = true)
+            assertTrue(runtime.tryEmit(successor))
+            state.revoke()
+            state.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED)
+            val close = async(Dispatchers.IO) { runtime.close(null) }
+            try {
+                assertTrue(channelClosed.await(2, TimeUnit.SECONDS))
+                allowSend.countDown()
+                assertTrue(withTimeout(2_000) { first.await() })
+                assertEquals(listOf(original), metrics.dropped.map { it.record })
+                assertEquals(RecordDropReason.REPLACED_BY_NEWER_KEY_RECORD, metrics.dropped.single().reason)
+                assertEquals(listOf(successor), metrics.handedOff.map { it.record })
+                assertEquals(0, runtime.stateSnapshot().workQueueSize)
+            } finally {
+                allowCleanup.countDown()
+                withTimeout(2_000) { close.await() }
+            }
+            assertEquals(1, metrics.handedOff.size)
+        } finally {
+            allowSend.countDown()
+            allowCleanup.countDown()
+        }
+    }
+
     @Test
     fun `when a revoked pipeline cannot retry then its outcome waits for the final commit`() = runBlocking {
         for (commitSucceeded in listOf(true, false)) {
@@ -60,7 +137,7 @@ class FreshnessFirstReplacePendingByKeyRecordProcessingRuntimeTest {
             registry.observe(record, observeOffset = false, acceptOffset = true)
             assertTrue(runtime.tryEmit(record))
             withTimeout(2_000) { started.await() }
-            registry.revoke(listOf(partition))
+            checkNotNull(registry.partitionStateFor(partition)).revoke()
             release.complete(Unit)
             withTimeout(2_000) { runtime.stop() }
             assertTrue(metrics.dropped.isEmpty())
@@ -68,7 +145,7 @@ class FreshnessFirstReplacePendingByKeyRecordProcessingRuntimeTest {
             assertTrue(metrics.failed.isEmpty())
 
             if (commitSucceeded) state.markCommitted(1L)
-            state.endFreshnessAssignment(RecordHandoffReason.CONSUMER_FAILED)
+            state.lease.end(RecordHandoffReason.CONSUMER_FAILED)
             if (commitSucceeded) {
                 assertEquals(listOf(1L), metrics.dropped.map { it.record.offset() })
                 assertEquals(RecordDropReason.LIFECYCLE_DISCARD, metrics.dropped.single().reason)
@@ -102,7 +179,7 @@ class FreshnessFirstReplacePendingByKeyRecordProcessingRuntimeTest {
         state.markCommitted(1L)
         registry.cancelAllActive()
         runtime.close(IllegalStateException("consumer failed"))
-        state.endFreshnessAssignment(RecordHandoffReason.CONSUMER_FAILED)
+        state.lease.end(RecordHandoffReason.CONSUMER_FAILED)
         withTimeout(2_000) { runtime.stop() }
 
         assertEquals(listOf(1L), metrics.dropped.map { it.record.offset() })
@@ -139,9 +216,9 @@ class FreshnessFirstReplacePendingByKeyRecordProcessingRuntimeTest {
         try {
             awaitFor(2_000L, 10L) { true.takeIf { started.size == 2 } }
             state.markCommitted(1L)
-            registry.revoke(listOf(partition))
-            state.endFreshnessAssignment(RecordHandoffReason.ASSIGNMENT_ENDED)
-            registry.cancelActive(listOf(partition))
+            checkNotNull(registry.partitionStateFor(partition)).revoke()
+            state.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED)
+            registry.cancelActive(setOf(state.lease))
             awaitFor(2_000L, 10L) { true.takeIf { metrics.dropped.size + metrics.handedOff.size == 2 } }
 
             assertEquals(listOf(1L), metrics.dropped.map { it.record.offset() })
@@ -173,8 +250,8 @@ class FreshnessFirstReplacePendingByKeyRecordProcessingRuntimeTest {
         registry.observe(old, observeOffset = false, acceptOffset = true)
         assertTrue(runtime.tryEmit(old))
 
-        registry.revoke(listOf(partition))
-        state.endFreshnessAssignment(RecordHandoffReason.ASSIGNMENT_ENDED)
+        checkNotNull(registry.partitionStateFor(partition)).revoke()
+        state.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED)
         registry.onPartitionsAssigned(listOf(partition)).single().init(0L, forceReset = true)
 
         val replay = typedTestRecord(offset = 1L)

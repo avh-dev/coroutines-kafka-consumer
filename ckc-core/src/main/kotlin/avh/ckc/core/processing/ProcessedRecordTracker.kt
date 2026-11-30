@@ -50,7 +50,7 @@ internal class PartitionProcessedRecordTracker(
     private val trackOffsets: Boolean = true
 ) : ProcessedRecordTracker {
     override fun <K, V> isProcessed(record: ConsumerRecord<K, V>): Boolean =
-        trackOffsets && partitionRegistry.partitionStateFor(record)?.isProcessed(record.offset()) == true
+        trackOffsets && partitionRegistry.isProcessed(record)
 
     override fun <K, V> markProcessed(record: ConsumerRecord<K, V>) {
         // A stale completion must never advance a newly assigned generation.

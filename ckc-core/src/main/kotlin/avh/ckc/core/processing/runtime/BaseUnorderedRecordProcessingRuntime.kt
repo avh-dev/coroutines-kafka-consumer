@@ -54,20 +54,32 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
         workQueueCapacity = workChannelCapacity
     )
     private val workChannel by lazy {
-        createChannel(workChannelCapacity, runtimeStats)
+        Channel<ConsumerRecord<K, V>>(
+            capacity = workChannelCapacity,
+            onUndeliveredElement = { discardQueuedWork(it) }
+        )
     }
 
     private var workerJobs: List<Job> = emptyList()
-    protected abstract fun createChannel(
-        capacity: Int,
-        runtimeStats: ConsumerRuntimeStatsTracker
-    ): Channel<ConsumerRecord<K, V>>
+    protected open suspend fun receiveWork(): ConsumerRecord<K, V>? = workChannel.receiveCatching().getOrNull()
+
+    protected open fun enqueueWork(record: ConsumerRecord<K, V>): Boolean = workChannel.trySend(record).isSuccess
+
+    protected open fun closeWork(cause: Throwable?) {
+        workChannel.close(cause)
+    }
+
+    protected fun discardQueuedWork(record: ConsumerRecord<K, V>, dropReason: RecordDropReason? = null) {
+        runtimeStats.onWorkDequeued()
+        if (dropReason == null) reportAssignmentEnd(record) else metrics.onRecordDropped(record, dropReason)
+        processedRecordTracker.discard(record)
+    }
 
     override fun start(onFailure: (Throwable) -> Unit) {
         workerJobs = List(workerConcurrency) { workerIndex ->
             scope.launch(processingDispatcher + CoroutineName("KafkaWorker-$workerIndex")) {
                 while (true) {
-                    val record = workChannel.receiveCatching().getOrNull() ?: break
+                    val record = receiveWork() ?: break
                     runtimeStats.onWorkDequeued()
                     if (!processedRecordTracker.tryStart(record)) {
                         reportAssignmentEnd(record)
@@ -89,7 +101,7 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
             }.also { job ->
                 job.invokeOnCompletion { cause ->
                     if (cause != null) {
-                        workChannel.close(cause)
+                        closeWork(cause)
                         onFailure(cause)
                     }
                 }
@@ -109,26 +121,20 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
         // Account before publication: a worker may receive the element before trySend returns.
         // Failed non-suspending sends never invoke the channel's undelivered-element callback.
         runtimeStats.onWorkEnqueued()
-        val result = workChannel.trySend(record)
-        if (!result.isSuccess) {
-            runtimeStats.onWorkDequeued()
-        }
-        return result.isSuccess
+        val accepted = enqueueWork(record)
+        if (!accepted) runtimeStats.onWorkDequeued()
+        return accepted
     }
 
     override fun close(cause: Throwable?) {
-        workChannel.close(cause)
-    }
-
-    protected fun cancelQueuedWork() {
-        workChannel.cancel()
+        closeWork(cause)
     }
 
     override fun stateSnapshot() = runtimeStats.snapshot()
 
     override suspend fun stop() {
         try {
-            workChannel.close()
+            closeWork(null)
             workerJobs.joinAll()
         } finally {
             metrics.unbindRuntimeMetrics()

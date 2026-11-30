@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -74,6 +76,141 @@ class ConsumerPollLoopTest {
 
     @Nested
     inner class FRESHNESS_FIRST_DROP_OLDEST {
+
+        @Test
+        fun `when loss arrives after reassignment then only the old poll loop loses its lease`() = runBlocking {
+            val mode = ProcessingMode.FRESHNESS_FIRST_DROP_OLDEST
+            val oldRecord = record(offset = 16L)
+            val newRecord = record(offset = 17L)
+            val listener = AtomicReference<ConsumerRebalanceListener?>()
+            val triggerLoss = AtomicBoolean(false)
+            val oldPoll = AtomicBoolean(true)
+            val old = PollLoopFixture(
+                processingMode = mode,
+                workChannelCapacity = 1,
+                listenerRef = listener,
+                pollAnswer = {
+                    when {
+                        triggerLoss.compareAndSet(true, false) -> {
+                            checkNotNull(listener.get()).onPartitionsLost(setOf(topicPartition))
+                            emptyRecords()
+                        }
+                        oldPoll.compareAndSet(true, false) -> recordsOf(topicPartition, oldRecord)
+                        else -> emptyRecords()
+                    }
+                }
+            )
+            val newPoll = AtomicBoolean(true)
+            val replacement = PollLoopFixture(
+                processingMode = mode,
+                workChannelCapacity = 1,
+                pollLoopId = 2,
+                sharePartitionRegistryWith = old,
+                pollAnswer = {
+                    if (newPoll.compareAndSet(true, false)) recordsOf(topicPartition, newRecord) else emptyRecords()
+                }
+            )
+            val oldJob = old.start()
+            val newPipeline = Job()
+            try {
+                withTimeout(2_000) { old.workChannel.receive() }
+                val oldOutcome = CompletableDeferred<RecordHandoffReason?>()
+                old.registry.reportFreshnessAssignmentEnd(oldRecord) { oldOutcome.complete(it) }
+                val replacementJob = replacement.start()
+                try {
+                    withTimeout(2_000) { replacement.workChannel.receive() }
+                    assertTrue(old.registry.tryStart(newRecord))
+                    old.registry.attach(newRecord, newPipeline)
+                    val newOutcome = CompletableDeferred<RecordHandoffReason?>()
+                    old.registry.reportFreshnessAssignmentEnd(newRecord) { newOutcome.complete(it) }
+                    triggerLoss.set(true)
+
+                    assertEquals(RecordHandoffReason.ASSIGNMENT_ENDED, withTimeout(2_000) { oldOutcome.await() })
+                    // The loss callback still has to cancel old pipelines after reporting their outcomes.
+                    verify(old.consumer, timeout(2_000)).close(any<Duration>())
+                    assertTrue(newPipeline.isActive)
+                    assertTrue(old.registry.hasCurrentAssignment(newRecord))
+                    assertFalse(newOutcome.isCompleted)
+                    old.registry.finish(newRecord)
+
+                    withTimeout(2_000) { replacement.prepareForShutdown().await() }
+                    withTimeout(2_000) { replacement.finalizeShutdown().await() }
+                    replacement.awaitDeadlineBoundedFreshnessCommit(17L)
+                    assertEquals(null, withTimeout(2_000) { newOutcome.await() })
+                } finally {
+                    replacementJob.cancel()
+                    replacementJob.join()
+                    replacement.loop.releaseResources()
+                }
+            } finally {
+                newPipeline.cancel()
+                oldJob.cancel()
+                oldJob.join()
+                old.loop.releaseResources()
+            }
+        }
+
+        @Test
+        fun `when old commit returns after reassignment then it confirms only the old lease`() = runBlocking {
+            val mode = ProcessingMode.FRESHNESS_FIRST_DROP_OLDEST
+            val oldRecord = record(offset = 16L)
+            val replay = record(offset = 16L)
+            val commitStarted = CountDownLatch(1)
+            val finishCommit = CountDownLatch(1)
+            val oldPoll = AtomicBoolean(true)
+            val old = PollLoopFixture(
+                processingMode = mode,
+                workChannelCapacity = 1,
+                commitRecordsThreshold = 1,
+                pollAnswer = {
+                    if (oldPoll.compareAndSet(true, false)) recordsOf(topicPartition, oldRecord) else emptyRecords()
+                }
+            )
+            doAnswer {
+                commitStarted.countDown()
+                check(finishCommit.await(5, TimeUnit.SECONDS))
+                null
+            }.whenever(old.consumer).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
+            val newPoll = AtomicBoolean(true)
+            val replacement = PollLoopFixture(
+                processingMode = mode,
+                workChannelCapacity = 1,
+                pollLoopId = 2,
+                sharePartitionRegistryWith = old,
+                pollAnswer = {
+                    if (newPoll.compareAndSet(true, false)) recordsOf(topicPartition, replay) else emptyRecords()
+                }
+            )
+            val oldJob = old.start()
+            try {
+                assertTrue(commitStarted.await(2, TimeUnit.SECONDS))
+                val oldOutcome = CompletableDeferred<RecordHandoffReason?>()
+                old.registry.reportFreshnessAssignmentEnd(oldRecord) { oldOutcome.complete(it) }
+                val replacementJob = replacement.start()
+                try {
+                    withTimeout(2_000) { replacement.workChannel.receive() }
+                    val newOutcome = CompletableDeferred<RecordHandoffReason?>()
+                    old.registry.reportFreshnessAssignmentEnd(replay) { newOutcome.complete(it) }
+                    finishCommit.countDown()
+
+                    assertEquals(null, withTimeout(2_000) { oldOutcome.await() })
+                    assertFalse(newOutcome.isCompleted)
+                    withTimeout(2_000) { replacement.prepareForShutdown().await() }
+                    withTimeout(2_000) { replacement.finalizeShutdown().await() }
+                    replacement.awaitDeadlineBoundedFreshnessCommit(16L)
+                    assertEquals(null, withTimeout(2_000) { newOutcome.await() })
+                } finally {
+                    replacementJob.cancel()
+                    replacementJob.join()
+                    replacement.loop.releaseResources()
+                }
+            } finally {
+                finishCommit.countDown()
+                oldJob.cancel()
+                oldJob.join()
+                old.loop.releaseResources()
+            }
+        }
 
         @Test
         fun `when revoke commits the accepted stash offset then only that record is dropped`() = runBlocking {

@@ -135,7 +135,7 @@ class AtLeastOnceOrderingRecordProcessingRuntimeTest {
         assertTrue(runtime.tryEmit(record))
         withTimeout(2_000) { attemptStarted.await() }
 
-        registry.revoke(listOf(topicPartition))
+        checkNotNull(registry.partitionStateFor(topicPartition)).revoke()
         releaseAttempt.complete(Unit)
 
         assertTrue(state.awaitPipelines(System.nanoTime() + 2.seconds.inWholeNanoseconds))

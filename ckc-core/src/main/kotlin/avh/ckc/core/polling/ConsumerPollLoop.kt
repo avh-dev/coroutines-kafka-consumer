@@ -345,11 +345,15 @@ internal class ConsumerPollLoop<K, V>(
                                 }
                             } catch (_: Exception) { }
                             finally {
-                                if (processingMode.isFreshnessFirst()) {
-                                    assignedPartitions.forEach {
-                                        it.endFreshnessAssignment(RecordHandoffReason.CONSUMER_FAILED)
+                                assignedPartitions.forEach { state ->
+                                    state.revoke()
+                                    if (processingMode.isFreshnessFirst()) {
+                                        state.lease.end(RecordHandoffReason.CONSUMER_FAILED)
                                     }
+                                    metrics.unbindPartitionMetrics(id, state)
                                 }
+                                assignedPartitions.clear()
+                                refreshAssignedPartitionSnapshot()
                             }
                         }
                     }
@@ -394,12 +398,11 @@ internal class ConsumerPollLoop<K, V>(
         partitions: Set<TopicPartition>,
         startOffsets: Map<TopicPartition, Long>
     ) {
-        val assignedPartitionStates = partitionStateRegistry.onPartitionsAssigned(partitions)
+        val assignedPartitionStates = registerAssignments(partitions)
         assignedPartitionStates.forEach { state ->
             state.init(startOffsets.getValue(state.topicPartition), forceReset = true)
             metrics.bindPartitionMetrics(id, state)
         }
-        assignedPartitions += assignedPartitionStates
         refreshAssignedPartitionSnapshot()
         readinessSignal.complete(Unit)
     }
@@ -445,19 +448,10 @@ internal class ConsumerPollLoop<K, V>(
     ) {
         val startedAt = System.nanoTime()
         var outcome = LifecycleOutcome.SUCCESS
-        val revokedPartitionStates = partitionStateRegistry.revoke(partitions).toSet()
+        val revokedPartitionStates = revokeAssignedPartitions(partitions)
         try {
             // A worker either registered before admission closed and is awaited below, or cannot start.
             discardStashedRecords(partitions)
-            for (tp in partitions) {
-                val partitionState = partitionStateRegistry.partitionStateFor(tp)
-                if (partitionState == null) {
-                    log.warn("Kafka consumer #$id: revoking unassigned partition $tp")
-                } else {
-                    assignedPartitions.remove(partitionState)
-                }
-            }
-            refreshAssignedPartitionSnapshot()
             val deadline = System.nanoTime() + partitionHandoffTimeoutNanos
             if (revokedPartitionStates.any { !it.awaitPipelines(deadline) }) {
                 throw PartitionHandoffTimeoutException("Timed out waiting for revoked partitions: $partitions")
@@ -489,29 +483,46 @@ internal class ConsumerPollLoop<K, V>(
                 } else {
                     RecordHandoffReason.CONSUMER_FAILED
                 }
-                revokedPartitionStates.forEach { it.endFreshnessAssignment(reason) }
+                revokedPartitionStates.forEach { it.lease.end(reason) }
             }
             metrics.onPartitionHandoff(System.nanoTime() - startedAt, outcome)
         }
     }
 
     private fun handlePartitionsLost(partitions: Collection<TopicPartition>) {
-        val lostStates = partitionStateRegistry.revoke(partitions)
+        val lostStates = revokeAssignedPartitions(partitions)
         if (processingMode.isFreshnessFirst()) {
-            lostStates.forEach { it.endFreshnessAssignment(RecordHandoffReason.ASSIGNMENT_ENDED) }
+            lostStates.forEach { it.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED) }
         }
         discardStashedRecords(partitions)
-        assignedPartitions.removeAll(lostStates.toSet())
-        refreshAssignedPartitionSnapshot()
         startRecovery("partitions lost: ${partitions.joinToString()}")
         recoveryDeadlineNanos = System.nanoTime() + recoveryTimeoutNanos
-        partitionStateRegistry.cancelActive(partitions)
+        partitionStateRegistry.cancelActive(lostStates.mapTo(mutableSetOf()) { it.lease })
         val deadline = System.nanoTime() + processingCancellationTimeoutNanos
         if (lostStates.any { !it.awaitPipelines(deadline) }) {
             throw PartitionHandoffTimeoutException("Timed out waiting for lost partitions: $partitions")
         }
         // Never commit a lost generation. Kafka will re-deliver from the authoritative group offset.
         lostStates.forEach { metrics.unbindPartitionMetrics(id, it) }
+    }
+
+    private fun revokeAssignedPartitions(partitions: Collection<TopicPartition>): Set<PartitionState> {
+        val requested = partitions.toSet()
+        val revoked = assignedPartitions.filterTo(mutableSetOf()) { it.topicPartition in requested }
+        revoked.forEach { it.revoke() }
+        assignedPartitions.removeAll(revoked)
+        refreshAssignedPartitionSnapshot()
+        return revoked
+    }
+
+    private fun registerAssignments(partitions: Collection<TopicPartition>): List<PartitionState> {
+        revokeAssignedPartitions(partitions).forEach { previous ->
+            if (processingMode.isFreshnessFirst()) {
+                previous.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED)
+            }
+            metrics.unbindPartitionMetrics(id, previous)
+        }
+        return partitionStateRegistry.onPartitionsAssigned(partitions).also { assignedPartitions += it }
     }
 
     /**
@@ -526,7 +537,7 @@ internal class ConsumerPollLoop<K, V>(
         consumer: KafkaConsumer<K, V>,
         partitions: Collection<TopicPartition>
     ) {
-        val assignedPartitionStates = partitionStateRegistry.onPartitionsAssigned(partitions)
+        val assignedPartitionStates = registerAssignments(partitions)
         if (partitions.isEmpty()) {
             if (recoveringLostAssignment) finishRecovery(LifecycleOutcome.SUCCESS)
             refreshAssignedPartitionSnapshot()
@@ -556,7 +567,6 @@ internal class ConsumerPollLoop<K, V>(
             }
             metrics.bindPartitionMetrics(id, it)
         }
-        assignedPartitions += assignedPartitionStates
         if (globalPauseActive || shutdownRequested) {
             try {
                 consumer.pause(partitions.toSet())
@@ -689,8 +699,9 @@ internal class ConsumerPollLoop<K, V>(
                 throw IllegalStateException("Final offset commit failed for Kafka consumer #$id")
             }
             assignedPartitions.forEach {
+                it.revoke()
                 if (processingMode.isFreshnessFirst()) {
-                    it.endFreshnessAssignment(RecordHandoffReason.ASSIGNMENT_ENDED)
+                    it.lease.end(RecordHandoffReason.ASSIGNMENT_ENDED)
                 }
                 metrics.unbindPartitionMetrics(id, it)
             }
@@ -709,6 +720,8 @@ internal class ConsumerPollLoop<K, V>(
         val commitDataByPartition = mutableMapOf<PartitionState, OffsetCommitData>()
         var offsetsCount = 0L
         for (partitionState in partitionStates) {
+            // A different poll loop can already own this partition when a callback arrives late.
+            if (partitionStateRegistry.partitionStateFor(partitionState.topicPartition) !== partitionState) continue
             val commitData = if (processingMode.tracksProcessedOffsets()) {
                 partitionState.advanceAndGetCommitData(forceMetadata)
             } else {
@@ -945,7 +958,8 @@ internal class ConsumerPollLoop<K, V>(
         return partitionStateRegistry.observe(
             record,
             observeOffset = processingMode.tracksProcessedOffsets(),
-            acceptOffset = processingMode.isFreshnessFirst()
+            acceptOffset = processingMode.isFreshnessFirst(),
+            state = partitionStateRegistry.partitionStateFor(record)?.takeIf { it in assignedPartitions }
         ) != null
     }
 
