@@ -912,6 +912,63 @@ class ExperimentReportTest(unittest.TestCase):
             for element in sequence_card.iter(f"{namespace}g")
         ))
 
+    def test_load_diagram_reuses_rows_and_wraps_cards_at_the_right_edge(self) -> None:
+        long_title = "Wide action " + "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW " * 2
+        report = SimpleNamespace(test_definition={
+            "base_tps": 5000,
+            "load_phases": [{
+                "name": "steady", "start_seconds": 0, "duration_seconds": 2700,
+                "start_percent": 100, "end_percent": 100,
+            }],
+            "measurement_windows": [
+                {"name": "sequential-scale-up", "start_seconds": 0, "duration_seconds": 1500},
+                {"name": "peak-plateau", "start_seconds": 1500, "duration_seconds": 600},
+                {"name": "cool-down", "start_seconds": 2100, "duration_seconds": 600},
+            ],
+            "chaos_scenarios": [
+                {"type": "wide", "title": long_title, "at_seconds": 2699, "target": "kafka"},
+                {"type": "short", "title": "Restart broker", "at_seconds": 2700},
+            ],
+        })
+        root = ET.fromstring(svg_renderer.load_profile_svg(report))
+        namespace = "{http://www.w3.org/2000/svg}"
+        frame = root.find(f'{namespace}rect[@data-boundary="load-profile"]')
+        self.assertGreater(float(frame.get("rx")), 0)
+        self.assertEqual("1.5", frame.get("stroke-width"))
+        background = root.find(f'{namespace}rect[@data-load-plot="background"]')
+        first_grid_line = root.find(f'{namespace}line[@data-grid-axis="x"]')
+        self.assertEqual("white", background.get("fill"))
+        self.assertLess(list(root).index(background), list(root).index(first_grid_line))
+        ranges = root.findall(f'{namespace}line[@data-duration-range="line"]')
+        scale, peak, cooldown = [float(line.get("y1")) for line in ranges]
+        self.assertEqual(scale, cooldown)
+        self.assertLess(scale, peak)
+        cards = root.findall(f"{namespace}g[@data-chaos-card]")
+        top = min(float(card.find(f"{namespace}rect").get("y")) for card in cards)
+        self.assertGreater(top, peak)
+        self.assertTrue(any(
+            float(card.find(f"{namespace}rect").get("y")) == top
+            for card in cards[1:]
+        ))
+        wide, short = cards[-2:]
+        wide_frame, short_frame = [card.find(f"{namespace}rect") for card in (wide, short)]
+        wy, wh = (float(wide_frame.get(field)) for field in ("y", "height"))
+        sy, sh = (float(short_frame.get(field)) for field in ("y", "height"))
+        self.assertTrue(wy + wh < sy or sy + sh < wy)
+        card_right = float(wide_frame.get("x")) + float(wide_frame.get("width"))
+        self.assertLess(card_right, float(frame.get("x")) + float(frame.get("width")))
+        titles = wide.findall(f'{namespace}text[@class="card-title"]')
+        self.assertGreater(len(titles), 1)
+        self.assertEqual("".join(long_title.split()), "".join("".join(title.text.split()) for title in titles))
+        for title in titles:
+            self.assertLess(
+                float(title.get("x")) + svg_renderer.estimated_text_width(title.text, svg_renderer.LOAD_CARD_TITLE_FONT_SIZE),
+                card_right,
+            )
+        time = wide.find(f'{namespace}text[@class="card-time"]')
+        self.assertGreater(float(time.get("y")), float(titles[-1].get("y")))
+        self.assertLess(float(time.get("y")), wy + wh)
+
     def test_timeline_aligns_legend_left_and_keeps_compact_card_text_inside(self) -> None:
         report = SimpleNamespace(test_definition={
             "base_tps": 5000,
@@ -945,30 +1002,28 @@ class ExperimentReportTest(unittest.TestCase):
             float(action_frame.attrib["x"]) + float(action_frame.attrib["width"]) + 8,
             float(labels[0].attrib["x"]),
         )
-        title_end = float(labels[0].attrib["x"]) + svg_renderer.estimated_text_width("Steady", 12)
+        title_end = float(labels[0].attrib["x"]) + svg_renderer.estimated_text_width("Steady", svg_renderer.LOAD_CARD_TITLE_FONT_SIZE)
         self.assertAlmostEqual(8, float(labels[1].attrib["x"]) - title_end, places=1)
         self.assertAlmostEqual(8, float(labels[2].attrib["x"]) - float(labels[1].attrib["x"]), places=1)
         self.assertAlmostEqual(16, float(labels[2].attrib["x"]) - title_end, places=1)
-        time_end = float(labels[2].attrib["x"]) + svg_renderer.estimated_text_width("0m–10m", 11)
+        time_end = float(labels[2].attrib["x"]) + svg_renderer.estimated_text_width("0m–10m", svg_renderer.LOAD_CARD_TIME_FONT_SIZE)
         self.assertAlmostEqual(
             svg_renderer.CARD_RIGHT_PADDING,
             float(frame.attrib["x"]) + float(frame.attrib["width"]) - time_end,
             places=1,
         )
 
-        legend = next(
-            element for element in root.iter(f"{namespace}g")
-            if element.attrib.get("data-icon-role") == "action-legend"
-        )
-        legend_frame = next(legend.iter(f"{namespace}rect"))
-        self.assertEqual(75, float(legend_frame.attrib["x"]))
-        self.assertGreater(float(legend_frame.attrib["y"]), float(frame.attrib["y"]) + float(frame.attrib["height"]) + 70)
-        legend_title = next(
-            text for text in root.iter(f"{namespace}text")
-            if "".join(text.itertext()) == "Experiment events and stages"
-        )
-        self.assertEqual("legend-title", legend_title.attrib["class"])
-        self.assertEqual(75, float(legend_title.attrib["x"]))
+        legend = root.find(f'{namespace}g[@data-event-legend="true"]')
+        legend_frame = legend.find(f"{namespace}rect")
+        self.assertEqual(frame.attrib["x"], legend_frame.attrib["x"])
+        self.assertEqual("#fffbeb", legend_frame.attrib["fill"])
+        self.assertEqual("#64748b", legend_frame.attrib["stroke"])
+        self.assertGreater(float(legend_frame.attrib["y"]), float(frame.attrib["y"]) + float(frame.attrib["height"]))
+        legend_title = legend.find(f'{namespace}text[@class="legend-title"]')
+        self.assertEqual("Experiment events and stages", legend_title.text)
+        legend_icon = legend.find(f'{namespace}g[@data-icon-role="action-legend"]/{namespace}rect')
+        self.assertEqual(legend_title.attrib["x"], legend_icon.attrib["x"])
+        self.assertGreater(float(legend_title.attrib["x"]), float(legend_frame.attrib["x"]))
         legend_label = next(
             text for text in root.iter(f"{namespace}text")
             if "".join(text.itertext()) == "Measurement window"
@@ -1343,7 +1398,7 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual(30.0, report.targets[0].events[0]["at_seconds"])
             self.assertEqual("target-a", report.targets[0].events[0]["target_name"])
             svg = svg_renderer.load_profile_svg(report)
-            self.assertIn("Planned time from workload start", svg)
+            self.assertNotIn("Planned time from workload start", svg)
             self.assertIn(">Max load</text>", svg)
 
             report.environment["kafka"]["mode"] = "msk"
@@ -1645,10 +1700,6 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertNotIn(">100%</text>", svg)
             root_element = ET.fromstring(svg)
             namespace = "{http://www.w3.org/2000/svg}"
-            text_elements = {
-                "".join(element.itertext()): element
-                for element in root_element.iter(f"{namespace}text")
-            }
             degradation_card = next(
                 element
                 for element in root_element.iter(f"{namespace}g")
@@ -1682,26 +1733,13 @@ class ExperimentReportTest(unittest.TestCase):
                 ["pod_delete", "measurement", "tcpdump", "service_outage", "service_restart", "stubs_degradation"],
                 [element.attrib["data-chaos-card"] for element in chronological_cards],
             )
-            chronological_card_y = [
-                float(next(card.iter(f"{namespace}rect")).attrib["y"])
-                for card in chronological_cards
-            ]
-            self.assertEqual(
-                sorted(chronological_card_y, reverse=True),
-                chronological_card_y,
-            )
-            chaos_y = [
-                float(text_elements[label].attrib["y"])
-                for label in (
-                    "Delete random application pod",
-                    "Pause Kafka broker 1",
-                    "Restart Redis",
-                    "Degrade downstream responses",
-                )
-            ]
-            self.assertGreater(chaos_y[0], chaos_y[1])
-            self.assertGreater(chaos_y[1], chaos_y[2])
-            self.assertGreater(chaos_y[2], chaos_y[3])
+            card_frames = [next(card.iter(f"{namespace}rect")) for card in chronological_cards]
+            self.assertLess(len({frame.attrib["y"] for frame in card_frames}), len(card_frames))
+            for index, frame in enumerate(card_frames):
+                x, y, width, height = (float(frame.attrib[key]) for key in ("x", "y", "width", "height"))
+                for neighbor in card_frames[index + 1:]:
+                    nx, ny, nw, nh = (float(neighbor.attrib[key]) for key in ("x", "y", "width", "height"))
+                    self.assertTrue(x + width < nx or nx + nw < x or y + height < ny or ny + nh < y)
             smoothed_paths = [
                 element
                 for element in root_element.iter(f"{namespace}path")
@@ -1737,8 +1775,12 @@ class ExperimentReportTest(unittest.TestCase):
                 {element.attrib.get("data-scenario-type") for element in duration_ranges},
             )
             range_y_positions = [float(element.attrib["y1"]) for element in duration_ranges]
-            self.assertEqual(sorted(range_y_positions), range_y_positions)
-            self.assertEqual(len(range_y_positions), len(set(range_y_positions)))
+            for row_y in set(range_y_positions):
+                spans = [
+                    (float(element.attrib["x1"]), float(element.attrib["x2"]))
+                    for element in duration_ranges if float(element.attrib["y1"]) == row_y
+                ]
+                self.assertTrue(all(previous[1] < current[0] for previous, current in zip(spans, spans[1:])))
             outage_interval = next(
                 element
                 for element in intervals
@@ -1788,9 +1830,13 @@ class ExperimentReportTest(unittest.TestCase):
                 if element.attrib.get("data-duration-arrow") in {"start", "end"}
                 and element.attrib.get("data-scenario-type") == "service_outage"
             ]
-            self.assertEqual({"start", "end"}, {
-                element.attrib["data-duration-arrow"] for element in duration_arrows
-            })
+            self.assertEqual(["end"], [element.attrib["data-duration-arrow"] for element in duration_arrows])
+            start_dot = next(
+                element for element in root_element.iter(f"{namespace}circle")
+                if element.get("data-duration-start") == "dot" and element.get("data-scenario-type") == "service_outage"
+            )
+            self.assertEqual(interval_range.attrib["x1"], start_dot.attrib["cx"])
+            self.assertEqual(interval_range.attrib["y1"], start_dot.attrib["cy"])
             self.assertTrue(all(element.attrib["stroke-width"] == "1.4" for element in duration_arrows))
             outage_card = next(
                 element

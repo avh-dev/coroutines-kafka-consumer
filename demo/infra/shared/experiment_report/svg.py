@@ -4,6 +4,7 @@ import base64
 import html
 import math
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -1030,7 +1031,15 @@ def chaos_card_time_label(scenario: dict[str, Any]) -> str:
 
 CARD_TEXT_MARGIN = 8
 CARD_TEXT_GAP = CARD_TEXT_MARGIN * 2
-CARD_RIGHT_PADDING = 20
+CARD_RIGHT_PADDING = 16
+LOAD_AXIS_FONT_SIZE = 14
+LOAD_CARD_TITLE_FONT_SIZE = 15
+LOAD_CARD_TIME_FONT_SIZE = 14
+LOAD_TITLE_LINE_HEIGHT = 19
+LOAD_LEGEND_FONT_SIZE = 14
+LOAD_CARD_ROW_GAP = 10
+LOAD_FRAME_INSET = 8
+LOAD_FRAME_PADDING = 10
 
 
 def estimated_text_width(value: str, font_size: float) -> float:
@@ -1038,8 +1047,10 @@ def estimated_text_width(value: str, font_size: float) -> float:
     for character in value:
         if character in " ilIjtfr1.,:;|'":
             factor = 0.32
-        elif character in "mwMW@%":
-            factor = 0.80
+        elif character in "MW@":
+            factor = 1.00
+        elif character in "mw%":
+            factor = 0.88
         elif character in "–—":
             factor = 0.70
         elif character.isupper():
@@ -1047,84 +1058,158 @@ def estimated_text_width(value: str, font_size: float) -> float:
         else:
             factor = 0.55
         width += factor * font_size
-    return width
+    return width * 1.12
 
 
-def chaos_card_header_width(scenario: dict[str, Any]) -> float:
-    title_width = estimated_text_width(chaos_card_title(scenario), 12)
-    time_width = estimated_text_width(chaos_card_time_label(scenario), 11)
-    title_offset = 75 if scenario.get("target") and scenario.get("type") != "sequence" else 41
-    return title_offset + title_width + CARD_TEXT_GAP + time_width + CARD_RIGHT_PADDING
+def wrap_svg_label(text: str, width: float, font_size: float) -> list[str]:
+    lines = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}" if current else word
+        if estimated_text_width(candidate, font_size) <= width:
+            current = candidate
+            continue
+        if current:
+            lines.append(current)
+        current = ""
+        for character in word:
+            if current and estimated_text_width(current + character, font_size) > width:
+                lines.append(current)
+                current = ""
+            current += character
+    if current:
+        lines.append(current)
+    return lines
 
 
-def chaos_card_dimensions(scenario: dict[str, Any]) -> tuple[float, float]:
-    if scenario.get("type") == "sequence":
-        steps = [step for step in scenario.get("steps", []) if isinstance(step, dict)]
-        header_width = chaos_card_header_width(scenario)
-        step_widths = []
-        step_heights = []
-        for step in steps:
-            step_width, step_height = chaos_card_dimensions(step)
-            step_widths.append(step_width + 12)
-            step_heights.append(max(36, step_height))
-        return min(900, max(300, header_width, *step_widths)), 44 + sum(step_heights) + 6
+@dataclass(frozen=True)
+class LoadCardHeader:
+    title_offset: int
+    title_lines: list[str]
+    time: str
+    inline_time: bool
+
+    @property
+    def height(self) -> int:
+        extra_lines = len(self.title_lines) - 1 + bool(self.time and not self.inline_time)
+        return 36 + LOAD_TITLE_LINE_HEIGHT * extra_lines
+
+
+def load_card_header(scenario: dict[str, Any], width: float, *, sequence_step: bool = False) -> LoadCardHeader:
+    title = chaos_card_title(scenario)
+    target = scenario.get("target") if sequence_step or scenario.get("type") != "sequence" else None
+    title_offset = 75 if target else 41
+    duration = scenario.get("duration_seconds")
+    time = (
+        format_duration(float(duration)) if duration is not None else ""
+    ) if sequence_step else chaos_card_time_label(scenario)
+    available = width - title_offset - CARD_RIGHT_PADDING
+    title_width = estimated_text_width(title, LOAD_CARD_TITLE_FONT_SIZE)
+    inline_time = bool(
+        time and title_width + CARD_TEXT_GAP + estimated_text_width(time, LOAD_CARD_TIME_FONT_SIZE) <= available + 0.01
+    )
+    lines = wrap_svg_label(title, available, LOAD_CARD_TITLE_FONT_SIZE) or [""]
+    return LoadCardHeader(title_offset, lines, time, inline_time)
+
+
+def load_card_header_svg(header: LoadCardHeader, x: float, y: float) -> list[str]:
+    title_x = x + header.title_offset
+    result = [
+        f'<text class="card-title" x="{title_x:.1f}" y="{y+23+index*LOAD_TITLE_LINE_HEIGHT:.1f}">{esc(line)}</text>'
+        for index, line in enumerate(header.title_lines)
+    ]
+    if header.inline_time:
+        title_end = title_x + estimated_text_width(header.title_lines[0], LOAD_CARD_TITLE_FONT_SIZE)
+        result.extend([
+            f'<text class="card-time" x="{title_end+CARD_TEXT_MARGIN:.1f}" y="{y+23:.1f}" text-anchor="middle">·</text>',
+            f'<text class="card-time" x="{title_end+CARD_TEXT_GAP:.1f}" y="{y+23:.1f}">{esc(header.time)}</text>',
+        ])
+    elif header.time:
+        time_y = y + 23 + len(header.title_lines) * LOAD_TITLE_LINE_HEIGHT
+        result.append(f'<text class="card-time" x="{title_x:.1f}" y="{time_y:.1f}">{esc(header.time)}</text>')
+    return result
+
+
+def chaos_card_dimensions(
+    scenario: dict[str, Any], *, width_limit: float | None = None, sequence_step: bool = False,
+) -> tuple[float, float]:
+    sequence = scenario.get("type") == "sequence" and not sequence_step
     rows = stubs_table_rows(scenario)
+    width_limit = width_limit or (900 if sequence or rows else 680)
+    header = load_card_header(scenario, width_limit, sequence_step=sequence_step)
+    title_width = estimated_text_width(chaos_card_title(scenario), LOAD_CARD_TITLE_FONT_SIZE)
+    time_width = CARD_TEXT_GAP + estimated_text_width(header.time, LOAD_CARD_TIME_FONT_SIZE) if header.time else 0
+    width = header.title_offset + title_width + time_width + CARD_RIGHT_PADDING
+    steps = [step for step in scenario.get("steps", []) if isinstance(step, dict)] if sequence else []
+    if sequence:
+        step_widths = [
+            chaos_card_dimensions(step, width_limit=width_limit - 16, sequence_step=True)[0] + 16
+            for step in steps
+        ]
+        width = max(300, width, *step_widths)
+    if rows:
+        width = max(width, 280, 20 + len(rows) * 220)
+    width = min(width_limit, width)
+    header_height = load_card_header(scenario, width, sequence_step=sequence_step).height
+    if sequence:
+        return width, header_height + 18 + sum(
+            chaos_card_dimensions(step, width_limit=width - 16, sequence_step=True)[1] for step in steps
+        )
     if rows:
         table = scenario.get("stubs_changes")
         columns = table.get("columns") if isinstance(table, dict) else []
-        return min(900, max(280, 20 + len(rows) * 220, chaos_card_header_width(scenario))), 76 + max(1, len(columns)) * 25
-    return min(680, max(110, chaos_card_header_width(scenario))), 36
+        return width, header_height + 40 + max(1, len(columns)) * 25
+    return width, header_height
+
+
+def pack_load_rows(
+    spans: list[tuple[int, float, float]], *, gap: float = 0,
+) -> list[list[int]]:
+    """Place spans in event order, using the highest row with space."""
+    rows: list[list[tuple[int, float, float]]] = []
+    for span in spans:
+        _index, left, right = span
+        for row in rows:
+            if all(end + gap < left or right + gap < start for _, start, end in row):
+                row.append(span)
+                break
+        else:
+            rows.append([span])
+    return [[index for index, _, _ in row] for row in rows]
 
 
 def sequence_steps_svg(
-    scenario: dict[str, Any],
-    card_x: float,
-    card_y: float,
-    card_width: float,
+    scenario: dict[str, Any], card_x: float, card_y: float, card_width: float, header_height: float,
 ) -> list[str]:
     steps = [step for step in scenario.get("steps", []) if isinstance(step, dict)]
     if not steps:
         return []
+    separator_y = card_y + header_height + 6
     result = [
         '<g data-sequence-layout="vertical">',
-        f'<line x1="{card_x+10:.1f}" y1="{card_y+42:.1f}" x2="{card_x+card_width-10:.1f}" '
-        f'y2="{card_y+42:.1f}" stroke="#ddd6fe"/>',
+        f'<line x1="{card_x+10:.1f}" y1="{separator_y:.1f}" x2="{card_x+card_width-10:.1f}" '
+        f'y2="{separator_y:.1f}" stroke="#ddd6fe"/>',
     ]
-    row_y = card_y + 48
+    row_x = card_x + 8
+    row_width = card_width - 16
+    row_y = separator_y + 6
     for index, step in enumerate(steps, start=1):
-        _step_width, step_height = chaos_card_dimensions(step)
-        step_height = max(36, step_height)
+        _step_width, step_height = chaos_card_dimensions(step, width_limit=row_width, sequence_step=True)
+        header = load_card_header(step, row_width, sequence_step=True)
         action = str(step.get("action") or "chaos")
         target = str(step.get("target") or "")
-        title = chaos_card_title(step)
-        duration = step.get("duration_seconds")
         step_color = ACTION_COLORS.get(action, ACTION_COLORS["chaos"])
         background = "#fafafa" if index % 2 else "#f8fafc"
-        result.extend(
-            [
-                f'<g data-sequence-step="{index}" data-scenario-type="{esc(step.get("type"))}">',
-                f'<rect x="{card_x+8:.1f}" y="{row_y:.1f}" width="{card_width-16:.1f}" '
-                f'height="{step_height:.1f}" rx="6" fill="{background}"/>',
-                action_icon(action, card_x + 12, row_y + 4),
-            ]
-        )
-        if target:
-            result.append(service_icon(target, card_x + 47, row_y + 4))
-            title_x = card_x + 83
-        else:
-            title_x = card_x + 47
-        result.append(f'<text class="card-title" x="{title_x:.1f}" y="{row_y+22:.1f}">{esc(title)}</text>')
-        if duration is not None:
-            title_end = title_x + estimated_text_width(title, 12)
-            separator_x = title_end + CARD_TEXT_MARGIN
-            time_x = title_end + CARD_TEXT_GAP
-            result.extend([
-                f'<text class="card-time" x="{separator_x:.1f}" y="{row_y+22:.1f}" text-anchor="middle">·</text>',
-                f'<text class="card-time" x="{time_x:.1f}" y="{row_y+22:.1f}">'
-                f'{esc(format_duration(float(duration)))}</text>',
-            ])
-        result.extend(stubs_table_svg(step, card_x + 8, row_y, card_width - 16, step_color))
-        result.append("</g>")
+        result.extend([
+            f'<g data-sequence-step="{index}" data-scenario-type="{esc(step.get("type"))}">',
+            f'<rect x="{row_x:.1f}" y="{row_y:.1f}" width="{row_width:.1f}" '
+            f'height="{step_height:.1f}" rx="6" fill="{background}"/>',
+            action_icon(action, row_x + 5, row_y + 4),
+            *([service_icon(target, row_x + 38, row_y + 4)] if target else []),
+            *load_card_header_svg(header, row_x, row_y),
+            *stubs_table_svg(step, row_x, row_y, row_width, step_color, header.height),
+            "</g>",
+        ])
         row_y += step_height
     result.append("</g>")
     return result
@@ -1136,6 +1221,7 @@ def stubs_table_svg(
     card_y: float,
     card_width: float,
     color: str,
+    header_height: float,
 ) -> list[str]:
     rows = stubs_table_rows(scenario)
     if not rows:
@@ -1144,7 +1230,7 @@ def stubs_table_svg(
     raw_columns = table.get("columns") if isinstance(table, dict) else None
     columns = tuple(str(column) for column in raw_columns) if isinstance(raw_columns, list) else ("errors",)
     table_x = card_x + 10
-    table_y = card_y + 42
+    table_y = card_y + header_height + 6
     table_width = card_width - 20
     stream_width = table_width / len(rows)
     row_height = 25
@@ -1205,8 +1291,58 @@ def load_profile_svg(report: ExperimentReport) -> str:
         for topic in report.test_definition.get("load_topics", [])
         if isinstance(topic, dict) and float(topic.get("percent") or 0) > 0
     ]
-    left, right = 75, 20
-    top = 92 if load_topics else 28
+    base_tps = float(report.test_definition.get("base_tps") or 0)
+    maximum_percent = max(
+        [
+            100.0,
+            *[float(phase["start_percent"]) for phase in phases],
+            *[float(phase["end_percent"]) for phase in phases],
+        ]
+    )
+    maximum_tps = max(1.0, base_tps * maximum_percent / 100)
+    tps_step = nice_step(maximum_tps)
+    axis_max_tps = math.ceil(maximum_tps / tps_step) * tps_step
+    tick_width = estimated_text_width(format_tps(axis_max_tps), LOAD_AXIS_FONT_SIZE)
+    left, right = max(94, math.ceil(48 + tick_width)), 34
+    plot_width = width - left - right
+    topic_legend = []
+    legend_y = 44
+    if load_topics:
+        columns = min(len(load_topics), max(1, plot_width // 265))
+        slot_width = plot_width / columns
+        text_width = slot_width - 27
+        for offset in range(0, len(load_topics), columns):
+            topic_labels = []
+            for topic in load_topics[offset:offset + columns]:
+                percent = float(topic.get("percent") or 0)
+                rate = maximum_tps * percent / 100
+                name = str(topic.get("topic") or "")
+                detail = f"{format_tps(percent)}% · max {format_tps(rate)} TPS"
+                topic_labels.append((name, detail))
+            multiline = any(
+                estimated_text_width(f"{name} · {detail}", LOAD_AXIS_FONT_SIZE) > text_width
+                for name, detail in topic_labels
+            )
+            line_count = 1
+            for column, (name, detail) in enumerate(topic_labels):
+                labels = (
+                    wrap_svg_label(name, text_width, LOAD_AXIS_FONT_SIZE)
+                    + wrap_svg_label(detail, text_width, LOAD_AXIS_FONT_SIZE)
+                    if multiline else [f"{name} · {detail}"]
+                )
+                item_x = left + column * slot_width
+                fill, border, _text = topic_palette(name)
+                topic_legend.append(
+                    f'<rect data-topic-legend="{esc(name)}" x="{item_x:.1f}" y="{legend_y-10}" width="12" height="12" '
+                    f'rx="2" fill="{fill}" stroke="{border}" stroke-width="0.8"/>'
+                )
+                topic_legend.extend(
+                    f'<text class="axis-label" x="{item_x+19:.1f}" y="{legend_y+index*18}">{esc(label)}</text>'
+                    for index, label in enumerate(labels)
+                )
+                line_count = max(line_count, len(labels))
+            legend_y += line_count * 18 + 8
+    top = max(92, legend_y + 12) if load_topics else 36
     plot_height = 220
     axis_y = top + plot_height
     planned_chaos_scenarios = [
@@ -1253,9 +1389,6 @@ def load_profile_svg(report: ExperimentReport) -> str:
         })
     chaos_scenarios.sort(key=lambda scenario: float(scenario.get("at_seconds") or 0))
     card_dimensions = [chaos_card_dimensions(scenario) for scenario in chaos_scenarios]
-    card_gap = 7
-    cards_height = sum(card_height for _card_width, card_height in card_dimensions)
-    cards_height += max(0, len(card_dimensions) - 1) * card_gap
     legend_actions = []
     for scenario in chaos_scenarios:
         nested_steps = scenario.get("steps")
@@ -1266,38 +1399,17 @@ def load_profile_svg(report: ExperimentReport) -> str:
             action = str(candidate.get("action") or "chaos")
             if action not in legend_actions:
                 legend_actions.append(action)
-    legend_rows: list[list[tuple[str, str, float]]] = []
-    available_legend_width = width - left - right
-    for action in legend_actions:
-        label = ACTION_LABELS.get(action, ACTION_LABELS["chaos"])
-        item_width = 28 + 7 + len(label) * 6.2 + 20
-        if not legend_rows or sum(item[2] for item in legend_rows[-1]) + item_width > available_legend_width:
-            legend_rows.append([])
-        legend_rows[-1].append((action, label, item_width))
-    legend_items = []
-    for row_index, row in enumerate(legend_rows):
-        legend_x = left
-        for action, label, item_width in row:
-            legend_items.append((action, label, legend_x, row_index))
-            legend_x += item_width
-    legend_height = 82 + len(legend_rows) * 38 if legend_items else 0
-    duration_indexes = [
-        index
+    interval_rows = pack_load_rows([
+        (index, float(scenario.get("at_seconds") or 0), float(scenario.get("end_seconds") or scenario.get("at_seconds") or 0))
         for index, scenario in enumerate(chaos_scenarios)
         if scenario.get("duration_seconds") is not None
-    ]
-    range_lane_gap = 16
+    ])
     range_y_positions = {
-        scenario_index: axis_y + 58 + range_index * range_lane_gap
-        for range_index, scenario_index in enumerate(duration_indexes)
+        index: axis_y + 62 + row * 17
+        for row, indexes in enumerate(interval_rows)
+        for index in indexes
     }
-    cards_top = (
-        axis_y + 58 + max(0, len(duration_indexes) - 1) * range_lane_gap + 14
-        if duration_indexes else axis_y + 52
-    )
-    cards_block_height = cards_height if card_dimensions else 0
-    height = cards_top + cards_block_height + legend_height + 18
-    plot_width = width - left - right
+    cards_top = max(range_y_positions.values(), default=axis_y + 43) + 17
     load_total = sum(float(phase["duration_seconds"]) for phase in phases)
     chaos_total = max(
         [
@@ -1307,26 +1419,56 @@ def load_profile_svg(report: ExperimentReport) -> str:
         default=0,
     )
     total = max(1, load_total, chaos_total)
-    x_tick = horizontal_tick_seconds(total)
+    x_tick = horizontal_tick_seconds(total, plot_width)
     x_ticks = []
     elapsed = 0
     while elapsed <= total:
         x_ticks.append((elapsed, left + plot_width * elapsed / total))
         elapsed += x_tick
-    base_tps = float(report.test_definition.get("base_tps") or 0)
-    maximum_percent = max(
-        [
-            100.0,
-            *[float(phase["start_percent"]) for phase in phases],
-            *[float(phase["end_percent"]) for phase in phases],
-        ]
-    )
-    maximum_tps = max(1.0, base_tps * maximum_percent / 100)
-    tps_step = nice_step(maximum_tps)
-    axis_max_tps = math.ceil(maximum_tps / tps_step) * tps_step
 
     def x(seconds: float) -> float:
         return left + plot_width * seconds / total
+
+    card_inset = LOAD_FRAME_INSET + LOAD_FRAME_PADDING
+    card_x_positions = [
+        min(max(card_inset, x(float(scenario.get("at_seconds") or 0)) - 19), width - card_width - card_inset)
+        for scenario, (card_width, _card_height) in zip(chaos_scenarios, card_dimensions, strict=True)
+    ]
+    card_rows = pack_load_rows([
+        (index, card_x, card_x + card_width)
+        for index, (card_x, (card_width, _card_height)) in enumerate(zip(card_x_positions, card_dimensions, strict=True))
+    ], gap=LOAD_CARD_ROW_GAP)
+    card_y_positions = {}
+    cards_bottom = cards_top
+    for indexes in card_rows:
+        for index in indexes:
+            card_y_positions[index] = cards_bottom
+        cards_bottom += max(card_dimensions[index][1] for index in indexes) + LOAD_CARD_ROW_GAP
+    if card_rows:
+        cards_bottom -= LOAD_CARD_ROW_GAP
+    legend_title = "Experiment events and stages"
+    legend_padding = 12
+    legend_title_width = estimated_text_width(legend_title, 15)
+    legend_entries = []
+    for action in legend_actions:
+        label = ACTION_LABELS.get(action, ACTION_LABELS["chaos"])
+        item_width = 35 + estimated_text_width(label, LOAD_LEGEND_FONT_SIZE) + 18
+        legend_entries.append((action, label, item_width))
+    legend_rows: list[list[tuple[str, str, float]]] = []
+    legend_bottom = cards_bottom
+    if legend_entries:
+        minimum_width = max(legend_title_width, *(entry[2] for entry in legend_entries))
+        legend_x = min(card_x_positions[0], width - card_inset - minimum_width - 2 * legend_padding)
+        available_width = width - card_inset - legend_x - 2 * legend_padding
+        for entry in legend_entries:
+            if not legend_rows or sum(item[2] for item in legend_rows[-1]) + entry[2] > available_width + 0.01:
+                legend_rows.append([])
+            legend_rows[-1].append(entry)
+        legend_width = max(legend_title_width, *(sum(item[2] for item in row) for row in legend_rows)) + 2 * legend_padding
+        legend_top = cards_bottom + 14
+        legend_height = 40 + len(legend_rows) * 34
+        legend_bottom = legend_top + legend_height
+    height = math.ceil(legend_bottom + 24)
 
     def y(tps: float) -> float:
         return top + plot_height * (1 - tps / axis_max_tps)
@@ -1346,20 +1488,22 @@ def load_profile_svg(report: ExperimentReport) -> str:
                 return start_tps + (end_tps - start_tps) * progress
         return phase_tps(phases[-1]["end_percent"]) if phases else 0
 
-    body = []
-    if load_topics:
-        legend_slot_width = plot_width / len(load_topics)
-        for index, topic in enumerate(load_topics):
-            percent = float(topic.get("percent") or 0)
-            topic_max_tps = maximum_tps * percent / 100
-            item_x = left + index * legend_slot_width
-            fill_color, boundary_color, _text_color = topic_palette(topic.get("topic"))
-            body.extend(
-                [
-                    f'<rect data-topic-legend="{esc(topic.get("topic"))}" x="{item_x:.1f}" y="34" width="12" height="12" rx="2" fill="{fill_color}" stroke="{boundary_color}" stroke-width="0.8"/>',
-                    f'<text class="axis-label" x="{item_x+19:.1f}" y="44">{esc(topic.get("topic"))} · {format_tps(percent)}% · max {format_tps(topic_max_tps)} TPS</text>',
-                ]
-            )
+    body = [
+        "<style>"
+        f".axis-label{{font-size:{LOAD_AXIS_FONT_SIZE}px}}"
+        ".plot-unit{font-size:15px;font-weight:600}"
+        f".card-title{{font-size:{LOAD_CARD_TITLE_FONT_SIZE}px;font-weight:600}}"
+        f".card-time{{font-size:{LOAD_CARD_TIME_FONT_SIZE}px}}"
+        f".legend-label{{font-size:{LOAD_LEGEND_FONT_SIZE}px}}"
+        ".legend-title{font-size:15px}.table-head,.table-cell{font-size:13px}"
+        "</style>",
+        f'<rect data-boundary="load-profile" x="{LOAD_FRAME_INSET}" y="{LOAD_FRAME_INSET}" '
+        f'width="{width-2*LOAD_FRAME_INSET}" height="{height-2*LOAD_FRAME_INSET}" '
+        'rx="14" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>',
+        f'<rect data-load-plot="background" x="{left}" y="{top}" '
+        f'width="{plot_width}" height="{plot_height}" fill="white"/>',
+    ]
+    body.extend(topic_legend)
     grid_lines = []
     tick = 0.0
     while tick <= axis_max_tps + tps_step / 2:
@@ -1376,8 +1520,8 @@ def load_profile_svg(report: ExperimentReport) -> str:
             f'<line data-grid-axis="x" x1="{px:.1f}" y1="{top}" x2="{px:.1f}" y2="{axis_y}" stroke="#e5e7eb"/>'
         )
     body.append(
-        f'<text class="label" x="22" y="{top+plot_height/2:.1f}" text-anchor="middle" '
-        f'transform="rotate(-90 22 {top+plot_height/2:.1f})">TPS</text>'
+        f'<text class="plot-unit" x="29" y="{top+plot_height/2:.1f}" text-anchor="middle" '
+        f'transform="rotate(-90 29 {top+plot_height/2:.1f})">TPS</text>'
     )
     body.extend(grid_lines)
     points = []
@@ -1451,15 +1595,9 @@ def load_profile_svg(report: ExperimentReport) -> str:
 
     chaos_fills = []
     chaos_overlays = []
+    duration_markers = []
     chaos_markers = []
     chaos_cards = []
-    card_bottom = cards_top + cards_block_height
-    card_y_positions = []
-    card_cursor = card_bottom
-    for _card_width, scenario_card_height in card_dimensions:
-        card_y = card_cursor - scenario_card_height
-        card_y_positions.append(card_y)
-        card_cursor = card_y - card_gap
     for index, scenario in enumerate(chaos_scenarios):
         at = float(scenario.get("at_seconds") or 0)
         duration = scenario.get("duration_seconds")
@@ -1471,19 +1609,11 @@ def load_profile_svg(report: ExperimentReport) -> str:
         color = ACTION_COLORS.get(action, ACTION_COLORS["chaos"])
         start_x = x(at)
         end_x = x(end)
-        connector_x = start_x
-        estimated_width, card_height = card_dimensions[index]
+        card_width, card_height = card_dimensions[index]
+        card_x = card_x_positions[index]
         card_y = card_y_positions[index]
-        time_label = chaos_card_time_label(scenario)
-        table_rows = stubs_table_rows(scenario)
-        card_x = min(max(5, connector_x - 19), width - estimated_width - 5)
-        action_x = card_x + 5
-        service_x = card_x + 39
-        title_x = card_x + (75 if header_target else 41)
+        header = load_card_header(scenario, card_width)
         icon_y = card_y + 4
-        title_end = title_x + estimated_text_width(title, 12)
-        separator_x = title_end + CARD_TEXT_MARGIN
-        time_x = title_end + CARD_TEXT_GAP
         if duration is not None:
             range_y = range_y_positions[index]
             arrow_width = max(0.3, min(6.0, (end_x - start_x) / 3))
@@ -1500,11 +1630,14 @@ def load_profile_svg(report: ExperimentReport) -> str:
                     f'<line data-chaos-boundary="end" x1="{end_x:.1f}" y1="{top}" x2="{end_x:.1f}" y2="{axis_y}" stroke="{color}" stroke-width="0.8" stroke-opacity="0.72" clip-path="url(#load-profile-area)"/>',
                     f'<line data-chaos-connector="interval-start" data-scenario-type="{esc(scenario.get("type"))}" x1="{start_x:.1f}" y1="{axis_y}" x2="{start_x:.1f}" y2="{card_y:.1f}" stroke="{color}" stroke-width="1.2" stroke-opacity="0.76" stroke-dasharray="4 4"/>',
                     f'<line data-chaos-connector="interval-end" data-scenario-type="{esc(scenario.get("type"))}" x1="{end_x:.1f}" y1="{axis_y}" x2="{end_x:.1f}" y2="{range_y:.1f}" stroke="{color}" stroke-width="1.2" stroke-opacity="0.76" stroke-dasharray="4 4"/>',
-                    f'<line data-duration-range="line" data-scenario-type="{esc(scenario.get("type"))}" x1="{start_x:.1f}" y1="{range_y:.1f}" x2="{end_x:.1f}" y2="{range_y:.1f}" stroke="{color}" stroke-width="1.4" stroke-opacity="0.86"/>',
-                    f'<path data-duration-arrow="start" data-scenario-type="{esc(scenario.get("type"))}" d="M {start_x+arrow_width:.1f} {range_y-arrow_height:.1f} L {start_x:.1f} {range_y:.1f} L {start_x+arrow_width:.1f} {range_y+arrow_height:.1f}" fill="none" stroke="{color}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
-                    f'<path data-duration-arrow="end" data-scenario-type="{esc(scenario.get("type"))}" d="M {end_x-arrow_width:.1f} {range_y-arrow_height:.1f} L {end_x:.1f} {range_y:.1f} L {end_x-arrow_width:.1f} {range_y+arrow_height:.1f}" fill="none" stroke="{color}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
                 ]
             )
+            dot_radius = min(2.8, arrow_width)
+            duration_markers.extend([
+                f'<line data-duration-range="line" data-scenario-type="{esc(scenario.get("type"))}" x1="{start_x:.1f}" y1="{range_y:.1f}" x2="{end_x:.1f}" y2="{range_y:.1f}" stroke="{color}" stroke-width="1.4" stroke-opacity="0.86"/>',
+                f'<circle data-duration-start="dot" data-scenario-type="{esc(scenario.get("type"))}" cx="{start_x:.1f}" cy="{range_y:.1f}" r="{dot_radius:.1f}" fill="{color}"/>',
+                f'<path data-duration-arrow="end" data-scenario-type="{esc(scenario.get("type"))}" d="M {end_x-arrow_width:.1f} {range_y-arrow_height:.1f} L {end_x:.1f} {range_y:.1f} L {end_x-arrow_width:.1f} {range_y+arrow_height:.1f}" fill="none" stroke="{color}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
+            ])
         else:
             point_y = y(load_at(at))
             chaos_overlays.extend([
@@ -1519,21 +1652,20 @@ def load_profile_svg(report: ExperimentReport) -> str:
             chaos_markers.append(f'<circle cx="{start_x:.1f}" cy="{point_y:.1f}" r="4.5" fill="{color}" stroke="white" stroke-width="1.5"/>')
         chaos_cards.extend(
             [
-                f'<g data-chaos-card="{esc(scenario.get("type"))}"><title>{esc(title)} at {esc(time_label)}</title>',
-                f'<rect x="{card_x:.1f}" y="{card_y:.1f}" width="{estimated_width:.1f}" height="{card_height}" rx="8" fill="white" fill-opacity="0.96" stroke="{color}" stroke-opacity="0.72"/>',
-                action_icon(action, action_x, icon_y),
-                *( [service_icon(header_target, service_x - 1, card_y + 4, 30)] if header_target else [] ),
-                f'<text class="card-title" x="{title_x:.1f}" y="{card_y+22:.1f}">{esc(title)}</text>',
-                f'<text class="card-time" x="{separator_x:.1f}" y="{card_y+22:.1f}" text-anchor="middle">·</text>',
-                f'<text class="card-time" x="{time_x:.1f}" y="{card_y+22:.1f}">{esc(time_label)}</text>',
-                *sequence_steps_svg(scenario, card_x, card_y, estimated_width),
-                *stubs_table_svg(scenario, card_x, card_y, estimated_width, color),
+                f'<g data-chaos-card="{esc(scenario.get("type"))}"><title>{esc(title)} at {esc(header.time)}</title>',
+                f'<rect x="{card_x:.1f}" y="{card_y:.1f}" width="{card_width:.1f}" height="{card_height}" rx="8" fill="white" stroke="{color}" stroke-opacity="0.72"/>',
+                action_icon(action, card_x + 5, icon_y),
+                *([service_icon(header_target, card_x + 38, icon_y, 30)] if header_target else []),
+                *load_card_header_svg(header, card_x, card_y),
+                *sequence_steps_svg(scenario, card_x, card_y, card_width, header.height),
+                *stubs_table_svg(scenario, card_x, card_y, card_width, color, header.height),
                 "</g>",
             ]
         )
 
     body.extend(chaos_fills)
     body.extend(chaos_overlays)
+    body.extend(duration_markers)
     if points:
         body.append(
             f'<path data-load-profile="smoothed" d="{load_path}" fill="none" stroke="#2563eb" '
@@ -1545,33 +1677,33 @@ def load_profile_svg(report: ExperimentReport) -> str:
     time_labels = []
     for elapsed, px in x_ticks:
         label = format_duration(elapsed)
-        label_width = max(34, len(label) * 7 + 10)
+        label_width = max(34, estimated_text_width(label, LOAD_AXIS_FONT_SIZE) + 8)
+        center = min(max(px, card_inset + label_width / 2), width - card_inset - label_width / 2)
         time_labels.extend(
             [
-                f'<rect data-time-label-background="true" x="{px-label_width/2:.1f}" y="{axis_y+7}" width="{label_width:.1f}" height="18" rx="3" fill="white" fill-opacity="0.82"/>',
+                f'<rect data-time-label-background="true" x="{center-label_width/2:.1f}" y="{axis_y+7}" width="{label_width:.1f}" height="18" rx="3" fill="white" fill-opacity="0.82"/>',
                 f'<text class="axis-label" x="{px:.1f}" y="{axis_y+20}" text-anchor="middle">{label}</text>',
             ]
         )
     body.extend(time_labels)
-    body.append(
-        f'<text class="muted" x="{width-right}" y="{axis_y+40}" text-anchor="end">Planned time from workload start</text>'
-    )
     body.extend(chaos_cards)
-    if legend_items:
-        legend_base = cards_top + cards_block_height
-        legend_top = legend_base + 82
-        body.append(
-            f'<line x1="{left}" y1="{legend_base+26:.1f}" x2="{width-right}" y2="{legend_base+26:.1f}" stroke="#e5e7eb"/>'
-        )
-        body.append(
-            f'<text class="legend-title" x="{left}" y="{legend_base+61:.1f}">Experiment events and stages</text>'
-        )
-        for action, label, item_x, row in legend_items:
-            item_y = legend_top + row * 38
-            body.extend([
-                action_icon(action, item_x, item_y, role="action-legend"),
-                f'<text class="legend-label" x="{item_x+35:.1f}" y="{item_y+18:.1f}">{esc(label)}</text>',
-            ])
+    if legend_rows:
+        body.extend([
+            '<g data-event-legend="true">',
+            f'<rect x="{legend_x:.1f}" y="{legend_top:.1f}" width="{legend_width:.1f}" height="{legend_height}" '
+            'rx="8" fill="#fffbeb" stroke="#64748b"/>',
+            f'<text class="legend-title" x="{legend_x+legend_padding:.1f}" y="{legend_top+23:.1f}">{legend_title}</text>',
+        ])
+        for row_index, row in enumerate(legend_rows):
+            item_x = legend_x + legend_padding
+            item_y = legend_top + 34 + row_index * 34
+            for action, label, item_width in row:
+                body.extend([
+                    action_icon(action, item_x, item_y, role="action-legend"),
+                    f'<text class="legend-label" x="{item_x+35:.1f}" y="{item_y+18:.1f}">{esc(label)}</text>',
+                ])
+                item_x += item_width
+        body.append("</g>")
     return svg_document(width, height, body, "Load profile and planned chaos scenarios")
 
 
