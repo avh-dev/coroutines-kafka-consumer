@@ -153,6 +153,24 @@ STANDARD_MEASUREMENTS = {
         "sum(increase(namedprocess_namegroup_cpu_seconds_total"
         '{{job="ckc-host-process-exporter", groupname=~"redpanda|apache-kafka"}}[{window}])) / {seconds}'
     ),
+    "broker_cpu_max_cores": (
+        "max_over_time((sum(rate(namedprocess_namegroup_cpu_seconds_total"
+        '{{job="ckc-host-process-exporter", groupname=~"redpanda|apache-kafka"}}[1m])))[{window}:15s])'
+    ),
+    "kubernetes_broker_cpu_average_cores": (
+        "sum(increase(container_cpu_usage_seconds_total"
+        '{{namespace="ckc-app", pod=~"ckc-kafka-(controller|broker)-[0-9]+", container="kafka"}}[{window}])) / {seconds}'
+    ),
+    "kubernetes_broker_cpu_max_cores": (
+        "max_over_time((sum(rate(container_cpu_usage_seconds_total"
+        '{{namespace="ckc-app", pod=~"ckc-kafka-(controller|broker)-[0-9]+", container="kafka"}}[1m])))[{window}:15s])'
+    ),
+    "kubernetes_broker_cpu_capacity_cores": (
+        "sum((container_spec_cpu_quota"
+        '{{namespace="ckc-app", pod=~"ckc-kafka-(controller|broker)-[0-9]+", container="kafka"}} > 0) / '
+        "container_spec_cpu_period"
+        '{{namespace="ckc-app", pod=~"ckc-kafka-(controller|broker)-[0-9]+", container="kafka"}})'
+    ),
     "broker_memory_average_mib": (
         "sum(avg_over_time(namedprocess_namegroup_memory_bytes"
         '{{job="ckc-host-process-exporter", groupname=~"redpanda|apache-kafka", memtype="resident"}}[{window}])) / 1024 / 1024'

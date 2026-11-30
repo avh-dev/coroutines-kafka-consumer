@@ -10,7 +10,88 @@ from .results_timeline import drain_description, timeline_filename, timeline_met
 from .theme import topic_palette
 from .warmup import RESOURCE_ROWS, WARMUP_PROFILE_KEYS
 
-REPORT_GENERATOR_VERSION = "3"
+REPORT_GENERATOR_VERSION = "4"
+ZERO_ISSUES = '<span class="no-issues">0</span>'
+
+
+def percentage(value: float | None, digits: int = 3) -> str:
+    if value is None:
+        return "—"
+    if value == 0:
+        return "0%"
+    if 0 < value < 0.001:
+        return "&lt;0.001%"
+    return f"{value:,.{3 if abs(value) < 1 else digits}f}%"
+
+
+def exceedance_rate(measured: int | None, exceeded: int | None) -> float | None:
+    return 100 * exceeded / measured if measured and exceeded is not None else None
+
+
+def slow_messages(measured: int | None, exceeded: int | None) -> str:
+    rate = exceedance_rate(measured, exceeded)
+    if rate is None:
+        return "unavailable"
+    return ZERO_ISSUES if exceeded == 0 else f"{exceeded:,} / {measured:,} · {percentage(rate)}"
+
+
+def topic_latency_limits(evidence: dict[str, Any], topics: list[str]) -> tuple[tuple[str, int], ...]:
+    return tuple(
+        (topic, limit) for topic in topics
+        if (limit := (evidence.get(topic, {}).get("e2e_latency") or {}).get("limit_ms")) is not None
+    )
+
+
+def episode_duration(timeline: dict[str, Any]) -> float | None:
+    if timeline.get("status") not in {"AVAILABLE", "PARTIAL", "INCOMPLETE"} or timeline.get("episode_status") == "UNAVAILABLE":
+        return None
+    return sum(
+        episode.get("duration_seconds", episode["end_second"] - episode["start_second"])
+        for episode in timeline.get("episodes") or []
+    )
+
+
+def episode_totals(timeline: dict[str, Any]) -> str:
+    duration = episode_duration(timeline)
+    if duration is None:
+        return "unavailable"
+    count = len(timeline.get("episodes") or [])
+    interval_label = "interval" if count == 1 else "intervals"
+    coverage = "<br>partial audit coverage" if timeline.get("status") in {"PARTIAL", "INCOMPLETE"} else ""
+    return f"{count:,} detected {interval_label} · {duration:,.6g} s{coverage}"
+
+
+def audit_count(value: int | None) -> str:
+    if value == 0:
+        return ZERO_ISSUES
+    display = number(value, 0)
+    return f'<span class="audit-anomaly">{display}</span>' if value else display
+
+
+def partial_cpu(app: float | None, broker: float | None) -> str:
+    if app is None and broker is None:
+        return "unavailable"
+    known = f"application {app:.4f}" if app is not None else f"Warmup Kafka {broker:.4f}"
+    return f"partial · {known} vCPU·h"
+
+
+def report_methodology() -> list[str]:
+    return [
+        "## Methodology and artifacts",
+        "",
+        "Audit throughput groups unique Kafka publications and first successful completions by their event time. Timeline throughput uses a trailing 15-second mean. Per-topic E2E latency p99 uses valid completion latencies in the saved rolling window and leaves gaps where the sample is insufficient.",
+        "",
+        "An exceedance uses a strict greater-than comparison with the configured E2E target. Time above target counts only observed p99 exceedances, with overlapping topic intervals counted once.",
+        "",
+        "Measurement-window E2E latency follows publication cohorts, including valid completions after the window. Cohort membership uses the publication audit timestamp. Prometheus rates and resource samples cover the corresponding time interval. Reserved CPU integrates configured requests for the application and dedicated Warmup Kafka across the full target, including preparation.",
+        "",
+        "Application CPU requests combine configured pod requests with replica time from Prometheus. Warmup Kafka requests use configured capacity and target duration. Main broker CPU covers the load interval. Self-managed CPU is summed across brokers, and relative usage uses the configured CPU limit. The peak uses one-minute rates sampled every 15 seconds. MSK percentages describe the busiest broker.",
+        "",
+        "Kafka network totals sum sent and received bytes during the load interval, using nftables counters from Prometheus. Producer bytes per message use acknowledged publications. Consumer bytes per record use Kafka poll counts where available, or processed plus dropped records. Total bytes per message sum the two normalized values. Consumer and total bytes per message are compared when the consumer denominators use the same method.",
+        "",
+        "[Report model](report-model.yaml)",
+        "",
+    ]
 
 
 def number(value: Any, digits: int = 2) -> str:
@@ -219,9 +300,9 @@ def e2e_compliance_cells(
             continue
         outside_percent = float(outside_percent)
         message_word = "message" if outside_count == 1 else "messages"
-        primary = f'{number(value["within_percent"], 2)}% {primary_label} · {number(measured, 0)} measured'
+        primary = f'{percentage(value["within_percent"], 2)} {primary_label} · {number(measured, 0)} measured'
         complement = (
-            f'{number(outside_percent, 2)}% {complement_label} · '
+            f'{percentage(outside_percent, 2)} {complement_label} · '
             f'{number(outside_count, 0)} {message_word}'
         )
         if unmeasured:
@@ -330,7 +411,7 @@ def render_warmup_and_resources(
     return lines
 
 
-def render_markdown(report: ExperimentReport) -> str:
+def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> str:
     targets = report.targets
     column_count = len(targets) + 1
     environment = report.environment if isinstance(report.environment, dict) else {}
@@ -459,7 +540,7 @@ def render_markdown(report: ExperimentReport) -> str:
         saving = 100 * (uncompressed - compressed) / uncompressed
         codecs = list(evidence.get("codecs", {}))
         codec = codecs[0] if len(codecs) == 1 else "/".join(sorted(codecs)) or "unknown"
-        return saving, f"{escaped(codec)} · {uncompressed / compressed:.2f}× · {saving:.1f}% saved"
+        return saving, f"{escaped(codec)} · {uncompressed / compressed:.2f}× · {percentage(saving, 1)} saved"
 
     def bytes_per_message(target: TargetReport, capture_name: str, topic: str, role: str) -> float | None:
         total_bytes, records = role_topic_wire(target, capture_name, topic, role)
@@ -522,6 +603,11 @@ def render_markdown(report: ExperimentReport) -> str:
             for role, api_name in (("consumer", "Fetch"), ("producer", "Produce"))
         )
 
+    def metric_value(value: float | None, digits: int, suffix: str) -> str:
+        if value is None:
+            return "—"
+        return percentage(value, digits) if suffix == "%" else f"{number(value, digits)}{suffix}"
+
     def compared(
         values: list[float | None],
         digits: int,
@@ -536,28 +622,55 @@ def render_markdown(report: ExperimentReport) -> str:
         best = (min(available) if lower_is_better else max(available)) if available else None
         cells = []
         for index, value in enumerate(values):
-            primary = primary_values[index] if primary_values is not None else (
-                "—" if value is None else f"{number(value, digits)}{suffix}"
-            )
-            if value is None or baseline is None:
+            primary = primary_values[index] if primary_values is not None else metric_value(value, digits, suffix)
+            if value is None or value == 0 or baseline is None:
                 note = ""
             elif index == 0:
                 note = "baseline"
             elif baseline == 0:
-                note = "≈ baseline" if value == 0 else "higher than baseline"
+                note = "higher than baseline"
             elif math.isclose(float(value), float(baseline), rel_tol=0.005):
                 note = "≈ baseline"
-            elif value == 0:
-                note = "lower than baseline"
             elif value < baseline:
                 note = f"{baseline / value:.2f}× lower"
             else:
                 note = f"{value / baseline:.2f}× higher"
             content = primary + (f'<br><span class="delta">{note}</span>' if note else "")
-            if len(targets) > 1 and value is not None and best is not None and math.isclose(float(value), best, rel_tol=best_rel_tol):
+            if primary != ZERO_ISSUES and len(targets) > 1 and value is not None and best is not None and math.isclose(float(value), best, rel_tol=best_rel_tol):
                 content = f'<span class="champion">{content}</span>'
             cells.append(content)
         return cells
+
+    def matched_comparison(values: list[float | None], keys: list[Any], displays: list[str]) -> list[str]:
+        if not keys or values[0] is None:
+            return displays
+        matching = [value if key == keys[0] else None for value, key in zip(values, keys, strict=True)]
+        if sum(value is not None for value in matching) < 2:
+            return displays
+        return compared(matching, 0, "", primary_values=displays)
+
+    def slow_message_comparison(
+        counts: list[tuple[int | None, int | None]], keys: list[Any],
+    ) -> list[str]:
+        return matched_comparison(
+            [exceedance_rate(measured, exceeded) for measured, exceeded in counts],
+            keys,
+            [slow_messages(measured, exceeded) for measured, exceeded in counts],
+        )
+
+    def topic_slow_message_comparison(values: list[dict[str, Any]]) -> list[str]:
+        distributions = [value.get("e2e_latency") or {} for value in values]
+        limits = [value.get("limit_ms") for value in distributions]
+        return slow_message_comparison([
+            (value.get("count"), value.get("exceeded")) if limit is not None else (None, None)
+            for value, limit in zip(distributions, limits, strict=True)
+        ], limits)
+
+    def episode_comparison(timelines: list[dict[str, Any]], limits: list[Any]) -> list[str]:
+        return matched_comparison([
+            episode_duration(timeline) if timeline.get("status") == "AVAILABLE" else None
+            for timeline in timelines
+        ], limits, [episode_totals(timeline) for timeline in timelines])
 
     def counts(values: list[Any], *, lower_is_better: bool = True) -> list[str]:
         return compared(
@@ -569,7 +682,7 @@ def render_markdown(report: ExperimentReport) -> str:
         )
 
     def formatted(values: list[float | None], digits: int, suffix: str) -> list[str]:
-        return ["—" if value is None else f"{number(value, digits)}{suffix}" for value in values]
+        return [metric_value(value, digits, suffix) for value in values]
 
     def plain_counts(values: list[Any]) -> list[str]:
         return ["—" if value is None else number(int(value), 0) for value in values]
@@ -578,16 +691,14 @@ def render_markdown(report: ExperimentReport) -> str:
         if any(int(value or 0) for value in values):
             row(label, plain_counts(values), "audit")
 
-    def dropped_share(data: dict[str, Any]) -> float | None:
-        published = int(data.get("published") or 0)
-        return 100 * int(data.get("dropped") or 0) / published if published else None
-
-    def dropped_values(data: list[dict[str, Any]]) -> list[str]:
-        shares = [dropped_share(value) for value in data]
+    def dropped_values(data: list[dict[str, Any]], published: list[int | None] | None = None) -> list[str]:
+        denominators = [value.get("published") for value in data] if published is None else published
+        dropped = [value.get("dropped") for value in data]
+        shares = [exceedance_rate(total, count) for total, count in zip(denominators, dropped, strict=True)]
         displays = [
-            f'{number(value.get("dropped"), 0)} · {number(share, 3)}%'
-            if share is not None else f'{number(value.get("dropped"), 0)} · —'
-            for value, share in zip(data, shares)
+            ZERO_ISSUES if count == 0 else f"{number(count, 0)} · {percentage(share)}"
+            if share is not None else number(count, 0)
+            for count, share in zip(dropped, shares, strict=True)
         ]
         return compared(shares, 3, "%", best_rel_tol=0.0, primary_values=displays)
 
@@ -598,7 +709,7 @@ def render_markdown(report: ExperimentReport) -> str:
             for value in data
         ]
         displays = [
-            f'{number(value.get("processed"), 0)} · {number(share, 3)}% of published'
+            f'{number(value.get("processed"), 0)} · {percentage(share)} of published'
             if share is not None else f'{number(value.get("processed"), 0)} · —'
             for value, share in zip(data, shares)
         ]
@@ -619,7 +730,7 @@ def render_markdown(report: ExperimentReport) -> str:
         ):
             return
         row(
-            "Processed within E2E limit",
+            "Processed within E2E target",
             e2e_compliance_cells(
                 data,
                 denominator="processed",
@@ -649,9 +760,6 @@ def render_markdown(report: ExperimentReport) -> str:
 
     def lifecycle_handoff_reprocessed(data: dict[str, Any]) -> int:
         return int(data.get("lifecycle_handoff_reprocessed") or 0)
-
-    def handoff_records(data: dict[str, Any]) -> int:
-        return int(data.get("handoff_records") or 0)
 
     def unexpected_terminal_conflicts(data: dict[str, Any]) -> int:
         unexpected = data.get("unexpected_terminal_outcomes")
@@ -686,18 +794,22 @@ def render_markdown(report: ExperimentReport) -> str:
         value = topic_contracts.get(topic, {})
         return value if isinstance(value, dict) else {}
 
-    freshness_first_topics = {
-        topic
-        for topic, contract in topic_contracts.items()
-        if isinstance(contract, dict) and contract.get("semantics") == "freshness_first"
-    }
-
-    def freshness_delivery(evidence: dict[str, Any]) -> dict[str, int]:
-        values = [evidence.get(topic, {}) for topic in freshness_first_topics]
-        return {
-            "published": sum(int(value.get("published") or 0) for value in values if isinstance(value, dict)),
-            "dropped": sum(int(value.get("dropped") or 0) for value in values if isinstance(value, dict)),
-        }
+    def target_topic_contract(target: TargetReport, topic: str) -> dict[str, Any]:
+        declared = topic_contract(topic)
+        if declared:
+            return declared
+        mode = next((
+            config.get("processing_mode")
+            for config in target.configuration.get("topics", [])
+            if config.get("kafka_topic") == topic
+        ), "")
+        if str(mode).startswith("FRESHNESS_FIRST_"):
+            return {"semantics": "freshness_first"}
+        ordering = {
+            "AT_LEAST_ONCE_KEY_ORDERING": "per_key",
+            "AT_LEAST_ONCE_PARTITION_ORDERING": "per_partition",
+        }.get(mode)
+        return {"ordering": ordering} if ordering else {}
 
     def contract_label(topic: str) -> str:
         contract = topic_contract(topic)
@@ -722,13 +834,7 @@ def render_markdown(report: ExperimentReport) -> str:
         if any(value not in (None, 0) for value in values):
             row(
                 label,
-                [
-                    "—" if value is None else (
-                        f'<span class="audit-anomaly">{number(value, 0)}</span>'
-                        if value else number(value, 0)
-                    )
-                    for value in values
-                ],
+                [audit_count(value) for value in values],
                 "audit",
             )
 
@@ -746,7 +852,7 @@ def render_markdown(report: ExperimentReport) -> str:
             return "—"
         shares = [100 * steps / (steps + 9) for steps in range(minimum, maximum + 1)]
         average = sum(shares) / len(shares)
-        return f"≈{number(average, 1)}%"
+        return f"≈{percentage(average, 1)}"
 
     stubs = report.test_definition.get("stubs")
     stubs = stubs if isinstance(stubs, dict) else {}
@@ -776,7 +882,7 @@ def render_markdown(report: ExperimentReport) -> str:
             f'<p class="downstream-context"><code class="topic-badge">{escaped(topic)}</code><br>'
             f'{downstream_share(stream)} of messages</p>'
             f'<dl>{percentile_rows}'
-            f'<div class="stub-errors"><dt>Errors</dt><dd>{number(stubs.get("error_rate_percent"), 1)}%</dd></div>'
+            f'<div class="stub-errors"><dt>Errors</dt><dd>{percentage(stubs.get("error_rate_percent"), 1)}</dd></div>'
             '</dl></article>'
         )
     downstream_table = [
@@ -795,17 +901,38 @@ def render_markdown(report: ExperimentReport) -> str:
         "Configured demo-stub response delays and error rates; separate from application message-handling time below.",
     ]
 
-    def required_key_order_violations(evidence: dict[str, Any]) -> int | None:
-        values = []
-        for topic, contract in topic_contracts.items():
-            if not isinstance(contract, dict) or contract.get("ordering") != "per_key":
-                continue
-            topic_data = evidence.get(topic)
-            ordering = topic_data.get("ordering") if isinstance(topic_data, dict) else None
-            by_key = ordering.get("by_key") if isinstance(ordering, dict) else None
-            if isinstance(by_key, dict) and by_key.get("out_of_order") is not None:
-                values.append(int(by_key["out_of_order"]))
-        return sum(values) if values else None
+    e2e_cards = []
+    e2e_topics = dict.fromkeys([
+        *topics, *(topic for target in targets for rule in target.latency_sla for topic in rule.topics),
+    ])
+    for topic in e2e_topics:
+        limits_by_target = []
+        for target in targets:
+            limits = {rule.max_ms for rule in target.latency_sla if topic in rule.topics or not rule.topics}
+            if not limits:
+                for evidence in (target.topic_evidence, target.window_topic_evidence,
+                                 *(window.get("topic_evidence", {}) for window in target.measurement_windows)):
+                    limit = (evidence.get(topic, {}).get("e2e_latency") or {}).get("limit_ms")
+                    if limit is not None:
+                        limits.add(limit)
+            limits_by_target.append(tuple(sorted(limits)))
+        if not any(limits_by_target):
+            continue
+        displays = [" / ".join(f"≤ {limit:,g} ms" for limit in limits) or "—" for limits in limits_by_target]
+        rows = (
+            [("Target", displays[0])] if len(set(displays)) == 1
+            else [(target.name, display) for target, display in zip(targets, displays, strict=True)]
+        )
+        fill, border, color = topic_palette(topic)
+        details = "".join(f"<div><dt>{escaped(name)}</dt><dd>{value}</dd></div>" for name, value in rows)
+        e2e_cards.append(
+            f'<article class="stub-card" style="--topic-fill:{fill};--topic-border:{border};--topic-text:{color}">'
+            f'<h4><code class="topic-badge">{escaped(topic)}</code></h4><dl>{details}</dl></article>'
+        )
+    e2e_targets = (
+        ["### End-to-end latency targets", "", '<div class="stub-cards">', *e2e_cards, '</div>', ""]
+        if e2e_cards else []
+    )
 
     def inter_host_link_description(environment: dict[str, Any]) -> str:
         raw_link = environment.get("inter_host_link")
@@ -870,45 +997,46 @@ def render_markdown(report: ExperimentReport) -> str:
         environment_block.append("")
     if not topologies:
         environment_block = ["**Environment evidence is unavailable for this run.**"]
+    report_styles = (
+        '<style>table.comparison{border-collapse:collapse;width:100%}'
+        'table.comparison th,table.comparison td{border:1px solid #d0d7de;padding:5px 8px;text-align:right}'
+        'table.comparison th:first-child{text-align:left}'
+        'table.comparison tbody th[scope=row]{font-weight:400}'
+        'table.comparison tbody tr.configuration-difference>td{font-weight:700}'
+        'table.comparison thead{background:#24292f;color:#fff}'
+        'table.comparison tr.section th{background:#dbeafe;color:#172554;text-align:left;font-size:1.05em;padding:9px 8px}'
+        'table.comparison tr.subsection th{background:#eaeef2;color:#24292f;text-align:left;padding:7px 8px;font-weight:650}'
+        'table.comparison tr.nested-subsection th{background:#f6f8fa;color:#424a53;text-align:left;padding:6px 8px 6px 18px;font-weight:600;font-size:.94em}'
+        'table.comparison .delta{font-size:.82em;color:#57606a;font-weight:400}'
+        'table.comparison .no-issues,table.comparison .champion{color:#15803d;font-weight:600}'
+        'table.comparison .champion .delta{color:#3f6212}'
+        'table.comparison .freshness-zero-tail{color:#15803d;font-weight:600}'
+        'table.comparison .audit-anomaly{color:#b42318;font-weight:700}'
+        'table.comparison .topic-name{font-weight:600}'
+        'table.comparison .topic-requirements{font-size:.88em;color:#57606a}'
+        '.report-execution-time{margin-top:-.35em;color:#57606a}'
+        '.stub-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}'
+        '.stub-card{border:1px solid var(--topic-border);border-radius:8px;padding:12px 14px;background:#f8fafc}'
+        '.stub-card h4{margin:0 0 4px}.stub-card .downstream-context{margin:0 0 10px;color:#57606a;font-size:.85em}'
+        '.stub-card .topic-badge{display:inline-block;padding:1px 5px;border:1px solid var(--topic-border);border-radius:4px;background:var(--topic-fill);color:var(--topic-text)}'
+        '.stub-card dl{margin:0}.stub-card dl div{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-top:1px solid #e5e7eb}'
+        '.stub-card dt{font-weight:600}.stub-card dd{margin:0;font-variant-numeric:tabular-nums}'
+        '.stub-card .stub-errors{margin-top:3px;color:#57606a}'
+        '.stub-percentile-help{margin:.75em 0 0;color:#57606a;font-size:.9em}'
+        '@media(max-width:760px){.stub-cards{grid-template-columns:1fr}}'
+        '.metric-source{display:inline-block;box-sizing:border-box;width:1.45em;height:1.45em;margin-left:.35em;border:1px solid;border-radius:50%;font-size:.68em;font-weight:700;line-height:1.3em;text-align:center;vertical-align:.12em}'
+        '.source-a{color:#1d4ed8;background:#eff6ff;border-color:#93c5fd}'
+        '.source-p{color:#c2410c;background:#fff7ed;border-color:#fdba74}'
+        '.source-c{color:#6d28d9;background:#f5f3ff;border-color:#c4b5fd}'
+        '.metric-source-legend{margin:.45em 0;color:#57606a}'
+        '.metric-source-legend div{margin:.18em 0}'
+        '.metric-source-legend .metric-source{margin-left:0;margin-right:.45em}</style>'
+    )
     configuration_rendering = True
     lines = [
         "### Application target configurations",
         "",
-        (
-            '<style>table.comparison{border-collapse:collapse;width:100%}'
-            'table.comparison th,table.comparison td{border:1px solid #d0d7de;padding:5px 8px;text-align:right}'
-            'table.comparison th:first-child{text-align:left}'
-            'table.comparison tbody th[scope=row]{font-weight:400}'
-            'table.comparison tbody tr.configuration-difference>td{font-weight:700}'
-            'table.comparison thead{background:#24292f;color:#fff}'
-            'table.comparison tr.section th{background:#dbeafe;color:#172554;text-align:left;font-size:1.05em;padding:9px 8px}'
-            'table.comparison tr.subsection th{background:#eaeef2;color:#24292f;text-align:left;padding:7px 8px;font-weight:650}'
-            'table.comparison tr.nested-subsection th{background:#f6f8fa;color:#424a53;text-align:left;padding:6px 8px 6px 18px;font-weight:600;font-size:.94em}'
-            'table.comparison .delta{font-size:.82em;color:#57606a;font-weight:400}'
-            'table.comparison .champion{color:#15803d;font-weight:600}'
-            'table.comparison .champion .delta{color:#3f6212}'
-            'table.comparison .freshness-zero-tail{color:#15803d;font-weight:600}'
-            'table.comparison .audit-anomaly{color:#b42318;font-weight:700}'
-            'table.comparison .topic-name{font-weight:600}'
-            'table.comparison .topic-requirements{font-size:.88em;color:#57606a}'
-            '.report-execution-time{margin-top:-.35em;color:#57606a}'
-            '.stub-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}'
-            '.stub-card{border:1px solid var(--topic-border);border-radius:8px;padding:12px 14px;background:#f8fafc}'
-            '.stub-card h4{margin:0 0 4px}.stub-card .downstream-context{margin:0 0 10px;color:#57606a;font-size:.85em}'
-            '.stub-card .topic-badge{display:inline-block;padding:1px 5px;border:1px solid var(--topic-border);border-radius:4px;background:var(--topic-fill);color:var(--topic-text)}'
-            '.stub-card dl{margin:0}.stub-card dl div{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-top:1px solid #e5e7eb}'
-            '.stub-card dt{font-weight:600}.stub-card dd{margin:0;font-variant-numeric:tabular-nums}'
-            '.stub-card .stub-errors{margin-top:3px;color:#57606a}'
-            '.stub-percentile-help{margin:.75em 0 0;color:#57606a;font-size:.9em}'
-            '@media(max-width:760px){.stub-cards{grid-template-columns:1fr}}'
-            '.metric-source{display:inline-block;box-sizing:border-box;width:1.45em;height:1.45em;margin-left:.35em;border:1px solid;border-radius:50%;font-size:.68em;font-weight:700;line-height:1.3em;text-align:center;vertical-align:.12em}'
-            '.source-a{color:#1d4ed8;background:#eff6ff;border-color:#93c5fd}'
-            '.source-p{color:#c2410c;background:#fff7ed;border-color:#fdba74}'
-            '.source-c{color:#6d28d9;background:#f5f3ff;border-color:#c4b5fd}'
-            '.metric-source-legend{margin:.45em 0;color:#57606a}'
-            '.metric-source-legend div{margin:.18em 0}'
-            '.metric-source-legend .metric-source{margin-left:0;margin-right:.45em}</style>'
-        ),
+        report_styles,
         '<table class="comparison">',
         "<thead><tr><th></th>" + "".join(
             f'<th>{"Baseline<br>" if len(targets) > 1 and index == 0 else ""}<span class="target-name">{escaped(target.name)}</span></th>'
@@ -925,7 +1053,7 @@ def render_markdown(report: ExperimentReport) -> str:
     def nested_subsection(title: str) -> None:
         lines.append(f'<tr class="nested-subsection"><th colspan="{column_count}">{escaped(title)}</th></tr>')
 
-    def topic_heading(topic: str, suffix: str = "") -> str:
+    def topic_heading(topic: str, suffix: str = "", *, show_target: bool = True) -> str:
         limits = {
             (evidence.get(topic, {}).get("e2e_latency") or {}).get("limit_ms")
             for target in targets
@@ -937,7 +1065,7 @@ def render_markdown(report: ExperimentReport) -> str:
             if (evidence.get(topic, {}).get("e2e_latency") or {}).get("limit_ms") is not None
         }
         requirements = []
-        if len(limits) == 1:
+        if show_target and not configuration_rendering and len(limits) == 1:
             requirements.append(f"E2E target ≤ {number(limits.pop(), 0)} ms")
         contract = contract_label(topic)
         if contract:
@@ -948,10 +1076,10 @@ def render_markdown(report: ExperimentReport) -> str:
         detail_html = f'<br><span class="topic-requirements">{escaped(detail)}</span>' if detail else ""
         return f'<span class="topic-name">{escaped(topic)}</span>{detail_html}'
 
-    def topic_subsection(topic: str, suffix: str = "") -> None:
+    def topic_subsection(topic: str, suffix: str = "", *, show_target: bool = True) -> None:
         lines.append(
             f'<tr class="subsection"><th colspan="{column_count}">'
-            f'{topic_heading(topic, suffix)}</th></tr>'
+            f'{topic_heading(topic, suffix, show_target=show_target)}</th></tr>'
         )
 
     def source_badge(source: str | None) -> str:
@@ -968,20 +1096,25 @@ def render_markdown(report: ExperimentReport) -> str:
         letter, title = definitions[source]
         return f'<span class="metric-source source-{letter.lower()}" title="{title}">{letter}</span>'
 
-    def row(label: str, values: list[str], source: str | None = None, *, show_empty: bool = False) -> None:
+    def row(
+        label: str, values: list[str], source: str | None = None, *, show_empty: bool = False, topic: str | None = None,
+    ) -> None:
         if not show_empty and values and all(value == "—" for value in values):
             return
+        row_heading = escaped(label)
+        if topic is not None:
+            row_heading = f"<strong>{escaped(topic)}</strong>" + (f" · {row_heading}" if label else "")
         compare_configuration = configuration_rendering and len(targets) > 1
         distinct_values = len(set(values)) if compare_configuration else 0
         if distinct_values == 1:
             lines.append(
-                f'<tr><th scope="row">{escaped(label)}{source_badge(source)}</th>'
+                f'<tr><th scope="row">{row_heading}{source_badge(source)}</th>'
                 f'<td colspan="{len(targets)}">{values[0]}</td></tr>'
             )
             return
         highlight = ' class="configuration-difference"' if distinct_values > 1 and source is None else ""
         lines.append(
-            f'<tr{highlight}><th scope="row">{escaped(label)}{source_badge(source)}</th>'
+            f'<tr{highlight}><th scope="row">{row_heading}{source_badge(source)}</th>'
             + "".join(f"<td>{value}</td>" for value in values)
             + "</tr>"
         )
@@ -1235,10 +1368,24 @@ def render_markdown(report: ExperimentReport) -> str:
     measurement_windows = report.test_definition.get("measurement_windows")
     if not isinstance(measurement_windows, list):
         measurement_windows = []
+    window_keys = ("name", "start_seconds", "duration_seconds")
+    windows_by_key = {
+        tuple(window.get(key) for key in window_keys): window
+        for window in measurement_windows if isinstance(window, dict)
+    }
+    for target in targets:
+        for window in target.measurement_windows:
+            if all(key in window for key in window_keys):
+                windows_by_key.setdefault(tuple(window[key] for key in window_keys), window)
+    measurement_windows = list(windows_by_key.values())
 
     def target_window(target: TargetReport, index: int) -> dict[str, Any]:
-        if index < len(target.measurement_windows):
-            return target.measurement_windows[index]
+        window = measurement_windows[index]
+        for result in target.measurement_windows:
+            if all(result.get(key) == window.get(key) for key in window_keys):
+                return result
+        if target.measurement_windows:
+            return {}
         if index == 0:
             return {
                 "delivery": target.window_delivery,
@@ -1289,21 +1436,6 @@ def render_markdown(report: ExperimentReport) -> str:
     network_counter_rows = render_network_counter_rows([target.network_counters for target in targets])
     del lines[network_counter_start:]
 
-    def render_network_counter_highlight(values: list[dict[str, Any]]) -> None:
-        if not any(value.get("status") == "success" for value in values):
-            return
-
-        def per_message(role: str) -> list[float | None]:
-            return [
-                value.get(role, {}).get("bytes_per_message") if isinstance(value.get(role), dict) else None
-                for value in values
-            ]
-
-        subsection("Kafka network efficiency")
-        row("Producer total bytes per published message", compared(per_message("producer"), 0, " bytes/msg"), "audit-network")
-        row("Consumer total bytes per consumer record", compared(per_message("consumer"), 0, " bytes/msg"), "audit-network")
-        row("Total bytes per message", compared(per_message("total"), 0, " bytes/msg"), "audit-network")
-
     lines.extend([
         "</tbody></table>",
         "",
@@ -1341,14 +1473,12 @@ def render_markdown(report: ExperimentReport) -> str:
         "",
         "![Load profile](load-profile.svg)",
         "",
+        *e2e_targets,
         "## Results",
         "",
         metric_source_legend,
         "",
-        (
-            "### Measurement-window highlights" if measurement_windows
-            else "### Detailed results"
-        ),
+        "### Highlights",
         "",
         '<table class="comparison">',
         "<thead><tr><th></th>" + "".join(
@@ -1359,6 +1489,164 @@ def render_markdown(report: ExperimentReport) -> str:
     ]
     section("Outcome")
     row("Execution status", [escaped(target.execution_status) for target in targets])
+    row("Delivery contract", [escaped(target.delivery_evaluation_status) for target in targets])
+    section("Delivery")
+    row("Published messages", [number(target.delivery.get("published"), 0) for target in targets], "audit", show_empty=True)
+    row("Lost messages", [audit_count(target.delivery.get("missing_terminal")) for target in targets], "audit", show_empty=True)
+    row("Duplicate successful processing", [
+        number((target.delivery.get("duplicates") or {}).get("processed"), 0) for target in targets
+    ], "audit", show_empty=True)
+    row("Processing failures", [number(target.delivery.get("failed"), 0) for target in targets], "audit", show_empty=True)
+    for topic in dict.fromkeys([*topics, *topic_contracts]):
+        contracts = [target_topic_contract(target, topic) for target in targets]
+        values = [target.topic_evidence.get(topic, {}) for target in targets]
+        freshness = [contract.get("semantics") == "freshness_first" for contract in contracts]
+        if any(freshness):
+            row("freshness-first drops · % of all published", dropped_values(
+                [value if applies else {} for applies, value in zip(freshness, values, strict=True)],
+                published=[target.delivery.get("published") for target in targets],
+            ), "audit", topic=topic)
+        if any(value.get("missing_terminal") for value in values):
+            row("Lost messages", [audit_count(value.get("missing_terminal")) for value in values], "audit", topic=topic)
+        for guarantee, audit_key in (("per_key", "by_key"), ("per_partition", "by_partition")):
+            if any(contract.get("ordering") == guarantee for contract in contracts):
+                row(f"{guarantee.replace('_', '-')} ordering violations", [
+                    number(((value.get("ordering") or {}).get(audit_key) or {}).get("out_of_order"), 0)
+                    if contract.get("ordering") == guarantee else "—"
+                    for contract, value in zip(contracts, values, strict=True)
+                ], "audit", show_empty=True, topic=topic)
+    section("End-to-end latency")
+    limits = [topic_latency_limits(target.topic_evidence, topics) for target in targets]
+    aggregate_counts = []
+    for target, topic_limits in zip(targets, limits, strict=True):
+        distributions = [target.topic_evidence[topic]["e2e_latency"] for topic, _ in topic_limits]
+        if (
+            len({limit for _, limit in topic_limits}) == 1
+            and not (target.delivery.get("latency_sla") or {}).get("rules")
+            and not target.latency_sla
+            and all(exceedance_rate(item.get("count"), item.get("exceeded")) is not None for item in distributions)
+        ):
+            aggregate_counts.append((sum(item["count"] for item in distributions), sum(item["exceeded"] for item in distributions)))
+        else:
+            aggregate_counts.append((None, None))
+    above_target = slow_message_comparison(aggregate_counts, limits)
+    rules_by_target = [
+        {(rule.id, tuple(sorted(rule.topics)), rule.max_ms): rule for rule in target.latency_sla}
+        for target in targets
+    ]
+    rule_cells = [[] for _ in targets]
+    for key in dict.fromkeys(key for rules in rules_by_target for key in rules):
+        rules = [target_rules.get(key) for target_rules in rules_by_target]
+        displays = slow_message_comparison(
+            [(rule.measured, rule.exceeded) if rule else (None, None) for rule in rules], [key] * len(rules),
+        )
+        for cells, rule, display in zip(rule_cells, rules, displays, strict=True):
+            if rule:
+                cells.append(f"{escaped(rule.title)} · {display}" + (" · incomplete" if rule.unmeasured else ""))
+    row("Messages above E2E target", [
+        "<br>".join(cells) if cells else display for cells, display in zip(rule_cells, above_target, strict=True)
+    ], "audit", show_empty=True)
+    for topic in e2e_topics:
+        values = [target.topic_evidence.get(topic, {}) for target in targets]
+        if any((value.get("e2e_latency") or {}).get("limit_ms") is not None for value in values):
+            row("", topic_slow_message_comparison(values), "audit", topic=topic)
+    row("Time when p99 was above the E2E target on at least one topic", episode_comparison(
+        [target.audit_timeline for target in targets], limits,
+    ), "audit")
+    section("Application CPU budget")
+    app_cpu = [(target.full_target_budget.get("application") or {}).get("requested_cpu") for target in targets]
+    warmup_brokers = [target.warmup.get("broker_enabled") for target in targets]
+    broker_cpu = [
+        (target.full_target_budget.get("broker") or {}).get("requested_cpu") if enabled else None
+        for target, enabled in zip(targets, warmup_brokers, strict=True)
+    ]
+    budgets = [
+        app + (broker or 0.0) if app is not None and (broker is not None or not enabled) else None
+        for app, broker, enabled in zip(app_cpu, broker_cpu, warmup_brokers, strict=True)
+    ]
+    row("Reserved CPU requests · full target including preparation", compared(
+        budgets, 4, " vCPU·h",
+        primary_values=[
+            f"{total:,.4f} vCPU·h" if total is not None else partial_cpu(app, broker)
+            for total, app, broker in zip(budgets, app_cpu, broker_cpu, strict=True)
+        ],
+    ), "prometheus", show_empty=True)
+    if any(warmup_brokers):
+        row("Application · reserved CPU", compared(app_cpu, 4, " vCPU·h"), "prometheus", show_empty=True)
+        row("Warmup Kafka · reserved CPU (configured)", [
+            (f"{value:,.4f} vCPU·h" if value is not None else "unavailable")
+            if enabled else "—"
+            for enabled, value in zip(warmup_brokers, broker_cpu, strict=True)
+        ])
+
+    section("Broker CPU pressure")
+    kafka_config = [
+        next((item["environment"].get("kafka", kafka) for item in topologies if target.name in item.get("targets", [])), kafka)
+        for target in targets
+    ]
+    capacity = [
+        config.get("cpu_limit") or (config.get("brokers") or 0) * (config.get("cpu_limit_per_broker") or 0)
+        or (target.measurements.get("kubernetes_broker_cpu_capacity_cores") if config.get("mode") == "kubernetes" else None)
+        for config, target in zip(kafka_config, targets, strict=True)
+    ]
+    fleet_labels = []
+    for config, limit in zip(kafka_config, capacity, strict=True):
+        labels = []
+        if count := config.get("brokers"):
+            labels.append(f"{count} {'broker' if str(count) == '1' else 'brokers'}")
+        if limit:
+            labels.append(f"{limit:g} cores available")
+        fleet_labels.append(" · ".join(labels) or "—")
+    row("Main Kafka fleet", fleet_labels, show_empty=True)
+    for statistic in ("average", "max"):
+        used = [
+            target.measurements.get(f"{'kubernetes_' if config.get('mode') == 'kubernetes' else ''}broker_cpu_{statistic}_cores")
+            if config.get("mode") != "msk" else None
+            for target, config in zip(targets, kafka_config, strict=True)
+        ]
+        relative = [
+            target.measurements.get(f"msk_cpu_{statistic}_percent") if config.get("mode") == "msk"
+            else 100 * value / limit if value is not None and limit else None
+            for target, config, value, limit in zip(targets, kafka_config, used, capacity, strict=True)
+        ]
+        label = "Average" if statistic == "average" else "Peak"
+        row(f"{label} broker CPU", formatted(used, 3, " cores"), "prometheus", show_empty=True)
+        row(f"{label} broker CPU · % of capacity", [
+            f"{display} · busiest broker" if config.get("mode") == "msk" and display != "—" else display
+            for config, display in zip(kafka_config, formatted(relative, 1, "%"), strict=True)
+        ], "prometheus", show_empty=True)
+
+    section("Kafka network traffic")
+    traffic = [
+        target.network_counters if target.network_counters.get("status") == "success" else {}
+        for target in targets
+    ]
+
+    def kafka_traffic_values(role: str, counter: dict[str, Any], field: str) -> float | None:
+        if role != "total":
+            return (counter.get(role) or {}).get(field)
+        producer = (counter.get("producer") or {}).get(field)
+        consumer = (counter.get("consumer") or {}).get(field)
+        return producer + consumer if producer is not None and consumer is not None else None
+
+    for field, heading, divisor, digits, suffix in (
+        ("total_bytes", "Total traffic", 1024 ** 3, 2, " GiB"),
+        ("bytes_per_message", "Bytes per message", 1, 0, " B"),
+    ):
+        subsection(heading)
+        for role in ("producer", "consumer", "total"):
+            values = [
+                value / divisor if (value := kafka_traffic_values(role, counter, field)) is not None else None
+                for counter in traffic
+            ]
+            displays = formatted(values, digits, suffix)
+            if field == "bytes_per_message" and role != "producer":
+                cells = matched_comparison(values, [
+                    (counter.get("consumer") or {}).get("denominator_source") for counter in traffic
+                ], displays)
+            else:
+                cells = matched_comparison(values, [None] * len(values), displays)
+            row(role.capitalize(), cells, "network", show_empty=True)
 
     cost_evidence = report.cost_evidence
     if cost_evidence:
@@ -1386,136 +1674,7 @@ def render_markdown(report: ExperimentReport) -> str:
         else:
             row("Availability", same(str(cost_evidence.get("reason") or "Cost data is not available yet.")))
 
-    for window_index, window in enumerate(measurement_windows):
-        if not isinstance(window, dict):
-            continue
-        window_duration = float(window.get("duration_seconds") or 0)
-        window_results = [target_window(target, window_index) for target in targets]
-        deliveries = [result.get("delivery", {}) for result in window_results]
-        measurements = [result.get("measurements", {}) for result in window_results]
-        topic_evidence = [result.get("topic_evidence", {}) for result in window_results]
-        section(
-            f"{escaped(window.get('name') or 'Steady-state')} · "
-            f"{number(window.get('start_seconds'), 0)}–{number((window.get('start_seconds') or 0) + window_duration, 0)} s"
-        )
-        subsection("Load and throughput")
-        row(
-            "Producer sent rate",
-            formatted(
-                [
-                    value.get("producer_records_sent_total") / window_duration
-                    if window_duration and value.get("producer_records_sent_total") is not None else None
-                    for value in measurements
-                ],
-                0,
-                " msg/s",
-            ),
-            "prometheus",
-        )
-        row("Processed throughput", compared([value.get("throughput_average_rps") for value in measurements], 0, " msg/s", lower_is_better=False), "prometheus")
-        latency_start = len(lines)
-        subsection("Latency")
-        highlighted_topics = {
-            topic
-            for evidence in topic_evidence
-            for topic in evidence
-        }
-        ordered_highlighted_topics = [
-            topic for topic in preferred_topics if topic in highlighted_topics
-        ]
-        ordered_highlighted_topics.extend(sorted(highlighted_topics - set(preferred_topics)))
-        for topic in ordered_highlighted_topics:
-            topic_values = [
-                evidence.get(topic, {})
-                for evidence in topic_evidence
-            ]
-            if any(isinstance(value, dict) and value.get("e2e_latency") for value in topic_values):
-                row(
-                    f"{topic} E2E latency p99",
-                    compared([
-                        (value.get("e2e_latency") or {}).get("p99")
-                        if isinstance(value, dict) else None
-                        for value in topic_values
-                    ], 0, " ms"),
-                    "audit",
-                )
-        latency_rows = lines[latency_start:]
-        del lines[latency_start:]
-        subsection("Delivery correctness")
-        row(
-            "Producer failures",
-            counts([value.get("producer_records_failed_total") for value in measurements]),
-            "prometheus",
-        )
-        row("Lost messages", counts([delivery.get("missing_terminal") for delivery in deliveries]), "audit")
-        row("Failed processing", counts([delivery.get("failed") for delivery in deliveries]), "audit")
-        if freshness_first_topics:
-            row(
-                "Intentionally dropped · freshness-first topics",
-                dropped_values([freshness_delivery(evidence) for evidence in topic_evidence]),
-                "audit",
-            )
-        row(
-            "Processed duplicates",
-            counts([(delivery.get("duplicates") or {}).get("processed") for delivery in deliveries]),
-            "audit",
-        )
-        optional_plain_count_row(
-            "Replay dropped · already processed",
-            [replay_drop_reason(delivery, "already_processed") for delivery in deliveries],
-        )
-        optional_plain_count_row(
-            "Ownership handoff · observed",
-            [handoff_records(delivery) for delivery in deliveries],
-        )
-        optional_plain_count_row(
-            "Ownership handoff · reprocessed",
-            [lifecycle_handoff_reprocessed(delivery) for delivery in deliveries],
-        )
-        optional_plain_count_row(
-            "Replay dropped · freshness policy",
-            [freshness_replay_drops(delivery) for delivery in deliveries],
-        )
-        integrity_row(
-            "Terminal outcomes without publish",
-            [without_publish_count(delivery) for delivery in deliveries],
-        )
-        integrity_row(
-            "Conflicting terminal outcomes",
-            [unexpected_terminal_conflicts(delivery) for delivery in deliveries],
-        )
-        row(
-            "Per-key ordering violations",
-            counts([required_key_order_violations(evidence) for evidence in topic_evidence]),
-            "audit",
-        )
-        lines.extend(latency_rows)
-        subsection("Resources and scaling")
-        row("Application CPU average (all pods)", compared([value.get("cpu_average_cores") for value in measurements], 3, " cores"), "prometheus")
-        row("Application memory average", compared([value.get("application_memory_average_mib") for value in measurements], 0, " MiB"), "prometheus")
-        if any(target_uses_hpa(target) for target in targets):
-            row("Application replicas minimum", compared([value.get("application_replicas_min") for value in measurements], 0, " pods"), "prometheus")
-            row("Application replicas maximum", compared([value.get("application_replicas_max") for value in measurements], 0, " pods"), "prometheus")
-        if not is_internal_lab:
-            row("Application nodes minimum", compared([value.get("application_nodes_min") for value in measurements], 0, " nodes"), "prometheus")
-            row("Application nodes maximum", compared([value.get("application_nodes_max") for value in measurements], 0, " nodes"), "prometheus")
-        if show_host_kafka_metrics:
-            row("Kafka broker CPU average", compared([value.get("broker_cpu_average_cores") for value in measurements], 3, " cores"), "prometheus")
-        if show_msk_metrics:
-            row("MSK CPU average", compared([value.get("msk_cpu_average_percent") for value in measurements], 1, "%"), "prometheus")
-            row("MSK CPU maximum", compared([value.get("msk_cpu_max_percent") for value in measurements], 1, "%"), "prometheus")
-        render_network_counter_highlight([
-            result.get("network_counters", {}) if isinstance(result.get("network_counters"), dict) else {}
-            for result in window_results
-        ])
-
     lines.extend(["</tbody></table>", ""])
-    if len(targets) > 1:
-        lines.extend([
-            "Multipliers compare each metric with the first target in the same measurement window. Green marks the best comparable value; sampled resource metrics within 0.5% of the best are treated as equivalent.",
-            "E2E-target rows show the successful share first, but their multipliers and highlighting compare the complementary share outside the configured target.",
-            "",
-        ])
     if targets:
         lines.extend(["## Results timeline", "", timeline_method(report), ""])
         for index, target in enumerate(targets):
@@ -1529,6 +1688,144 @@ def render_markdown(report: ExperimentReport) -> str:
             ])
             if description := drain_description(target):
                 lines.extend([description, ""])
+
+    def interval_throughput(
+        target: TargetReport, field: str, start: float, end: float | None,
+    ) -> tuple[float | None, str]:
+        timeline = target.audit_timeline
+        if end is None:
+            end = timeline.get("observed_until_second")
+        if end is None or end <= start:
+            return None, "—"
+        step = timeline.get("step_seconds") or 1
+        weighted_sum = covered = 0.0
+        minimum, maximum = math.inf, -math.inf
+        for point in timeline.get("points") or []:
+            second = point["second"]
+            rate = point.get(field)
+            overlap = min(second + step, end) - max(second, start)
+            if overlap > 0 and rate is not None:
+                rate /= step
+                minimum = min(minimum, rate)
+                maximum = max(maximum, rate)
+                weighted_sum += rate * overlap
+                covered += overlap
+        if not covered:
+            return None, "—"
+        average = weighted_sum / covered
+        display = f"{minimum:,.0f}–{maximum:,.0f} msg/s<br>avg {average:,.0f} msg/s"
+        if not math.isclose(covered, end - start) or timeline.get("status") in {"PARTIAL", "INCOMPLETE"}:
+            return None, display + '<br><span class="delta">partial audit coverage</span>'
+        return average, display
+
+    def compact_topic_results(evidence: list[dict[str, Any]]) -> None:
+        available = {topic for item in evidence for topic in item}
+        diagnostic_topics = {topic for target in targets for topic in target.audit_timeline.get("diagnostic_topics") or []}
+        for topic in dict.fromkeys([*topics, *sorted(available)]):
+            values = [item.get(topic) or {} for item in evidence]
+            if not any(
+                value.get("published") or value.get("processed") or value.get("e2e_latency")
+                for value in values
+            ):
+                continue
+            if topic in diagnostic_topics:
+                continue
+            topic_subsection(topic, show_target=False)
+            row("Published messages", [number(value.get("published"), 0) for value in values], "audit")
+            row("Successfully processed", successfully_processed_values(values), "audit")
+            row("Lost messages", [audit_count(value.get("missing_terminal")) for value in values], "audit")
+            row("Duplicate successful processing", counts([(value.get("duplicates") or {}).get("processed") for value in values]), "audit")
+            row("Processing failures", counts([value.get("failed") for value in values]), "audit")
+            contracts = [target_topic_contract(target, topic) for target in targets]
+            if any(contract.get("semantics") == "freshness_first" for contract in contracts):
+                row("Freshness-first drops · % of topic publications", dropped_values([
+                    value if contract.get("semantics") == "freshness_first" else {}
+                    for value, contract in zip(values, contracts, strict=True)
+                ]), "audit")
+            for guarantee, key in (("per_key", "by_key"), ("per_partition", "by_partition")):
+                row(f"{guarantee.replace('_', '-').capitalize()} ordering violations", counts([
+                    ((value.get("ordering") or {}).get(key) or {}).get("out_of_order")
+                    if contract.get("ordering") == guarantee else None
+                    for value, contract in zip(values, contracts, strict=True)
+                ]), "audit")
+            for percentile in ("p50", "p95", "p99", "max"):
+                row(f"E2E latency {percentile}", compared([
+                    (value.get("e2e_latency") or {}).get(percentile) for value in values
+                ], 0, " ms"), "audit")
+            if any(topic_latency_limits(item, [topic]) for item in evidence):
+                row("Messages above E2E target", topic_slow_message_comparison(values), "audit")
+
+    if targets:
+        lines.extend([
+            "## Measurement windows",
+            "",
+            "Throughput shows the range and average of observed one-second audit rates. Full-run throughput includes the drain after load. E2E latency follows publications in each window, and time above target follows completions.",
+            "",
+        ])
+
+        def render_measurement_window(results: list[dict[str, Any]], start: float, end: float | None) -> None:
+            lines.extend([
+                '<table class="comparison">',
+                "<thead><tr><th>Measurement</th>" + "".join(
+                    f'<th scope="col">{escaped(target.name)}</th>' for target in targets
+                ) + "</tr></thead>",
+                "<tbody>",
+            ])
+            measurements = [result.get("measurements", {}) for result in results]
+            evidence = [result.get("topic_evidence", {}) for result in results]
+            for field, label in (("published", "Published throughput"), ("processed", "Successfully processed throughput")):
+                rates = [
+                    interval_throughput(target, field, start, end) if result else (None, "—")
+                    for target, result in zip(targets, results, strict=True)
+                ]
+                averages, displays = zip(*rates)
+                row(
+                    label,
+                    compared(list(averages), 0, " msg/s", lower_is_better=False, primary_values=list(displays)),
+                    "audit",
+                    show_empty=True,
+                )
+            row("Time when p99 was above the E2E target on at least one topic", episode_comparison(
+                [result.get("timeline") or {} for result in results],
+                [topic_latency_limits(item, topics) for item in evidence],
+            ), "audit")
+            subsection("Resource usage")
+            row("Application CPU average (all pods)", compared([
+                value.get("cpu_average_cores") for value in measurements
+            ], 3, " cores"), "prometheus")
+            row("Application memory average", compared([
+                value.get("application_memory_average_mib") for value in measurements
+            ], 0, " MiB"), "prometheus")
+            compact_topic_results(evidence)
+            lines.extend(["</tbody></table>", ""])
+
+        for window_index, window in enumerate(measurement_windows):
+            start = float(window["start_seconds"])
+            end = start + float(window["duration_seconds"])
+            lines.extend([f"### {escaped(window['name'])} window · {start:g}–{end:g} s", ""])
+            if purpose := window.get("description") or window.get("purpose"):
+                lines.extend([escaped(purpose), ""])
+            render_measurement_window([target_window(target, window_index) for target in targets], start, end)
+
+        lines.extend(["### Full run", ""])
+        render_measurement_window([
+            {"measurements": target.measurements, "topic_evidence": target.topic_evidence, "timeline": target.audit_timeline}
+            for target in targets
+        ], 0, None)
+        if len(targets) > 1:
+            lines.extend(["Window multipliers compare each metric with the first target in the same window.", ""])
+
+    scheduled_network_counters = any(
+        isinstance(step, dict) and step.get("type") == "kafka-network-counters"
+        for definition, _ in diagnostic_definitions for step in definition.get("diagnostic_steps", [])
+    )
+    if not diagnostics and not (diagnostic_steps or (scheduled_network_counters and network_counter_rows)):
+        return "\n".join([*lines, *report_methodology()])
+    main_lines = lines
+    lines = [
+        "# Experiment diagnostics", "", f"## {escaped(report.name)}", "",
+        "[Main report](report.md)", "", report_styles, "", metric_source_legend, "",
+    ]
     load_duration = sum(
         float(phase.get("duration_seconds") or 0)
         for phase in report.test_definition.get("load_phases", [])
@@ -1740,7 +2037,7 @@ def render_markdown(report: ExperimentReport) -> str:
                 row("Intentionally dropped", dropped_values(values), "audit")
                 drop_reason_rows(values)
             row("Failed processing", counts([value.get("failed") for value in values]), "audit")
-            row("Lost messages", counts([value.get("missing_terminal") for value in values]), "audit")
+            row("Lost messages", [audit_count(value.get("missing_terminal")) for value in values], "audit")
             row("Processed duplicates", counts([(value.get("duplicates") or {}).get("processed") for value in values]), "audit")
             optional_plain_count_row(
                 "Replay dropped · already processed",
@@ -1796,7 +2093,7 @@ def render_markdown(report: ExperimentReport) -> str:
         row("Intentionally dropped", dropped_values([target.delivery for target in targets]), "audit")
         drop_reason_rows([target.delivery for target in targets])
         row("Failed processing", counts([target.delivery.get("failed") for target in targets]), "audit")
-        row("Lost messages", counts([target.delivery.get("missing_terminal") for target in targets]), "audit")
+        row("Lost messages", [audit_count(target.delivery.get("missing_terminal")) for target in targets], "audit")
         optional_plain_count_row(
             "Replay dropped · already processed",
             [replay_drop_reason(target.delivery, "already_processed") for target in targets],
@@ -1822,6 +2119,16 @@ def render_markdown(report: ExperimentReport) -> str:
         row("Requested application CPU", compared([target.measurements.get("application_requested_vcpu_hours") for target in targets], 3, " vCPU·h"), "prometheus")
         row("Requested application memory", compared([target.measurements.get("application_requested_gib_hours") for target in targets], 3, " GiB·h"), "prometheus")
 
+    if not diagnostics:
+        lines = [
+            "## Network diagnostics",
+            "",
+            '<table class="comparison">',
+            "<thead><tr><th>Measurement</th>" + "".join(
+                f'<th scope="col">{escaped(target.name)}</th>' for target in targets
+            ) + "</tr></thead>",
+            "<tbody>",
+        ]
     has_network_counters = bool(network_counter_rows)
     if has_network_counters or diagnostic_steps:
         section("Network diagnostics")
@@ -1980,25 +2287,23 @@ def render_markdown(report: ExperimentReport) -> str:
             "Wire traffic is a rounded estimate from each scheduled packet-capture window. Message payload and pre-compression Kafka record sizes are producer-capture averages over decoded records. Messages per Kafka record batch divides the producer batch record count by decoded topic batches; batch compression compares compressed and uncompressed record bytes without the batch header. Wire totals include Kafka requests and responses, shared protocol traffic, TCP/IP headers, acknowledgements, and retransmissions. Shared bytes without a topic identity are allocated by decoded record-batch size. Producer estimates can differ across targets because Kafka batches records separately for each partition and the targets use different partition counts.",
             "",
         ])
+    if not diagnostics:
+        return "\n".join([*main_lines, *lines, *report_methodology()])
     lines.extend(render_warmup_and_resources(targets))
     lines.extend([
         "## Methodology and artifacts",
         "",
         "### Calculation notes",
         "",
-        "Percentages use the population named in each row: delivery percentages use uniquely published messages, while processed-latency compliance uses successfully processed messages with an audit latency measurement.",
+        "Percentages use the population named in each row: delivery percentages use uniquely published messages, while E2E target comparisons use successfully processed messages with a valid E2E latency measurement.",
         "",
-        "Measurement-window audit results are publication cohorts: a message belongs to a window by its Kafka publication timestamp, and its later terminal outcome remains attached to that cohort. Prometheus rows use the corresponding wall-clock interval.",
+        "Measurement-window audit results use publication cohorts selected by the publication audit timestamp. Later terminal outcomes stay attached to those cohorts. Prometheus rows use the corresponding wall-clock interval.",
         "",
         "Temporal freshness is calculated per key from consecutive successful terminal outcomes whose publications belong to the same audit cohort. Leading and trailing unfinished gaps are excluded. Shared thresholds are selected automatically from the worst normalized target envelope at the 50th, 80th, 95th, and 99th percentiles, rounded to readable seconds; empty and duplicate rows are omitted.",
         "",
         "A dash means the setting is not applicable or was not configured. `unavailable` means the report expected measured evidence but the required samples or audit distribution were absent.",
         "",
         "Metric-source badges identify audit records (A), Prometheus samples (P), packet captures (C), and nftables Kafka counters (N). Every diagnostic subsection states or inherits its own named measurement window; diagnostic totals must not be combined across different windows.",
-        "",
-        "### Full evidence",
-        "",
-        "Evidence bundle and audit archive links are added when the result is finalized.",
         "",
     ])
     def has_rows_before_next_subsection(index: int) -> bool:

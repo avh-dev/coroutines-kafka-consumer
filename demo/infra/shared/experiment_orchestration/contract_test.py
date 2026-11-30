@@ -367,7 +367,7 @@ class CanonicalExperimentContractTest(unittest.TestCase):
         experiment = canonical_experiment()
         experiment["workload"]["measurement_windows"] = [
             {"name": "baseline", "start": "2m", "duration": "2m"},
-            {"name": "degraded", "start": "5m", "duration": "5m"},
+            {"name": "degraded", "start": "5m", "duration": "5m", "description": "Measure recovery"},
         ]
 
         resolved = resolve_experiment_definition(
@@ -379,7 +379,7 @@ class CanonicalExperimentContractTest(unittest.TestCase):
         self.assertEqual(
             [
                 {"name": "baseline", "start_seconds": 120, "duration_seconds": 120},
-                {"name": "degraded", "start_seconds": 300, "duration_seconds": 300},
+                {"name": "degraded", "start_seconds": 300, "duration_seconds": 300, "description": "Measure recovery"},
             ],
             resolved.test.definition["load_test"]["measurement_windows"],
         )

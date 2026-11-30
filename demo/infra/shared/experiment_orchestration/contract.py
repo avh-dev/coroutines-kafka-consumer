@@ -56,10 +56,10 @@ def normalize_measurement_window(
     context: str,
 ) -> dict[str, Any]:
     window = require_mapping(value, context)
-    unknown = sorted(set(window) - {"name", "start", "duration"})
+    unknown = sorted(set(window) - {"name", "start", "duration", "description"})
     if unknown:
         raise ValueError(f"{context} contains unknown fields: {', '.join(unknown)}")
-    if set(window) < {"start", "duration"}:
+    if not {"start", "duration"} <= set(window):
         raise ValueError(f"{context} must define start and duration")
     def seconds(name: str, positive: bool) -> int:
         text = str(window[name]).strip()
@@ -68,7 +68,12 @@ def normalize_measurement_window(
         if not matches or "".join(match.group(0) for match in matches) != text.replace(" ", "") or (positive and result <= 0):
             raise ValueError(f"{context}.{name} must be a {'positive' if positive else 'non-negative'} duration")
         return result
-    return {"name": str(window.get("name") or "steady-state"), "start_seconds": seconds("start", False), "duration_seconds": seconds("duration", True)}
+    result = {"name": str(window.get("name") or "steady-state"), "start_seconds": seconds("start", False), "duration_seconds": seconds("duration", True)}
+    if "description" in window:
+        if not isinstance(window["description"], str) or not window["description"].strip():
+            raise ValueError(f"{context}.description must be non-empty text")
+        result["description"] = window["description"].strip()
+    return result
 
 
 def measurement_windows(value: Any) -> list[dict[str, Any]]:

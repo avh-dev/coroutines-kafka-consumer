@@ -58,7 +58,7 @@ def write_report(report_dir: Path, report: Any) -> None:
                 stale.unlink()
     model = report.to_dict()
     (report_dir / "report-model.yaml").write_text(
-        yaml.safe_dump(model, sort_keys=False, allow_unicode=True),
+        yaml.dump(model, Dumper=getattr(yaml, "CSafeDumper", yaml.SafeDumper), sort_keys=False, allow_unicode=True),
         encoding="utf-8",
     )
     topologies = report.environment_topologies or (
@@ -79,6 +79,9 @@ def write_report(report_dir: Path, report: Any) -> None:
     for filename, svg in results_timeline_svgs(report).items():
         (report_dir / filename).write_text(svg, encoding="utf-8")
     (report_dir / "report.md").write_text(render_markdown(report), encoding="utf-8")
+    stale_diagnostics = report_dir / "report-diagnostics.md"
+    if stale_diagnostics.is_file() or stale_diagnostics.is_symlink():
+        stale_diagnostics.unlink()
 
 
 def copy_report_sources(

@@ -126,7 +126,7 @@ def timeline_method(report: ExperimentReport) -> str:
     latency_window = " / ".join(f"{window:g} s" for window in sorted(windows))
     return (
         f"Throughput · {THROUGHPUT_WINDOW_SECONDS} s average"
-        f"   |   E2E p99{f' · {latency_window} window' if latency_window else ''}"
+        f"   |   E2E latency p99{f' · {latency_window} window' if latency_window else ''}"
         " by successful completion time"
     )
 
@@ -241,7 +241,7 @@ def render_target_timeline(
     body = [f'<rect width="{width}" height="{height}" fill="white" rx="12"/>']
     for px, color, name in (
         (22, PUBLISHED, "Published"), (151, PROCESSED, "Successfully processed"),
-        (355, REPLICAS, "Worker pods"), (485, THRESHOLD, "SLA threshold / p99 exceedance"),
+        (355, REPLICAS, "Worker pods"), (485, THRESHOLD, "E2E target / p99 above target"),
     ):
         body.extend((trace(f"M{px},23h20", color, 2.2), label(px + 27, 27, name, "legend-label")))
 
@@ -326,7 +326,7 @@ def render_target_timeline(
         panel_top = first_topic + row * 89
         body.append(f'<g data-topic="{esc(topic)}">')
         body.append(label(22, panel_top + 14, topic, "legend-title"))
-        body.append(label(22, panel_top + 32, "E2E p99 · s", "legend-label"))
+        body.append(label(22, panel_top + 32, "E2E latency p99 · s", "legend-label"))
         y_latency = grid(panel_top, 65, *scale)
         data = topic_timeline(target, topic)
         for episode in data.get("episodes", []):
@@ -341,13 +341,13 @@ def render_target_timeline(
             )
             body.append(
                 f'<circle cx="{x((start + end) / 2):.2f}" cy="{panel_top}" r="3" fill="{THRESHOLD}">'
-                f'<title>p99 exceedance · {start:g}–{end:g} s</title></circle>'
+                f'<title>p99 above target · {start:g}–{end:g} s</title></circle>'
             )
         threshold = data.get("threshold_ms")
         if threshold is not None:
             value = threshold / 1000
             body.append(line(left, y_latency(value), right, y_latency(value), THRESHOLD, "4 3"))
-            body.append(label(right + 8, y_latency(value) + 4, f"SLA {value:g} s"))
+            body.append(label(right + 8, y_latency(value) + 4, f"Target {value:g} s"))
         path = series_path(
             ((point["second"], None if point.get("p99_ms") is None else point["p99_ms"] / 1000)
              for point in data.get("points", []) if 0 <= point["second"] <= observed_end),
