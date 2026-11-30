@@ -50,6 +50,8 @@ class PollLoopFixture(
     private val listenerRef: AtomicReference<ConsumerRebalanceListener?> = AtomicReference(),
     admission: RecordAdmission<ByteArray, ByteArray>? = null,
     private val filterPausedPollRecords: Boolean = true,
+    pollLoopId: Int = 1,
+    sharePartitionRegistryWith: PollLoopFixture? = null,
     private val pollAnswer: PollLoopFixture.() -> ConsumerRecords<ByteArray, ByteArray>
 ) {
     val consumer: KafkaConsumer<ByteArray, ByteArray> = mock()
@@ -63,7 +65,8 @@ class PollLoopFixture(
             ProcessingMode.FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY -> BufferOverflow.DROP_OLDEST
         }
     )
-    internal val registry = PartitionRegistry(maxTrackedOffsetsPerPartition, processingMode.tracksProcessedOffsets())
+    internal val registry: PartitionRegistry = sharePartitionRegistryWith?.registry
+        ?: PartitionRegistry(maxTrackedOffsetsPerPartition, processingMode.tracksProcessedOffsets())
     private val baseRecordSink = object : PolledRecordSink<ByteArray, ByteArray> {
         override fun tryEmit(record: ConsumerRecord<ByteArray, ByteArray>): Boolean {
             if (processingMode.tracksProcessedOffsets() &&
@@ -88,7 +91,7 @@ class PollLoopFixture(
     }
     private val consumerProperties = testConsumerProperties()
     internal val loop = ConsumerPollLoop<ByteArray, ByteArray>(
-        id = 1,
+        id = pollLoopId,
         parentContext = Dispatchers.Default,
         processingMode = processingMode,
         commitIntervalMs = commitIntervalMs,

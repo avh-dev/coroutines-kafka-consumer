@@ -65,7 +65,7 @@ class RecordProcessingSeamTest {
         assertTrue(runtime.tryEmit(delegated))
         withTimeout(2_000) { intercepted.await() }
 
-        registry.revoke(listOf(partition))
+        checkNotNull(registry.partitionStateFor(partition)).revoke()
         fallback.complete(Unit)
         assertTrue(withTimeout(2_000) { released.await() } is RecordProcessingOutcome.HandedOff)
 

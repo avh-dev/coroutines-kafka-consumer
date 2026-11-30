@@ -126,7 +126,7 @@ interface ConsumerMetrics<K, V> {
     fun onRecordDropped(record: ConsumerRecord<K, V>, reason: RecordDropReason) = Unit
 
     /**
-     * Records an at-least-once record released without a terminal outcome so a Kafka owner can replay it.
+     * Records a record released without a terminal outcome that a Kafka owner can replay.
      */
     fun onRecordHandedOff(record: ConsumerRecord<K, V>, reason: RecordHandoffReason) = Unit
 
@@ -218,4 +218,15 @@ enum class RecordHandoffReason {
     ASSIGNMENT_ENDED,
     /** The consumer failed before reaching a terminal outcome; Kafka may replay the record. */
     CONSUMER_FAILED
+}
+
+internal fun <K, V> ConsumerMetrics<K, V>.onFreshnessAssignmentEnd(
+    record: ConsumerRecord<K, V>,
+    handoffReason: RecordHandoffReason?
+) {
+    if (handoffReason == null) {
+        onRecordDropped(record, RecordDropReason.LIFECYCLE_DISCARD)
+    } else {
+        onRecordHandedOff(record, handoffReason)
+    }
 }

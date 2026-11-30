@@ -8,19 +8,16 @@ import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.core.metrics.ConsumerRuntimeStatsTracker
 import avh.ckc.core.metrics.RecordDropReason
 import avh.ckc.core.metrics.RecordHandoffReason
+import avh.ckc.core.metrics.onFreshnessAssignmentEnd
 import avh.ckc.core.processing.AdmittedRecordInterceptor
 import avh.ckc.core.processing.ProcessedRecordTracker
 import avh.ckc.core.processing.RecordProcessingRuntime
 import avh.ckc.core.processing.RecordProcessor
-import avh.ckc.core.processing.RecordProcessingOutcome
 import avh.ckc.core.processing.localRecordInterceptor
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -57,20 +54,32 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
         workQueueCapacity = workChannelCapacity
     )
     private val workChannel by lazy {
-        createChannel(workChannelCapacity, runtimeStats)
+        Channel<ConsumerRecord<K, V>>(
+            capacity = workChannelCapacity,
+            onUndeliveredElement = { discardQueuedWork(it) }
+        )
     }
 
     private var workerJobs: List<Job> = emptyList()
-    protected abstract fun createChannel(
-        capacity: Int,
-        runtimeStats: ConsumerRuntimeStatsTracker
-    ): Channel<ConsumerRecord<K, V>>
+    protected open suspend fun receiveWork(): ConsumerRecord<K, V>? = workChannel.receiveCatching().getOrNull()
+
+    protected open fun enqueueWork(record: ConsumerRecord<K, V>): Boolean = workChannel.trySend(record).isSuccess
+
+    protected open fun closeWork(cause: Throwable?) {
+        workChannel.close(cause)
+    }
+
+    protected fun discardQueuedWork(record: ConsumerRecord<K, V>, dropReason: RecordDropReason? = null) {
+        runtimeStats.onWorkDequeued()
+        if (dropReason == null) reportAssignmentEnd(record) else metrics.onRecordDropped(record, dropReason)
+        processedRecordTracker.discard(record)
+    }
 
     override fun start(onFailure: (Throwable) -> Unit) {
         workerJobs = List(workerConcurrency) { workerIndex ->
             scope.launch(processingDispatcher + CoroutineName("KafkaWorker-$workerIndex")) {
                 while (true) {
-                    val record = workChannel.receiveCatching().getOrNull() ?: break
+                    val record = receiveWork() ?: break
                     runtimeStats.onWorkDequeued()
                     if (!processedRecordTracker.tryStart(record)) {
                         reportAssignmentEnd(record)
@@ -80,21 +89,9 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
                     runtimeStats.onWorkerStarted()
                     try {
                         if (recordDropPolicy?.shouldDrop(record) != true) {
-                            supervisorScope {
-                                val pipeline = async(start = CoroutineStart.LAZY) { recordProcessor.process(record) }
-                                processedRecordTracker.attach(record, pipeline)
-                                pipeline.start()
-                                try {
-                                    if (pipeline.await() is RecordProcessingOutcome.HandedOff) {
-                                        reportAssignmentEnd(record)
-                                    }
-                                } catch (error: kotlinx.coroutines.CancellationException) {
-                                    if (!processedRecordTracker.isCancellationRequested(record)) throw error
-                                    reportAssignmentEnd(record)
-                                    // A lost assignment cancels only this child pipeline; the worker stays
-                                    // available for valid assignments after recovery.
-                                }
-                            }
+                            recordProcessor.processWithLease(
+                                record, processedRecordTracker, !handoffOnAssignmentEnd, ::reportAssignmentEnd
+                            )
                         }
                     } finally {
                         runtimeStats.onWorkerFinished()
@@ -104,7 +101,7 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
             }.also { job ->
                 job.invokeOnCompletion { cause ->
                     if (cause != null) {
-                        workChannel.close(cause)
+                        closeWork(cause)
                         onFailure(cause)
                     }
                 }
@@ -124,22 +121,20 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
         // Account before publication: a worker may receive the element before trySend returns.
         // Failed non-suspending sends never invoke the channel's undelivered-element callback.
         runtimeStats.onWorkEnqueued()
-        val result = workChannel.trySend(record)
-        if (!result.isSuccess) {
-            runtimeStats.onWorkDequeued()
-        }
-        return result.isSuccess
+        val accepted = enqueueWork(record)
+        if (!accepted) runtimeStats.onWorkDequeued()
+        return accepted
     }
 
     override fun close(cause: Throwable?) {
-        workChannel.close(cause)
+        closeWork(cause)
     }
 
     override fun stateSnapshot() = runtimeStats.snapshot()
 
     override suspend fun stop() {
         try {
-            workChannel.close()
+            closeWork(null)
             workerJobs.joinAll()
         } finally {
             metrics.unbindRuntimeMetrics()
@@ -150,7 +145,9 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
         if (handoffOnAssignmentEnd) {
             metrics.onRecordHandedOff(record, handoffReason())
         } else {
-            metrics.onRecordDropped(record, RecordDropReason.LIFECYCLE_DISCARD)
+            processedRecordTracker.reportFreshnessAssignmentEnd(record) { reason ->
+                metrics.onFreshnessAssignmentEnd(record, reason)
+            }
         }
     }
 

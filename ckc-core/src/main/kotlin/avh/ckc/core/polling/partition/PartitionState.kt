@@ -1,6 +1,7 @@
 package avh.ckc.core.polling.partition
 
 import avh.ckc.core.metrics.ConsumerPartitionStats
+import avh.ckc.core.metrics.RecordHandoffReason
 import avh.ckc.core.polling.partition.offset.OffsetTracker
 import avh.ckc.core.polling.partition.offset.OffsetTrackerSnapshot
 import avh.ckc.core.VisibleForTesting
@@ -10,7 +11,7 @@ import org.apache.kafka.common.TopicPartition
 import kotlin.time.Duration
 
 /**
- * Per-partition state used by the backpressure pipeline.
+ * State owned by one poll loop for one partition assignment.
  *
  * Wraps [OffsetTracker] for a single [TopicPartition] and allows resetting
  * offset tracking when the consumer position changes (rebalance / seek).
@@ -21,7 +22,8 @@ import kotlin.time.Duration
 internal class PartitionState(
     val topicPartition: TopicPartition,
     private val maxTrackedOffsets: Int = 1_048_576,
-    override val tracksProcessedOffsets: Boolean = true
+    override val tracksProcessedOffsets: Boolean = true,
+    generation: Long = 1L
 ) : ConsumerPartitionStats {
     internal val maxTrackedOffsetsPerPartition: Int
         get() = maxTrackedOffsets
@@ -32,10 +34,11 @@ internal class PartitionState(
     private var nextObservedOffset = 0L
     private var latestAcceptedOffset = -1L
     private var acceptedRecordsSinceCommit = 0L
-    private var generation = 0L
-    private var accepting = false
+    val lease = PartitionLease(this, generation)
+    @Volatile
+    private var accepting = true
     private var activePipelines = 0
-    private var revokeSignal = CompletableDeferred<Unit>().apply { complete(Unit) }
+    private val revokeSignal = CompletableDeferred<Unit>()
 
     /** Last offset whose Kafka commit completed successfully. */
     internal var lastCommittedOffset: Long = -1
@@ -105,6 +108,7 @@ internal class PartitionState(
     fun acceptedRecordsPendingCommit(): Long = acceptedRecordsSinceCommit
 
     fun advanceAndGetCommitData(forceMetadata: Boolean = false): OffsetCommitData? {
+        if (!initialized) return null
         offsetTracker.advanceProcessedFrontier()
         val offset = offsetTracker.lastProcessedOffset
         if (offset <= lastCommittedOffset && !forceMetadata) return null
@@ -120,6 +124,7 @@ internal class PartitionState(
 
     /** Returns the latest accepted position without depending on processing completion. */
     fun getAcceptedCommitData(): OffsetCommitData? {
+        if (!initialized) return null
         if (latestAcceptedOffset <= lastCommittedOffset) return null
         return OffsetCommitData(
             offset = latestAcceptedOffset,
@@ -140,6 +145,7 @@ internal class PartitionState(
         if (offset >= latestAcceptedOffset) {
             acceptedRecordsSinceCommit = 0L
         }
+        if (!tracksProcessedOffsets) lease.confirmCommit(offset)
     }
 
     /**
@@ -180,32 +186,29 @@ internal class PartitionState(
     fun isProcessed(offset: Long): Boolean =
         offsetTracker.isProcessed(offset)
 
-    /** Opens a new assignment generation. A record from an older generation can never start work. */
-    @Synchronized
-    fun activate(): PartitionLease {
-        generation++
-        accepting = true
-        revokeSignal = CompletableDeferred()
-        return PartitionLease(topicPartition, generation)
-    }
-
-    /** Closes admission for this generation before revoke/loss cleanup begins. */
-    @Synchronized
-    fun revoke(): PartitionLease? {
-        if (!accepting) return null
-        accepting = false
+    /** Closes admission for this assignment before revoke/loss cleanup begins. */
+    fun revoke() {
+        synchronized(this) { accepting = false }
+        // A resumed worker may finish through the queue while an admission waits on this monitor.
         revokeSignal.complete(Unit)
-        return PartitionLease(topicPartition, generation)
     }
 
-    @Synchronized
+    /** A queue mutation may inspect another partition's lease while holding its own assignment lock. */
     fun currentLease(): PartitionLease? =
-        if (accepting) PartitionLease(topicPartition, generation) else null
+        lease.takeIf { accepting }
+
+    /** Serializes queue admission with the point that closes this assignment. */
+    @Synchronized
+    fun mutateQueueWhileAssigned(mutate: () -> Unit): Boolean {
+        if (!accepting) return false
+        mutate()
+        return true
+    }
 
     /** Atomically validates ownership and registers the whole processing pipeline as in-flight. */
     @Synchronized
-    fun tryStart(lease: PartitionLease): Boolean {
-        if (!accepting || lease.generation != generation || lease.topicPartition != topicPartition) return false
+    fun tryStart(): Boolean {
+        if (!accepting) return false
         activePipelines++
         return true
     }
@@ -214,9 +217,9 @@ internal class PartitionState(
      * Waits for retry backoff while allowing revoke to interrupt it. The final synchronized check is
      * the admission point for the next attempt, just as [tryStart] is for the whole pipeline.
      */
-    suspend fun awaitRetryPermission(lease: PartitionLease, retryDelay: Duration): Boolean {
+    suspend fun awaitRetryPermission(retryDelay: Duration): Boolean {
         val signal = synchronized(this) {
-            if (!accepting || lease.generation != generation || lease.topicPartition != topicPartition) {
+            if (!accepting) {
                 null
             } else {
                 revokeSignal
@@ -232,24 +235,15 @@ internal class PartitionState(
         }
 
         return synchronized(this) {
-            accepting && lease.generation == generation && lease.topicPartition == topicPartition
+            accepting
         }
     }
 
     @Synchronized
-    fun finish(lease: PartitionLease) {
-        if (lease.generation == generation && activePipelines > 0) {
+    fun finish() {
+        if (activePipelines > 0) {
             activePipelines--
             if (activePipelines == 0) (this as java.lang.Object).notifyAll()
-        }
-    }
-
-    @Synchronized
-    fun markProcessed(lease: PartitionLease, offset: Long) {
-        // Revoke closes only new admission. Completion from a pipeline registered before
-        // the close belongs to this generation and must reach the final handoff commit.
-        if (lease.generation == generation && lease.topicPartition == topicPartition) {
-            offsetTracker.markProcessed(offset)
         }
     }
 
@@ -274,8 +268,50 @@ internal class PartitionState(
     }
 }
 
-/** Immutable ownership identity captured when a record is admitted from Kafka. */
-internal data class PartitionLease(
-    val topicPartition: TopicPartition,
+/** Ownership identity and confirmed commit frontier for one assignment generation. */
+internal class PartitionLease(
+    val state: PartitionState,
     val generation: Long
-)
+) {
+    val topicPartition: TopicPartition get() = state.topicPartition
+    private var committedOffset = -1L
+    private var endReason: RecordHandoffReason? = null
+    private val abandoned = mutableListOf<Pair<Long, (RecordHandoffReason?) -> Unit>>()
+
+    // A null handoff reason means Kafka confirmed a commit covering the discarded record.
+    fun reportAbandoned(offset: Long, report: (RecordHandoffReason?) -> Unit) {
+        val reason = synchronized(this) {
+            when {
+                offset <= committedOffset -> null
+                endReason != null -> endReason
+                else -> {
+                    abandoned += offset to report
+                    return
+                }
+            }
+        }
+        report(reason)
+    }
+
+    fun confirmCommit(offset: Long) {
+        val committed = synchronized(this) {
+            if (endReason != null) return
+            committedOffset = maxOf(committedOffset, offset)
+            if (abandoned.isEmpty()) return
+            val (covered, pending) = abandoned.partition { (recordOffset, _) -> recordOffset <= committedOffset }
+            abandoned.clear()
+            abandoned.addAll(pending)
+            covered
+        }
+        committed.forEach { (_, report) -> report(null) }
+    }
+
+    fun end(reason: RecordHandoffReason) {
+        val remaining = synchronized(this) {
+            if (endReason != null) return
+            endReason = reason
+            abandoned.toList().also { abandoned.clear() }
+        }
+        remaining.forEach { (_, report) -> report(reason) }
+    }
+}

@@ -203,7 +203,7 @@ class AdmissionControlledRecordSinkTest {
         val tracker = PartitionProcessedRecordTracker(registry)
         val record = record(0, "foreign")
         assertTrue(registry.observe(record) != null)
-        registry.revoke(listOf(PARTITION))
+        checkNotNull(registry.partitionStateFor(PARTITION)).revoke()
         registry.onPartitionsAssigned(listOf(PARTITION))
         val sink = admissionSink(
             "recipient",

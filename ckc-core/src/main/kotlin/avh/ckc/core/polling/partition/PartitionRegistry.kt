@@ -1,6 +1,7 @@
 package avh.ckc.core.polling.partition
 
 import avh.ckc.core.VisibleForTesting
+import avh.ckc.core.metrics.RecordHandoffReason
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.common.TopicPartition
 import java.util.IdentityHashMap
@@ -64,14 +65,14 @@ internal class PartitionRegistry(
      *
      * Behavior:
      * - Ensures per-topic arrays are present and have enough capacity.
-     * - Creates a new [PartitionState] for partitions that do not have one yet.
+     * - Creates a new [PartitionState] for each assignment. The previous owner retains its state for cleanup.
      * - Publishes a new snapshot atomically.
      *
      * Thread-safety:
      * - Synchronized to serialize snapshot publication.
      * - Does not block readers.
      *
-     * @return partition states corresponding to the assigned partitions (existing or newly created).
+     * @return partition states for the new assignments.
      */
     fun onPartitionsAssigned(partitions: Collection<TopicPartition>): List<PartitionState> {
         if (partitions.isEmpty()) return emptyList()
@@ -85,12 +86,13 @@ internal class PartitionRegistry(
             for (tp in partitions) {
                 val partitionStates = newTopicPartitionStateMap[tp.topic()]!!
                 val partition = tp.partition()
-                var partitionState = partitionStates[partition]
-                if (partitionState == null) {
-                   partitionState = PartitionState(tp, maxTrackedOffsetsPerPartition, tracksProcessedOffsets)
-                   partitionStates[partition] = partitionState
-                }
-                partitionState.activate()
+                val previous = partitionStates[partition]
+                previous?.revoke()
+                val partitionState = PartitionState(
+                    tp, maxTrackedOffsetsPerPartition, tracksProcessedOffsets,
+                    generation = (previous?.lease?.generation ?: 0L) + 1L
+                )
+                partitionStates[partition] = partitionState
                 assignedPartitionStates += partitionState
             }
             topicPartitionStateMap = newTopicPartitionStateMap
@@ -125,11 +127,11 @@ internal class PartitionRegistry(
     fun observe(
         record: ConsumerRecord<*, *>,
         observeOffset: Boolean = true,
-        acceptOffset: Boolean = false
+        acceptOffset: Boolean = false,
+        state: PartitionState? = partitionStateFor(record)
     ): PartitionLease? {
         if (terminal) return null
-        val state = partitionStateFor(record) ?: return null
-        val lease = state.currentLease() ?: return null
+        val lease = state?.currentLease() ?: return null
         if (observeOffset && !state.observe(record.offset())) return null
         if (acceptOffset) state.accept(record.offset())
         synchronized(recordLeases) { recordLeases[record] = lease }
@@ -140,7 +142,19 @@ internal class PartitionRegistry(
         if (terminal) return false
         val lease = synchronized(recordLeases) { recordLeases[record] } ?: return false
         if (terminal) return false
-        return partitionStateFor(lease.topicPartition)?.tryStart(lease) == true
+        return lease.state.tryStart()
+    }
+
+    fun hasCurrentAssignment(record: ConsumerRecord<*, *>): Boolean {
+        if (terminal) return false
+        val lease = synchronized(recordLeases) { recordLeases[record] } ?: return false
+        return lease.state.currentLease() != null
+    }
+
+    fun admitToQueue(record: ConsumerRecord<*, *>, enqueue: () -> Unit): Boolean {
+        if (terminal) return false
+        val lease = synchronized(recordLeases) { recordLeases[record] } ?: return false
+        return lease.state.mutateQueueWhileAssigned(enqueue)
     }
 
     fun finish(record: ConsumerRecord<*, *>) {
@@ -149,12 +163,17 @@ internal class PartitionRegistry(
             cancellationRequested.remove(record)
             recordLeases.remove(record)
         } ?: return
-        partitionStateFor(lease.topicPartition)?.finish(lease)
+        lease.state.finish()
+    }
+
+    fun isProcessed(record: ConsumerRecord<*, *>): Boolean {
+        val lease = synchronized(recordLeases) { recordLeases[record] } ?: return false
+        return lease.state.isProcessed(record.offset())
     }
 
     fun markProcessed(record: ConsumerRecord<*, *>) {
         val lease = synchronized(recordLeases) { recordLeases[record] } ?: return
-        partitionStateFor(lease.topicPartition)?.markProcessed(lease, record.offset())
+        lease.state.markProcessed(record.offset())
     }
 
     fun discard(record: ConsumerRecord<*, *>) {
@@ -162,6 +181,23 @@ internal class PartitionRegistry(
             activeJobs.remove(record)
             cancellationRequested.remove(record)
             recordLeases.remove(record)
+        }
+    }
+
+    fun reportFreshnessAssignmentEnd(
+        record: ConsumerRecord<*, *>,
+        fallbackReason: RecordHandoffReason = if (terminal) {
+            RecordHandoffReason.CONSUMER_FAILED
+        } else {
+            RecordHandoffReason.ASSIGNMENT_ENDED
+        },
+        report: (RecordHandoffReason?) -> Unit
+    ) {
+        val lease = synchronized(recordLeases) { recordLeases[record] }
+        if (lease != null) {
+            lease.reportAbandoned(record.offset(), report)
+        } else {
+            report(fallbackReason)
         }
     }
 
@@ -182,18 +218,17 @@ internal class PartitionRegistry(
 
     suspend fun awaitRetryPermission(record: ConsumerRecord<*, *>, retryDelay: Duration): Boolean {
         val lease = synchronized(recordLeases) { recordLeases[record] } ?: return false
-        return partitionStateFor(lease.topicPartition)?.awaitRetryPermission(lease, retryDelay) == true
+        return lease.state.awaitRetryPermission(retryDelay)
     }
 
-    fun cancelActive(partitions: Collection<TopicPartition>) {
-        val target = partitions.toSet()
+    fun cancelActive(leases: Set<PartitionLease>) {
         val jobs = synchronized(recordLeases) {
-            recordLeases.keys
-                .filter { record -> TopicPartition(record.topic(), record.partition()) in target }
-                .forEach { cancellationRequested[it] = true }
-            activeJobs.entries
-                .filter { (record, _) -> TopicPartition(record.topic(), record.partition()) in target }
-                .map { it.value }
+            recordLeases.entries
+                .filter { (_, lease) -> lease in leases }
+                .mapNotNull { (record, _) ->
+                    cancellationRequested[record] = true
+                    activeJobs[record]
+                }
         }
         jobs.forEach { it.cancel() }
     }
@@ -208,10 +243,6 @@ internal class PartitionRegistry(
         }
         topicPartitionStateMap.values.forEach { states -> states.filterNotNull().forEach { it.revoke() } }
         jobs.forEach { it.cancel() }
-    }
-
-    fun revoke(partitions: Collection<TopicPartition>): List<PartitionState> = partitions.mapNotNull { tp ->
-        partitionStateFor(tp)?.also { it.revoke() }
     }
 
     /**

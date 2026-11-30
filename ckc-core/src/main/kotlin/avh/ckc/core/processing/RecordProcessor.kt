@@ -8,6 +8,9 @@ import avh.ckc.core.isFatalJvmError
 import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.core.metrics.RecordHandoffReason
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.ZERO
@@ -38,14 +41,44 @@ internal class RecordProcessor<K, V>(
     /**
      * Processes a single Kafka record end-to-end.
      */
-    suspend fun process(record: ConsumerRecord<K, V>): RecordProcessingOutcome {
-        if (recordProcessingContext == null) return processDirect(record)
+    suspend fun process(
+        record: ConsumerRecord<K, V>,
+        onOutcome: (RecordProcessingOutcome) -> Unit = {}
+    ): RecordProcessingOutcome {
+        if (recordProcessingContext == null) return processDirect(record).also(onOutcome)
 
         var outcome: RecordProcessingOutcome? = null
         recordProcessingContext.withRecordContext(record) {
-            outcome = processDirect(record)
+            outcome = processDirect(record).also(onOutcome)
         }
         return checkNotNull(outcome) { "Record processing context did not execute its block" }
+    }
+
+    /** Runs a pipeline attached to the lease so partition loss can cancel just this record. */
+    suspend fun processWithLease(
+        record: ConsumerRecord<K, V>,
+        tracker: ProcessedRecordTracker,
+        reportWorkerCancellation: Boolean,
+        onAssignmentEnd: (ConsumerRecord<K, V>) -> Unit
+    ) {
+        var hasOutcome = false
+        try {
+            supervisorScope {
+                val pipeline = async(start = CoroutineStart.LAZY) {
+                    process(record) { outcome ->
+                        hasOutcome = true
+                        if (outcome is RecordProcessingOutcome.HandedOff) onAssignmentEnd(record)
+                    }
+                }
+                tracker.attach(record, pipeline)
+                pipeline.start()
+                pipeline.await()
+            }
+        } catch (error: CancellationException) {
+            val assignmentCancelled = tracker.isCancellationRequested(record)
+            if (!hasOutcome && (assignmentCancelled || reportWorkerCancellation)) onAssignmentEnd(record)
+            if (!assignmentCancelled) throw error
+        }
     }
 
     private suspend fun processDirect(record: ConsumerRecord<K, V>): RecordProcessingOutcome {

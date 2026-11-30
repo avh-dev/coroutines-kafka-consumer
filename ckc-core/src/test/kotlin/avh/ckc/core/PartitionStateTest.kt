@@ -19,9 +19,8 @@ class PartitionStateTest {
     @Test
     fun `when revoke occurs during retry backoff then retry permission is denied immediately`() = runBlocking {
         val state = PartitionState(TopicPartition("t", 0))
-        val lease = state.activate()
         val permission = async(start = CoroutineStart.UNDISPATCHED) {
-            state.awaitRetryPermission(lease, 30.seconds)
+            state.awaitRetryPermission(30.seconds)
         }
 
         state.revoke()
@@ -258,12 +257,11 @@ class PartitionStateTest {
     fun `when generation is revoked then completion admitted before revoke is accepted`() {
         val ps = PartitionState(TopicPartition("t", 0))
         ps.init(10L)
-        val lease = ps.activate()
-        assertTrue(ps.tryStart(lease))
+        assertTrue(ps.tryStart())
 
         ps.revoke()
-        ps.markProcessed(lease, 10L)
-        ps.finish(lease)
+        ps.markProcessed(10L)
+        ps.finish()
 
         assertEquals(10L, ps.advanceAndGetCommitData()?.offset)
     }
