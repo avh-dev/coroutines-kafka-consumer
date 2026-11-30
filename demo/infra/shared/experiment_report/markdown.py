@@ -87,6 +87,8 @@ def report_methodology() -> list[str]:
         "",
         "Measurement-window E2E latency follows publication cohorts, including valid completions after the window. Cohort membership uses the publication audit timestamp. Prometheus rates and resource samples cover the corresponding time interval. Reserved CPU integrates configured requests for the application and dedicated Warmup Kafka across the full target, including preparation.",
         "",
+        "Temporal freshness groups keys by their longest gap between consecutive successful completions in the publication cohort. The thresholds are shared across targets in the same window.",
+        "",
         "Application CPU requests combine configured pod requests with replica time from Prometheus. Warmup Kafka requests use configured capacity and target duration. Main broker CPU covers the load interval. Self-managed CPU is summed across brokers, and relative usage uses the configured CPU limit. The peak uses one-minute rates sampled every 15 seconds. MSK percentages describe the busiest broker.",
         "",
         "Kafka network totals sum sent and received bytes during the load interval, using nftables counters from Prometheus. Producer bytes per message use acknowledged publications. Consumer bytes per record use Kafka poll counts where available, or processed plus dropped records. Total bytes per message sum the two normalized values. Consumer and total bytes per message are compared when the consumer denominators use the same method.",
@@ -1004,6 +1006,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         'table.comparison th,table.comparison td{border:1px solid #d0d7de;padding:5px 8px;text-align:right}'
         'table.comparison th:first-child{text-align:left}'
         'table.comparison tbody th[scope=row]{font-weight:400}'
+        'table.comparison .topic-breakdown{padding-left:1.25em}'
         'table.comparison tbody tr.configuration-difference>td{font-weight:700}'
         'table.comparison thead{background:#24292f;color:#fff}'
         'table.comparison tr.section th{background:#dbeafe;color:#172554;text-align:left;font-size:1.05em;padding:9px 8px}'
@@ -1105,7 +1108,11 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             return
         row_heading = escaped(label)
         if topic is not None:
-            row_heading = f"<strong>{escaped(topic)}</strong>" + (f" · {row_heading}" if label else "")
+            topic_name = escaped(topic)
+            row_heading = (
+                f"<strong>{topic_name}</strong> · {row_heading}"
+                if label else f'<span class="topic-breakdown">{topic_name}</span>'
+            )
         compare_configuration = configuration_rendering and len(targets) > 1
         distinct_values = len(set(values)) if compare_configuration else 0
         if distinct_values == 1:
@@ -1720,13 +1727,51 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             return None, display + '<br><span class="delta">partial audit coverage</span>'
         return average, display
 
+    def render_temporal_freshness_rows(values: list[dict[str, Any]]) -> None:
+        gap_summaries = [
+            (value.get("key_fairness") or {}).get("processed_max_gap_ms") or {}
+            for value in values
+        ]
+        if not any(summary.get("count") is not None for summary in gap_summaries):
+            return
+        histograms = [normalized_histogram(summary.get("histogram_ms")) for summary in gap_summaries]
+        periods = [
+            target.test_definition.get("telemetry_publish_interval_seconds")
+            for target in targets
+        ]
+        shared_period = next(
+            (float(value) for value in periods if value not in (None, "")),
+            None,
+        )
+        thresholds = adaptive_freshness_thresholds(histograms, shared_period)
+        nested_subsection("Temporal freshness")
+        row(
+            "Publication period",
+            ["unavailable" if value in (None, "") else number(value, 0) + " s" for value in periods],
+        )
+        row("Total keys", [number((value.get("key_fairness") or {}).get("keys"), 0) for value in values], "audit")
+        row("Keys with completed gaps", [number(summary.get("count"), 0) for summary in gap_summaries], "audit")
+        if thresholds:
+            for threshold in thresholds:
+                row(
+                    f"Maximum completed gap > {threshold} s",
+                    [
+                        number(freshness_count_over(histogram, threshold), 0)
+                        if histogram or summary.get("count") == 0 else "—"
+                        for histogram, summary in zip(histograms, gap_summaries, strict=True)
+                    ],
+                    "audit",
+                )
+        else:
+            row("Adaptive thresholds", ["unavailable" for _target in targets])
+
     def compact_topic_results(evidence: list[dict[str, Any]]) -> None:
         available = {topic for item in evidence for topic in item}
         diagnostic_topics = {topic for target in targets for topic in target.audit_timeline.get("diagnostic_topics") or []}
         for topic in dict.fromkeys([*topics, *sorted(available)]):
             values = [item.get(topic) or {} for item in evidence]
             if not any(
-                value.get("published") or value.get("processed") or value.get("e2e_latency")
+                value.get("published") or value.get("processed") or value.get("dropped") or value.get("e2e_latency")
                 for value in values
             ):
                 continue
@@ -1756,6 +1801,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                 ], 0, " ms"), "audit")
             if any(topic_latency_limits(item, [topic]) for item in evidence):
                 row("Messages above E2E target", topic_slow_message_comparison(values), "audit")
+            if any((value.get("dropped") or 0) > 0 for value in values):
+                render_temporal_freshness_rows(values)
 
     if targets:
         lines.extend([
@@ -1832,42 +1879,6 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         float(phase.get("duration_seconds") or 0)
         for phase in report.test_definition.get("load_phases", [])
     )
-
-    def render_temporal_freshness_rows(values: list[dict[str, Any]]) -> None:
-        gap_summaries = [
-            (value.get("key_fairness") or {}).get("processed_max_gap_ms") or {}
-            for value in values
-        ]
-        if not any(summary.get("count") is not None for summary in gap_summaries):
-            return
-        histograms = [
-            normalized_histogram(summary.get("histogram_ms", {}))
-            for summary in gap_summaries
-        ]
-        periods = [
-            target.test_definition.get("telemetry_publish_interval_seconds")
-            for target in targets
-        ]
-        shared_period = next(
-            (float(value) for value in periods if value not in (None, "")),
-            None,
-        )
-        thresholds = adaptive_freshness_thresholds(histograms, shared_period)
-        nested_subsection("Temporal freshness")
-        row(
-            "Publication period",
-            ["unavailable" if value in (None, "") else number(value, 0) + " s" for value in periods],
-        )
-        row("Total keys", [number((value.get("key_fairness") or {}).get("keys"), 0) for value in values])
-        row("Keys with completed gaps", [number(summary.get("count"), 0) for summary in gap_summaries])
-        if thresholds:
-            for threshold in thresholds:
-                row(
-                    f"Maximum completed gap > {threshold} s",
-                    [number(freshness_count_over(histogram, threshold), 0) for histogram in histograms],
-                )
-        else:
-            row("Adaptive thresholds", ["unavailable" for _target in targets])
 
     lines.extend([
         "## Detailed results",
