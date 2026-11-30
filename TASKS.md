@@ -582,6 +582,7 @@
 | [INFRA-374](#infra-374) | Compact the planned load diagram and align its typography with the topology. | DONE |
 | [INFRA-375](#infra-375) | Group the results timeline into panels and identify each metric source. | DONE |
 | [INFRA-376](#infra-376) | Indent the per-topic E2E breakdown in report Highlights. | DONE |
+| [INFRA-377](#infra-377) | Align the pod scale with peak throughput before load decreases. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7317,3 +7318,15 @@ _Date: 2026-11-30_
 Use indented, regular-weight topic labels under the aggregate E2E result in Highlights.
 Restore the audit-based temporal freshness breakdown for topics with drops in each measurement window and in the full run.
 Before merge, passed 252 internal-lab, 97 AWS, and 20 shared report and finalization tests.
+
+
+<a id="infra-377"></a>
+### INFRA-377 - Align the pod scale with peak throughput
+
+_Date: 2026-11-30_
+
+Align the last pod count before load falls from its peak with the maximum audit publication rate up to that point.
+Keep integer pod ticks and enough headroom for the full observed series. Re-render the latest saved experiment.
+Verified the latest saved run at the 35-minute cooldown boundary, where 8 and 11 ready pods align with the respective publication peaks.
+Passed 253 internal-lab, 97 AWS, and 20 shared report and finalization tests.
+Place the load-profile event legend below the main frame, aligned with its left edge.

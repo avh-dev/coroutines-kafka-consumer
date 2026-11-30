@@ -3,8 +3,10 @@ from __future__ import annotations
 import math
 from collections import deque
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
+from .analyze import parse_load_profile
 from .model import ExperimentReport, TargetReport
 from .prometheus import report_time_series_step
 from .svg import esc, estimated_text_width, horizontal_tick_seconds, nice_step, svg_document
@@ -128,6 +130,53 @@ def drain_description(target: TargetReport) -> str | None:
     return f"Successful processing continued for about {processed - published:,} s after the last publication."
 
 
+@dataclass(frozen=True)
+class PodScaleAnchor:
+    cooldown_start: float
+    pods: int
+    published_peak: float
+
+
+def pod_scale_anchor(
+    target: TargetReport,
+    shared_phases: list[dict[str, Any]],
+    published: list[tuple[int, float | None]],
+    worker_points: list[dict[str, Any]],
+) -> PodScaleAnchor | None:
+    if not published or not worker_points:
+        return None
+    phases = shared_phases
+    if profile := target.test_definition.get("load_profile"):
+        try:
+            phases = parse_load_profile(profile)
+        except ValueError:
+            return None
+    if not phases:
+        return None
+    peak_percent = max(max(phase["start_percent"], phase["end_percent"]) for phase in phases)
+    cooldown_start = min((
+        phase["start_seconds"] for phase in phases
+        if phase["start_percent"] == peak_percent and phase["end_percent"] < peak_percent
+    ), default=None)
+    observed_end = target.audit_timeline.get("observed_until_second")
+    if cooldown_start is None or (observed_end is not None and cooldown_start >= observed_end):
+        return None
+
+    rates = [(second, rate) for second, rate in published if 0 <= second < cooldown_start and rate is not None]
+    if not rates or cooldown_start - rates[-1][0] > 1:
+        return None
+    peak = max(rate for _, rate in rates)
+    duration = target.test_definition.get("load_duration_seconds") or sum(phase["duration_seconds"] for phase in phases)
+    step = report_time_series_step(duration)
+    sample = max((
+        point for point in worker_points if max(0, cooldown_start - step - 1e-6) <= point["at_seconds"] < cooldown_start
+    ), key=lambda point: point["at_seconds"], default=None)
+    pods = sample["value"] if sample else 0
+    if peak <= 0 or pods <= 0 or not float(pods).is_integer():
+        return None
+    return PodScaleAnchor(cooldown_start, int(pods), peak)
+
+
 def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:
     topics = [
         topic for topic in TOPIC_PALETTE
@@ -142,11 +191,11 @@ def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:
         {key: smooth_flow(target.audit_timeline.get("points", []), key) for key in ("processed", "published")}
         for target in report.targets
     ]
-    flow_scale = axis_scale(max(
+    flow_max = max(
         (value for flow in flows for series in flow.values() for second, value in series
          if second >= 0 and value is not None),
         default=1,
-    ), ticks=5)
+    )
     replica_data = [
         (target.time_series.get("application_ready_replicas") or target.time_series.get("application_replicas") or [],
          bool(target.time_series.get("application_ready_replicas")))
@@ -155,12 +204,25 @@ def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:
     pod_max = max([1, *(math.ceil(point["value"]) for series, _ in replica_data for point in series)])
     pod_step = max(1, math.ceil(nice_step(pod_max, target_ticks=4)))
     pod_scale = (math.ceil(pod_max / pod_step) * pod_step, pod_step)
+    shared_phases = report.test_definition.get("load_phases") or []
+    anchors = []
+    for target, flow, (replicas, _) in zip(report.targets, flows, replica_data, strict=True):
+        anchor = pod_scale_anchor(target, shared_phases, flow["published"], replicas)
+        anchors.append(anchor)
+        if anchor is not None:
+            observed_end = target.audit_timeline.get("observed_until_second")
+            visible_max = max(
+                point["value"] for point in replicas
+                if point["at_seconds"] >= 0 and (observed_end is None or point["at_seconds"] <= observed_end)
+            )
+            flow_max = max(flow_max, visible_max * anchor.published_peak / anchor.pods)
+    flow_scale = axis_scale(flow_max, ticks=5)
     return {
         timeline_filename(index): render_target_timeline(
-            target, flow, flow_scale, replicas, ready, pod_scale, topics,
+            target, flow, flow_scale, replicas, ready, pod_scale, anchor, topics,
         )
-        for index, (target, flow, (replicas, ready)) in enumerate(
-            zip(report.targets, flows, replica_data, strict=True)
+        for index, (target, flow, (replicas, ready), anchor) in enumerate(
+            zip(report.targets, flows, replica_data, anchors, strict=True)
         )
     }
 
@@ -172,6 +234,7 @@ def render_target_timeline(
     worker_points: list[dict[str, Any]],
     ready: bool,
     pod_scale: tuple[int, int],
+    pod_anchor: PodScaleAnchor | None,
     topics: list[str],
 ) -> str:
     width, left, right = 1100, 100, 996
@@ -378,11 +441,26 @@ def render_target_timeline(
         source = "Ready application pods · 30 s lookback" if ready else "Observed application containers · 60 s lookback"
         body.append(label(right + 8, flow_top - 11, "pods", "legend-label"))
         pod_max, pod_step = pod_scale
-        for value in range(0, pod_max + 1, pod_step):
-            body.append(label(right + 8, flow_top + flow_height * (1 - value / pod_max) + 4, value))
+        if pod_anchor is not None:
+            pod_max = flow_scale[0] * pod_anchor.pods / pod_anchor.published_peak
+            pod_step = max(1, math.ceil(nice_step(pod_max, target_ticks=5)))
+            source += (
+                f" · {pod_anchor.pods} pods before {pod_anchor.cooldown_start:g} s align with "
+                f"{pod_anchor.published_peak:,.2f} msg/s"
+            )
+
+        def y_pods(value: float) -> float:
+            return flow_top + flow_height * (1 - value / pod_max)
+
+        ticks = list(range(0, math.floor(pod_max + 1e-9) + 1, pod_step))
+        if pod_anchor is not None:
+            ticks = [value for value in ticks if abs(y_pods(value) - y_pods(pod_anchor.pods)) >= 15]
+            ticks = sorted([*ticks, pod_anchor.pods])
+        for value in ticks:
+            body.append(label(right + 8, y_pods(value) + 4, value))
         path = series_path(
             ((point["at_seconds"], point["value"]) for point in worker_points),
-            x, lambda value: flow_top + flow_height * (1 - value / pod_max),
+            x, y_pods,
             step=sample_step, stepped=True,
         )
         body.append(

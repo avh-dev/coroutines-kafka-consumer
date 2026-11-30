@@ -82,6 +82,7 @@ def report_methodology() -> list[str]:
         "Audit throughput groups unique Kafka publications and first successful completions by their event time. "
         f"Timeline throughput uses a trailing {THROUGHPUT_WINDOW_SECONDS}-second mean. "
         "Per-topic E2E latency p99 uses valid completion latencies in the saved rolling window and leaves gaps where the sample is insufficient.",
+        "When the peak-to-cooldown transition is covered, the right-hand pod axis aligns the last sample before the transition with the peak Published rate up to that point. Read each target's pod counts from its own axis.",
         "",
         "An exceedance uses a strict greater-than comparison with the configured E2E target. Time above target counts only observed p99 exceedances, with overlapping topic intervals counted once.",
         "",
