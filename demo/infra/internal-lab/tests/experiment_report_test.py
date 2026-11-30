@@ -1438,8 +1438,11 @@ class ExperimentReportTest(unittest.TestCase):
                 "window_seconds": 5, "step_seconds": 1, "threshold_ms": 2000,
                 "points": [
                     {"second": 90, "p99_ms": 30000},
-                    {"second": 91, "p99_ms": None},
+                    {"second": 91, "p99_ms": None,
+                     "p99_extended": {"window_seconds": 15, "samples": 101, "p99_ms": 1200}},
                     {"second": 92, "p99_ms": 600},
+                    {"second": 93, "p99_ms": None,
+                     "p99_extended": {"window_seconds": 30, "samples": 102, "p99_ms": 45000}},
                 ],
                 "episodes": [{"start_second": 90, "end_second": 91, "peak_p99_ms": 30000}],
             }}}
@@ -1515,6 +1518,14 @@ class ExperimentReportTest(unittest.TestCase):
             latency_path = latency.find("svg:path", ns).get("d")
             self.assertTrue(latency_path.startswith(f"M{px},"))
             self.assertEqual(2, latency_path.count("M"))
+            extended = latency.find('svg:g[@data-series="p99-extended"]', ns)
+            extended_path = extended.find("svg:path", ns)
+            self.assertEqual("4 3", extended_path.get("stroke-dasharray"))
+            self.assertEqual(2, extended_path.get("d").count("M"))
+            self.assertEqual(
+                ["91 s · p99 1.2 s · 15 s window · 101 samples", "93 s · p99 45 s · 30 s window · 102 samples"],
+                [title.text for title in extended.findall("svg:circle/svg:title", ns)],
+            )
             self.assertEqual("p99 above target · 90–91 s", latency.findtext("svg:circle/svg:title", namespaces=ns))
         self.assertNotEqual(published_xy[0][0], published_xy[1][0])
         self.assertEqual(published_xy[0][1], published_xy[1][1])
@@ -1567,7 +1578,7 @@ class ExperimentReportTest(unittest.TestCase):
                             and label.get("text-anchor") == "end")
             if peak_exceeds_target:
                 self.assertGreater(float(target_line.get("y1")), float(topic_plot.get("y")))
-                self.assertGreaterEqual(float(top_tick.text), 30)
+                self.assertGreaterEqual(float(top_tick.text), 45)
             else:
                 self.assertEqual(float(target_line.get("y1")), float(topic_plot.get("y")))
                 self.assertEqual("2", top_tick.text)
@@ -1579,6 +1590,8 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("### partial · warmup off", markdown)
         self.assertIn("20 s average", long_svg)
         self.assertIn("p99 · seconds · 5 s window", long_svg)
+        self.assertIn("p99 with a longer window (15 or 30 s)", long_svg)
+        self.assertNotIn("p99 with a longer window", legacy_svg)
         self.assertNotIn("Planned load", long_svg)
 
     def test_results_timeline_aligns_pods_to_peak_and_keeps_highest_count_visible(self) -> None:
