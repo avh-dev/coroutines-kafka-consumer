@@ -1,6 +1,7 @@
 package avh.ckc.core.processing
 
 import avh.ckc.core.polling.partition.PartitionRegistry
+import avh.ckc.core.metrics.RecordHandoffReason
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -13,10 +14,16 @@ internal interface ProcessedRecordTracker {
 
     fun <K, V> tryStart(record: ConsumerRecord<K, V>): Boolean = true
 
+    fun hasCurrentAssignment(record: ConsumerRecord<*, *>): Boolean = true
+
     fun <K, V> finish(record: ConsumerRecord<K, V>) = Unit
 
     /** Releases ownership bookkeeping when the record leaves a queue without ever starting. */
     fun <K, V> discard(record: ConsumerRecord<K, V>) = Unit
+
+    fun reportFreshnessAssignmentEnd(record: ConsumerRecord<*, *>, report: (RecordHandoffReason?) -> Unit) {
+        report(RecordHandoffReason.ASSIGNMENT_ENDED)
+    }
 
     fun <K, V> attach(record: ConsumerRecord<K, V>, job: Job) = Unit
 
@@ -52,9 +59,15 @@ internal class PartitionProcessedRecordTracker(
 
     override fun <K, V> tryStart(record: ConsumerRecord<K, V>): Boolean = partitionRegistry.tryStart(record)
 
+    override fun hasCurrentAssignment(record: ConsumerRecord<*, *>): Boolean =
+        partitionRegistry.hasCurrentAssignment(record)
+
     override fun <K, V> finish(record: ConsumerRecord<K, V>) = partitionRegistry.finish(record)
 
     override fun <K, V> discard(record: ConsumerRecord<K, V>) = partitionRegistry.discard(record)
+
+    override fun reportFreshnessAssignmentEnd(record: ConsumerRecord<*, *>, report: (RecordHandoffReason?) -> Unit) =
+        partitionRegistry.reportFreshnessAssignmentEnd(record, report = report)
 
     override fun <K, V> attach(record: ConsumerRecord<K, V>, job: Job) = partitionRegistry.attach(record, job)
 

@@ -1,6 +1,7 @@
 package avh.ckc.core.polling.partition
 
 import avh.ckc.core.metrics.ConsumerPartitionStats
+import avh.ckc.core.metrics.RecordHandoffReason
 import avh.ckc.core.polling.partition.offset.OffsetTracker
 import avh.ckc.core.polling.partition.offset.OffsetTrackerSnapshot
 import avh.ckc.core.VisibleForTesting
@@ -33,6 +34,7 @@ internal class PartitionState(
     private var latestAcceptedOffset = -1L
     private var acceptedRecordsSinceCommit = 0L
     private var generation = 0L
+    private var lease: PartitionLease? = null
     private var accepting = false
     private var activePipelines = 0
     private var revokeSignal = CompletableDeferred<Unit>().apply { complete(Unit) }
@@ -140,6 +142,7 @@ internal class PartitionState(
         if (offset >= latestAcceptedOffset) {
             acceptedRecordsSinceCommit = 0L
         }
+        if (!tracksProcessedOffsets) lease?.confirmCommit(offset)
     }
 
     /**
@@ -186,7 +189,7 @@ internal class PartitionState(
         generation++
         accepting = true
         revokeSignal = CompletableDeferred()
-        return PartitionLease(topicPartition, generation)
+        return PartitionLease(topicPartition, generation).also { lease = it }
     }
 
     /** Closes admission for this generation before revoke/loss cleanup begins. */
@@ -195,12 +198,16 @@ internal class PartitionState(
         if (!accepting) return null
         accepting = false
         revokeSignal.complete(Unit)
-        return PartitionLease(topicPartition, generation)
+        return lease
     }
 
     @Synchronized
     fun currentLease(): PartitionLease? =
-        if (accepting) PartitionLease(topicPartition, generation) else null
+        if (accepting) lease else null
+
+    fun endFreshnessAssignment(reason: RecordHandoffReason) {
+        lease?.end(reason)
+    }
 
     /** Atomically validates ownership and registers the whole processing pipeline as in-flight. */
     @Synchronized
@@ -274,8 +281,49 @@ internal class PartitionState(
     }
 }
 
-/** Immutable ownership identity captured when a record is admitted from Kafka. */
+/** Ownership identity and confirmed commit frontier for one assignment generation. */
 internal data class PartitionLease(
     val topicPartition: TopicPartition,
     val generation: Long
-)
+) {
+    private var committedOffset = -1L
+    private var endReason: RecordHandoffReason? = null
+    private val abandoned = mutableListOf<Pair<Long, (RecordHandoffReason?) -> Unit>>()
+
+    // A null handoff reason means Kafka confirmed a commit covering the discarded record.
+    fun reportAbandoned(offset: Long, report: (RecordHandoffReason?) -> Unit) {
+        val reason = synchronized(this) {
+            when {
+                offset <= committedOffset -> null
+                endReason != null -> endReason
+                else -> {
+                    abandoned += offset to report
+                    return
+                }
+            }
+        }
+        report(reason)
+    }
+
+    fun confirmCommit(offset: Long) {
+        val committed = synchronized(this) {
+            if (endReason != null) return
+            committedOffset = maxOf(committedOffset, offset)
+            if (abandoned.isEmpty()) return
+            val (covered, pending) = abandoned.partition { (recordOffset, _) -> recordOffset <= committedOffset }
+            abandoned.clear()
+            abandoned.addAll(pending)
+            covered
+        }
+        committed.forEach { (_, report) -> report(null) }
+    }
+
+    fun end(reason: RecordHandoffReason) {
+        val remaining = synchronized(this) {
+            if (endReason != null) return
+            endReason = reason
+            abandoned.toList().also { abandoned.clear() }
+        }
+        remaining.forEach { (_, report) -> report(reason) }
+    }
+}

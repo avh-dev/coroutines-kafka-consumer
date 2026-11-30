@@ -8,19 +8,16 @@ import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.core.metrics.ConsumerRuntimeStatsTracker
 import avh.ckc.core.metrics.RecordDropReason
 import avh.ckc.core.metrics.RecordHandoffReason
+import avh.ckc.core.metrics.onFreshnessAssignmentEnd
 import avh.ckc.core.processing.AdmittedRecordInterceptor
 import avh.ckc.core.processing.ProcessedRecordTracker
 import avh.ckc.core.processing.RecordProcessingRuntime
 import avh.ckc.core.processing.RecordProcessor
-import avh.ckc.core.processing.RecordProcessingOutcome
 import avh.ckc.core.processing.localRecordInterceptor
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -80,21 +77,9 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
                     runtimeStats.onWorkerStarted()
                     try {
                         if (recordDropPolicy?.shouldDrop(record) != true) {
-                            supervisorScope {
-                                val pipeline = async(start = CoroutineStart.LAZY) { recordProcessor.process(record) }
-                                processedRecordTracker.attach(record, pipeline)
-                                pipeline.start()
-                                try {
-                                    if (pipeline.await() is RecordProcessingOutcome.HandedOff) {
-                                        reportAssignmentEnd(record)
-                                    }
-                                } catch (error: kotlinx.coroutines.CancellationException) {
-                                    if (!processedRecordTracker.isCancellationRequested(record)) throw error
-                                    reportAssignmentEnd(record)
-                                    // A lost assignment cancels only this child pipeline; the worker stays
-                                    // available for valid assignments after recovery.
-                                }
-                            }
+                            recordProcessor.processWithLease(
+                                record, processedRecordTracker, !handoffOnAssignmentEnd, ::reportAssignmentEnd
+                            )
                         }
                     } finally {
                         runtimeStats.onWorkerFinished()
@@ -135,6 +120,10 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
         workChannel.close(cause)
     }
 
+    protected fun cancelQueuedWork() {
+        workChannel.cancel()
+    }
+
     override fun stateSnapshot() = runtimeStats.snapshot()
 
     override suspend fun stop() {
@@ -150,7 +139,9 @@ internal abstract class BaseUnorderedRecordProcessingRuntime<K, V>(
         if (handoffOnAssignmentEnd) {
             metrics.onRecordHandedOff(record, handoffReason())
         } else {
-            metrics.onRecordDropped(record, RecordDropReason.LIFECYCLE_DISCARD)
+            processedRecordTracker.reportFreshnessAssignmentEnd(record) { reason ->
+                metrics.onFreshnessAssignmentEnd(record, reason)
+            }
         }
     }
 

@@ -56,16 +56,19 @@ internal class FreshnessFirstDropOldestRecordProcessingRuntime<K, V>(
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
             onUndeliveredElement = { record ->
                 runtimeStats.onWorkDequeued()
-                processedRecordTracker.discard(record)
-                if (acceptingRecords.get()) {
+                if (acceptingRecords.get() && processedRecordTracker.hasCurrentAssignment(record)) {
                     metrics.onRecordDropped(record, RecordDropReason.QUEUE_OVERFLOW)
+                } else {
+                    reportAssignmentEnd(record)
                 }
+                processedRecordTracker.discard(record)
             }
         )
 
     override fun close(cause: Throwable?) {
         acceptingRecords.set(false)
         super.close(cause)
+        cancelQueuedWork()
     }
 
     override suspend fun stop() {

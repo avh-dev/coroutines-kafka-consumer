@@ -2,6 +2,8 @@ package avh.ckc.core
 
 import avh.ckc.core.extension.RecordAdmission
 import avh.ckc.core.metrics.BackpressureAction
+import avh.ckc.core.metrics.RecordDropReason
+import avh.ckc.core.metrics.RecordHandoffReason
 import avh.ckc.core.polling.partition.offset.OffsetTracker
 import avh.ckc.core.polling.partition.offset.OffsetTrackerMetadata
 import avh.ckc.core.polling.partition.offset.OffsetTrackerMetadataContext
@@ -72,6 +74,49 @@ class ConsumerPollLoopTest {
 
     @Nested
     inner class FRESHNESS_FIRST_DROP_OLDEST {
+
+        @Test
+        fun `when revoke commits the accepted stash offset then only that record is dropped`() = runBlocking {
+            val metrics = RecordingMetrics<ByteArray, ByteArray>()
+            val listener = AtomicReference<ConsumerRebalanceListener?>()
+            val polls = AtomicInteger()
+            val revoked = CountDownLatch(1)
+            val fixture = PollLoopFixture(
+                processingMode = ProcessingMode.FRESHNESS_FIRST_DROP_OLDEST,
+                metrics = metrics,
+                workChannelCapacity = 1,
+                listenerRef = listener,
+                admission = object : RecordAdmission<ByteArray, ByteArray> {
+                    override fun shouldSkip(record: ConsumerRecord<ByteArray, ByteArray>) = false
+                    override fun tryAcquire(record: ConsumerRecord<ByteArray, ByteArray>) = false
+                },
+                pollAnswer = {
+                    when (polls.getAndIncrement()) {
+                        0 -> recordsOf(topicPartition, record(offset = 16L), record(offset = 17L))
+                        1 -> {
+                            check(metrics.dropped.isEmpty())
+                            checkNotNull(listener.get()).onPartitionsRevoked(setOf(topicPartition))
+                            revoked.countDown()
+                            emptyRecords()
+                        }
+                        else -> emptyRecords()
+                    }
+                }
+            )
+            val job = fixture.start()
+            try {
+                assertTrue(revoked.await(2, TimeUnit.SECONDS))
+                fixture.awaitDeadlineBoundedFreshnessCommit(16L)
+                assertEquals(listOf(16L), metrics.dropped.map { it.record.offset() })
+                assertEquals(listOf(RecordDropReason.LIFECYCLE_DISCARD), metrics.dropped.map { it.reason })
+                assertEquals(listOf(17L), metrics.handedOff.map { it.record.offset() })
+                assertEquals(listOf(RecordHandoffReason.ASSIGNMENT_ENDED), metrics.handedOff.map { it.reason })
+            } finally {
+                job.cancel()
+                job.join()
+                fixture.loop.releaseResources()
+            }
+        }
 
         @Test
         fun `when shutdown tail polls a rejected record then lifecycle drop is suppressed`() = runBlocking {

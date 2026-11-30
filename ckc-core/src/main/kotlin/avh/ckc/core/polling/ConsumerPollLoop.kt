@@ -9,6 +9,7 @@ import avh.ckc.core.metrics.BackpressureAction
 import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.core.metrics.LifecycleOutcome
 import avh.ckc.core.metrics.RecordHandoffReason
+import avh.ckc.core.metrics.onFreshnessAssignmentEnd
 import avh.ckc.core.polling.partition.OffsetCommitData
 import avh.ckc.core.polling.partition.PartitionRegistry
 import avh.ckc.core.polling.partition.PartitionState
@@ -343,6 +344,13 @@ internal class ConsumerPollLoop<K, V>(
                                     consumer?.close()
                                 }
                             } catch (_: Exception) { }
+                            finally {
+                                if (processingMode.isFreshnessFirst()) {
+                                    assignedPartitions.forEach {
+                                        it.endFreshnessAssignment(RecordHandoffReason.CONSUMER_FAILED)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -425,7 +433,7 @@ internal class ConsumerPollLoop<K, V>(
      *
      * Responsibilities:
      * - Remove revoked partitions from [assignedPartitions].
-     * - Commit any contiguous-ready offsets for those partitions (best-effort).
+     * - Confirm the mode-specific offsets for those partitions before completing the handoff.
      *
      * Rationale:
      * - Committing on revoke reduces duplicate processing after rebalance.
@@ -437,34 +445,33 @@ internal class ConsumerPollLoop<K, V>(
     ) {
         val startedAt = System.nanoTime()
         var outcome = LifecycleOutcome.SUCCESS
+        val revokedPartitionStates = partitionStateRegistry.revoke(partitions).toSet()
         try {
-        // Closing admission happens before removing any queued records. A worker racing with
-        // this callback either registered before the close and is awaited below, or cannot start.
-        val revokedPartitionStates = partitionStateRegistry.revoke(partitions).toMutableSet()
-        discardStashedRecords(partitions)
-        for (tp in partitions) {
-            val partitionState = partitionStateRegistry.partitionStateFor(tp)
-            if (partitionState == null) {
-                log.warn("Kafka consumer #$id: revoking unassigned partition $tp")
-            } else {
-                assignedPartitions.remove(partitionState)
+            // A worker either registered before admission closed and is awaited below, or cannot start.
+            discardStashedRecords(partitions)
+            for (tp in partitions) {
+                val partitionState = partitionStateRegistry.partitionStateFor(tp)
+                if (partitionState == null) {
+                    log.warn("Kafka consumer #$id: revoking unassigned partition $tp")
+                } else {
+                    assignedPartitions.remove(partitionState)
+                }
             }
-        }
-        refreshAssignedPartitionSnapshot()
-        val deadline = System.nanoTime() + partitionHandoffTimeoutNanos
-        if (revokedPartitionStates.any { !it.awaitPipelines(deadline) }) {
-            throw PartitionHandoffTimeoutException("Timed out waiting for revoked partitions: $partitions")
-        }
-        // Force metadata emission: snapshots can change even when the contiguous frontier does not.
-        val result = commitOffsets(
-            consumer = consumer,
-            partitionStates = revokedPartitionStates,
-            forceMetadata = processingMode.tracksProcessedOffsets(),
-            deadlineNanos = deadline
-        )
-        if (result == CommitAttemptResult.FAILED) {
-            throw PartitionHandoffCommitException("Final commit failed for revoked partitions: $partitions")
-        }
+            refreshAssignedPartitionSnapshot()
+            val deadline = System.nanoTime() + partitionHandoffTimeoutNanos
+            if (revokedPartitionStates.any { !it.awaitPipelines(deadline) }) {
+                throw PartitionHandoffTimeoutException("Timed out waiting for revoked partitions: $partitions")
+            }
+            // Force metadata emission: snapshots can change even when the contiguous frontier does not.
+            val result = commitOffsets(
+                consumer = consumer,
+                partitionStates = revokedPartitionStates,
+                forceMetadata = processingMode.tracksProcessedOffsets(),
+                deadlineNanos = deadline
+            )
+            if (result == CommitAttemptResult.FAILED) {
+                throw PartitionHandoffCommitException("Final commit failed for revoked partitions: $partitions")
+            }
             revokedPartitionStates.forEach {
                 metrics.unbindPartitionMetrics(id, it)
             }
@@ -476,12 +483,23 @@ internal class ConsumerPollLoop<K, V>(
             }
             throw error
         } finally {
+            if (processingMode.isFreshnessFirst()) {
+                val reason = if (outcome == LifecycleOutcome.SUCCESS) {
+                    RecordHandoffReason.ASSIGNMENT_ENDED
+                } else {
+                    RecordHandoffReason.CONSUMER_FAILED
+                }
+                revokedPartitionStates.forEach { it.endFreshnessAssignment(reason) }
+            }
             metrics.onPartitionHandoff(System.nanoTime() - startedAt, outcome)
         }
     }
 
     private fun handlePartitionsLost(partitions: Collection<TopicPartition>) {
         val lostStates = partitionStateRegistry.revoke(partitions)
+        if (processingMode.isFreshnessFirst()) {
+            lostStates.forEach { it.endFreshnessAssignment(RecordHandoffReason.ASSIGNMENT_ENDED) }
+        }
         discardStashedRecords(partitions)
         assignedPartitions.removeAll(lostStates.toSet())
         refreshAssignedPartitionSnapshot()
@@ -671,6 +689,9 @@ internal class ConsumerPollLoop<K, V>(
                 throw IllegalStateException("Final offset commit failed for Kafka consumer #$id")
             }
             assignedPartitions.forEach {
+                if (processingMode.isFreshnessFirst()) {
+                    it.endFreshnessAssignment(RecordHandoffReason.ASSIGNMENT_ENDED)
+                }
                 metrics.unbindPartitionMetrics(id, it)
             }
             assignedPartitions.clear()
@@ -1047,10 +1068,7 @@ internal class ConsumerPollLoop<K, V>(
         val retained = stash.filterTo(ArrayDeque()) { record ->
             val discard = TopicPartition(record.topic(), record.partition()) in revoked
             if (discard) {
-                if (!recordSink.discardIfFiltered(record)) {
-                    metrics.onRecordHandedOff(record, RecordHandoffReason.ASSIGNMENT_ENDED)
-                    partitionStateRegistry.discard(record)
-                }
+                discardPolledRecord(record, RecordHandoffReason.ASSIGNMENT_ENDED)
                 activeUnobservedRecords?.remove(record)
                 activeTrackerBlockedRecords?.remove(record)
             }
@@ -1059,6 +1077,18 @@ internal class ConsumerPollLoop<K, V>(
         stash.clear()
         stash.addAll(retained)
         activeTrackerPausedPartitions?.removeAll(revoked)
+    }
+
+    private fun discardPolledRecord(record: ConsumerRecord<K, V>, handoffReason: RecordHandoffReason) {
+        if (recordSink.discardIfFiltered(record)) return
+        if (processingMode.isFreshnessFirst()) {
+            partitionStateRegistry.reportFreshnessAssignmentEnd(record, handoffReason) { reason ->
+                metrics.onFreshnessAssignmentEnd(record, reason)
+            }
+        } else {
+            metrics.onRecordHandedOff(record, handoffReason)
+        }
+        partitionStateRegistry.discard(record)
     }
 
     /** Pause all assigned partitions (best-effort). */
@@ -1138,22 +1168,14 @@ internal class ConsumerPollLoop<K, V>(
                     while (stash.isNotEmpty()) {
                         val record = stash.removeFirst()
                         unobservedRecords.remove(record)
-                        if (!recordSink.discardIfFiltered(record)) {
-                            metrics.onRecordDropped(
-                                record,
-                                avh.ckc.core.metrics.RecordDropReason.LIFECYCLE_DISCARD
-                            )
-                            partitionStateRegistry.discard(record)
-                        }
+                        discardPolledRecord(record, RecordHandoffReason.ASSIGNMENT_ENDED)
                     }
                     readyForShutdownSignal.complete(Unit)
                     // Keep the group member/client alive while the runtime drains accepted records.
                     // No new records are admitted once shutdown starts.
                     if (finalizationRequested) break
                     pollRecords(consumer, State.DRAINING_TAIL).forEach { record ->
-                        if (!recordSink.discardIfFiltered(record)) {
-                            metrics.onRecordDropped(record, avh.ckc.core.metrics.RecordDropReason.LIFECYCLE_DISCARD)
-                        }
+                        discardPolledRecord(record, RecordHandoffReason.ASSIGNMENT_ENDED)
                     }
                     continue
                 }
@@ -1218,6 +1240,9 @@ internal class ConsumerPollLoop<K, V>(
                 }
             }
         } finally {
+            while (stash.isNotEmpty()) {
+                discardPolledRecord(stash.removeFirst(), RecordHandoffReason.CONSUMER_FAILED)
+            }
             activeStash = null
             activeUnobservedRecords = null
             activeTrackerBlockedRecords = null

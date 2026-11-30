@@ -7,18 +7,16 @@ import avh.ckc.core.RetryPolicy
 import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.core.metrics.ConsumerRuntimeStatsTracker
 import avh.ckc.core.metrics.RecordDropReason
+import avh.ckc.core.metrics.onFreshnessAssignmentEnd
 import avh.ckc.core.processing.AdmittedRecordInterceptor
 import avh.ckc.core.processing.ProcessedRecordTracker
 import avh.ckc.core.processing.RecordProcessingRuntime
 import avh.ckc.core.processing.RecordProcessor
 import avh.ckc.core.processing.localRecordInterceptor
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,7 +24,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -82,7 +79,7 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
         Channel<Envelope<K, V>>(
             capacity = workChannelCapacity,
             onBufferOverflow = BufferOverflow.SUSPEND,
-            onUndeliveredElement = ::releaseQueuedEnvelope
+            onUndeliveredElement = { releaseQueuedEnvelope(it, abandoned = true) }
         )
     }
 
@@ -111,18 +108,17 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
             processedRecordTracker.discard(record)
             return true
         }
-        if (!acceptingRecords.get()) {
-            return false
-        }
-
         val key = keyFor(record)
         var envelopeToSend: Envelope<K, V>? = null
         var replacedRecord: ConsumerRecord<K, V>? = null
         var dropIncoming = false
+        var accepting = false
 
         // All per-key transitions happen under ConcurrentHashMap.compute() so admission, replacement,
         // and worker claim/finish cannot remove or overwrite each other's state out of order.
         states.compute(key) { _, current ->
+            if (!acceptingRecords.get()) return@compute current
+            accepting = true
             val state = current ?: KeyState()
             val queued = state.queued
             if (queued != null) {
@@ -142,9 +138,14 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
             }
         }
 
+        if (!accepting) return false
         replacedRecord?.let {
-            metrics.onRecordDropped(it, RecordDropReason.REPLACED_BY_NEWER_KEY_RECORD)
-            processedRecordTracker.discard(it)
+            if (processedRecordTracker.hasCurrentAssignment(it)) {
+                metrics.onRecordDropped(it, RecordDropReason.REPLACED_BY_NEWER_KEY_RECORD)
+                processedRecordTracker.discard(it)
+            } else {
+                abandonQueuedRecord(it)
+            }
         }
         if (dropIncoming) {
             metrics.onRecordDropped(record, RecordDropReason.NEW_KEY_QUEUE_FULL)
@@ -153,15 +154,9 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
         }
 
         val envelope = envelopeToSend ?: return true
-        return send(envelope)
-    }
-
-    private fun send(envelope: Envelope<K, V>): Boolean {
-        val result = workChannel.trySend(envelope)
-        if (!result.isSuccess) {
-            releaseQueuedEnvelope(envelope)
-        }
-        return result.isSuccess
+        if (workChannel.trySend(envelope).isSuccess) return true
+        // A rejected admission returns to the poll stash with its lease. Cleanup may already own it.
+        return !releaseQueuedEnvelope(envelope, abandoned = false)
     }
 
     override fun close(cause: Throwable?) {
@@ -194,25 +189,16 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
             val envelope = workChannel.receiveCatching().getOrNull() ?: break
             val record = claim(envelope) ?: continue
             if (!processedRecordTracker.tryStart(record)) {
-                metrics.onRecordDropped(record, RecordDropReason.LIFECYCLE_DISCARD)
-                processedRecordTracker.discard(record)
+                abandonQueuedRecord(record)
                 finish(envelope.key)
                 continue
             }
             runtimeStats.onWorkerStarted()
             try {
                 if (!recordDropPolicy.shouldDrop(record)) {
-                    supervisorScope {
-                        val pipeline = async(start = CoroutineStart.LAZY) { recordProcessor.process(record) }
-                        processedRecordTracker.attach(record, pipeline)
-                        pipeline.start()
-                        try {
-                            pipeline.await()
-                        } catch (error: CancellationException) {
-                            if (!processedRecordTracker.isCancellationRequested(record)) throw error
-                            // Lost-generation cancellation is local to this record pipeline.
-                        }
-                    }
+                    recordProcessor.processWithLease(
+                        record, processedRecordTracker, reportWorkerCancellation = true, ::reportAssignmentEnd
+                    )
                 }
             } finally {
                 runtimeStats.onWorkerFinished()
@@ -251,10 +237,12 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
                 if (successor == null) null else state
             }
         }
-        successor?.let(::send)
+        successor?.let { envelope ->
+            if (!workChannel.trySend(envelope).isSuccess) releaseQueuedEnvelope(envelope, abandoned = true)
+        }
     }
 
-    private fun releaseQueuedEnvelope(envelope: Envelope<K, V>) {
+    private fun releaseQueuedEnvelope(envelope: Envelope<K, V>, abandoned: Boolean): Boolean {
         var released = false
         states.compute(envelope.key) { _, state ->
             if (state == null || state.queued !== envelope) {
@@ -268,21 +256,35 @@ internal class FreshnessFirstReplacePendingByKeyRecordProcessingRuntime<K, V>(
             }
         }
         if (released) {
-            processedRecordTracker.discard(envelope.record)
             admissionBudget.release()
+            if (abandoned) abandonQueuedRecord(envelope.record)
         }
+        return released
     }
 
     private fun releaseAllQueuedEnvelopes() {
         states.forEach { (key, _) ->
-            states.compute(key) { _, state ->
-                if (state != null && state.queued != null) {
-                    processedRecordTracker.discard(state.queued!!.record)
-                    state.queued = null
-                    admissionBudget.release()
-                }
-                null
+            var record: ConsumerRecord<K, V>? = null
+            states.computeIfPresent(key) { _, state ->
+                record = state.queued?.record
+                state.queued = null
+                if (state.inFlight) state else null
             }
+            record?.let {
+                admissionBudget.release()
+                abandonQueuedRecord(it)
+            }
+        }
+    }
+
+    private fun abandonQueuedRecord(record: ConsumerRecord<K, V>) {
+        reportAssignmentEnd(record)
+        processedRecordTracker.discard(record)
+    }
+
+    private fun reportAssignmentEnd(record: ConsumerRecord<K, V>) {
+        processedRecordTracker.reportFreshnessAssignmentEnd(record) { reason ->
+            metrics.onFreshnessAssignmentEnd(record, reason)
         }
     }
 

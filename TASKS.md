@@ -111,6 +111,7 @@
 | [CORE-112](#core-112) | Honor the donor processing policy for remote warm-up discards. | DONE |
 | [CORE-113](#core-113) | Reject warm-up routes into main subscriptions on the same Kafka cluster. | DONE |
 | [CORE-114](#core-114) | Expose completed and unmarked offsets ahead of the commit frontier. | DONE |
+| [CORE-115](#core-115) | Audit intentional freshness-first discards when partition ownership or the consumer runtime ends. | DONE |
 | [DEMO-1](#demo-1) | Add a Spring Boot demo application with shared protobuf contracts, local docker-compose environment, Prometheus endpoint, and order query API for comparing CKC and Spring Kafka consumers.           | DONE |
 | [DEMO-2](#demo-2) | README added to `ckc-demo` and `ckc-demo-contracts`                                                                                                       | DONE |
 | [DEMO-3](#demo-3) | Extend the local demo environment with Grafana/Prometheus provisioning, a prebuilt CKC dashboard, local LT-oriented stub support, and improve CKC demo failure visibility in logs.                    | DONE |
@@ -7342,3 +7343,13 @@ Draw expanded-window values as dashed lines and show sample size and window leng
 Verified 30-, 15-, and five-second points on a short audit replay, including missing-data gaps and unchanged episode counts.
 Passed 35 audit, 252 internal-lab, 97 AWS, and 20 shared report and finalization tests.
 Before merge, passed 35 audit, 253 internal-lab, 97 AWS, and 20 shared report and finalization tests alongside INFRA-377.
+
+<a id="core-115"></a>
+### CORE-115 - Audit freshness-first lifecycle discards
+
+_Date: 2026-11-30_
+
+Report `lifecycle_discard` only when a confirmed Kafka commit covers a freshness-first record abandoned during rebalance or runtime cleanup.
+Emit handoff evidence for offsets eligible for replay and retain the old generation's commit frontier for late queue removals.
+Cover accepted and unobserved stash records, interrupted retries, canceled handlers, terminal queue cleanup, and replay replacing a stale queued record.
+Passed 247 core, 161 warm-up, 65 Spring Boot starter, 121 demo, and 35 audit analyzer tests.

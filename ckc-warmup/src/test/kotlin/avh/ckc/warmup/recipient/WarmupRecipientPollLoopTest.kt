@@ -96,7 +96,7 @@ class WarmupRecipientPollLoopTest {
         }
 
     @Test
-    fun `when shutdown tail polls an own unadmitted record result delivery remains healthy`() = runBlocking {
+    fun `when shutdown tail polls an own unadmitted record it remains eligible for replay`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sent = mutableListOf<WarmupRecordCompleted>()
         val outbox = WarmupCompletionOutbox(scope, laneCapacity = 1) { sent += it }
@@ -135,8 +135,10 @@ class WarmupRecipientPollLoopTest {
             val ready = fixture.prepareForShutdown()
             releaseActivePoll.countDown()
             withTimeout(2_000) { ready.await() }
-            awaitFor(2_000L, 10L) { delegateMetrics.dropped.singleOrNull() }
+            val handoff = awaitFor(2_000L, 10L) { delegateMetrics.handedOff.singleOrNull() }
 
+            assertEquals(own, handoff.record)
+            assertTrue(delegateMetrics.dropped.isEmpty())
             assertTrue(sent.isEmpty())
             assertEquals(0, outbox.snapshot().outstanding)
             outbox.stop(kotlin.time.Duration.parse("2s"))

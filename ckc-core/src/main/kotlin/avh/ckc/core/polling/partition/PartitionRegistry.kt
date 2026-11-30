@@ -1,6 +1,7 @@
 package avh.ckc.core.polling.partition
 
 import avh.ckc.core.VisibleForTesting
+import avh.ckc.core.metrics.RecordHandoffReason
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.common.TopicPartition
 import java.util.IdentityHashMap
@@ -143,6 +144,12 @@ internal class PartitionRegistry(
         return partitionStateFor(lease.topicPartition)?.tryStart(lease) == true
     }
 
+    fun hasCurrentAssignment(record: ConsumerRecord<*, *>): Boolean {
+        if (terminal) return false
+        val lease = synchronized(recordLeases) { recordLeases[record] } ?: return false
+        return partitionStateFor(lease.topicPartition)?.currentLease() === lease
+    }
+
     fun finish(record: ConsumerRecord<*, *>) {
         val lease = synchronized(recordLeases) {
             activeJobs.remove(record)
@@ -162,6 +169,23 @@ internal class PartitionRegistry(
             activeJobs.remove(record)
             cancellationRequested.remove(record)
             recordLeases.remove(record)
+        }
+    }
+
+    fun reportFreshnessAssignmentEnd(
+        record: ConsumerRecord<*, *>,
+        fallbackReason: RecordHandoffReason = if (terminal) {
+            RecordHandoffReason.CONSUMER_FAILED
+        } else {
+            RecordHandoffReason.ASSIGNMENT_ENDED
+        },
+        report: (RecordHandoffReason?) -> Unit
+    ) {
+        val lease = synchronized(recordLeases) { recordLeases[record] }
+        if (lease != null) {
+            lease.reportAbandoned(record.offset(), report)
+        } else {
+            report(fallbackReason)
         }
     }
 
