@@ -173,6 +173,16 @@ nodes:
         self.assertIn("flannel-iface:", script)
         self.assertIn('ip -o route get "${NETWORK_PEER_ADDRESS}"', script)
 
+    def test_worker_agent_depends_on_applied_cpu_policy(self) -> None:
+        script = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
+        drop_in = "/etc/systemd/system/k3s-agent.service.d/20-ckc-worker-cpu.conf"
+        self.assertIn(f"{drop_in} <<'EOF'\n[Unit]\nBindsTo=ckc-worker-cpu.service\nAfter=ckc-worker-cpu.service", script)
+        stop = script.index("systemctl stop k3s-agent.service")
+        apply = script.index("systemctl restart ckc-worker-cpu.service")
+        start = script.index("systemctl enable --now k3s-agent.service")
+        self.assertLess(stop, apply)
+        self.assertLess(apply, start)
+
     def test_bootstrap_route_parser_extracts_interface_with_ubuntu_awk(self) -> None:
         route = "10.10.20.3 dev eno1 src 10.10.20.2 uid 0 cache\n"
         parser = (
@@ -351,6 +361,35 @@ nodes:
         rendered = output.getvalue()
         self.assertIn("result:       cancelled", rendered)
         self.assertIn("step:         experiment cancelled", rendered)
+
+    @mock.patch.object(LAB, "managed_unit_properties")
+    def test_status_reports_cpu_restoration_retry_outcome(self, properties: mock.Mock) -> None:
+        config = LAB.load_config(self.write_config())
+        for status in ("failed", "restored"):
+            with self.subTest(status=status):
+                restoration = {"status": status, "initial_error": "first write failed"}
+                if status == "failed":
+                    restoration["error"] = "retry write failed"
+                queue_status = "failed" if status == "failed" else "cancelled"
+                properties.return_value = (
+                    {"ActiveState": "inactive", "Result": "success", "ExecMainStatus": "130"},
+                    {"experiment": "comparison.yaml", "queue": {
+                        "status": queue_status, "current_index": None, "exit_code": 1 if status == "failed" else 130,
+                        "experiments": [{"experiment": "comparison.yaml", "status": queue_status, "exit_code": 130}],
+                        "cpu_restoration": restoration,
+                    }},
+                    {"details": {"cpu_restoration": {"status": "failed", "error": "first write failed"}}},
+                )
+                with redirect_stdout(io.StringIO()) as output:
+                    LAB.print_managed_status(config)
+                self.assertIn(f"CPU restore:  {status}", output.getvalue())
+                self.assertIn("first attempt: first write failed", output.getvalue())
+                if status == "failed":
+                    self.assertIn("error: retry write failed", output.getvalue())
+                    self.assertIn("exit code:    1", output.getvalue())
+                with redirect_stdout(io.StringIO()) as output:
+                    LAB.print_managed_status(config, json_output=True)
+                self.assertEqual(restoration, json.loads(output.getvalue())["cpu_restoration"])
 
 
 if __name__ == "__main__":

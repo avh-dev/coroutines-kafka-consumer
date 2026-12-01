@@ -581,6 +581,7 @@ def print_managed_status(config: LabConfig, *, json_output: bool = False) -> int
                 result = "finishing"
     elif systemd_result == "success" and progress.get("status") == "cancelled":
         result = "cancelled"
+    cpu_restoration = (queue or {}).get("cpu_restoration") or (progress.get("details") or {}).get("cpu_restoration")
     document = {
         "host": config.infra.host,
         "runtime_user": config.runtime_user,
@@ -597,6 +598,10 @@ def print_managed_status(config: LabConfig, *, json_output: bool = False) -> int
         "progress": progress,
         "queue": queue,
     }
+    if cpu_restoration:
+        document["cpu_restoration"] = cpu_restoration
+        if queue and queue["status"] == "failed" and cpu_restoration["status"] == "failed":
+            document["exit_code"] = str(queue["exit_code"])
     if json_output:
         print(json.dumps(document, indent=2))
         return 0
@@ -643,6 +648,15 @@ def print_managed_status(config: LabConfig, *, json_output: bool = False) -> int
     if progress.get("step") == "draining" and isinstance(details, dict):
         lag = details.get("lag")
         print(f"consumer lag: {'unknown' if lag is None else lag}")
+    if cpu_restoration:
+        status = cpu_restoration["status"]
+        if status == "failed" and queue and queue["status"] in {"running", "cancelling"}:
+            status = "retry pending"
+        print(f"CPU restore:  {status}")
+        if cpu_restoration.get("initial_error"):
+            print(f"  first attempt: {cpu_restoration['initial_error']}")
+        if cpu_restoration.get("error"):
+            print(f"  error: {cpu_restoration['error']}")
     if document["exit_code"]:
         print(f"exit code:    {document['exit_code']}")
     if document["started_at"]:

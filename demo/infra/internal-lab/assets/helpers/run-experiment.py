@@ -902,6 +902,8 @@ def run_one(
     status = run_status(run_dir)
     child_exit_code = int(process.returncode or 0)
     interrupted = stop_requested or status.get("status") == "interrupted" or child_exit_code == 130
+    if interrupted:
+        STOP_REQUESTED.set()
     exit_code = 130 if stop_requested else int(status.get("exit_code", child_exit_code))
     result = {
         "name": name,
@@ -964,6 +966,7 @@ def change_performance_policy(lab_root: Path, action: str) -> None:
 
 @contextmanager
 def measurement_cpu_policy(lab_root: Path):
+    FAILURE_NOTIFICATION_CONTEXT.pop("cpu_restoration", None)
     update_progress("preparing_experiment", "acquiring measurement CPU policy", target=None, details=None)
     try:
         change_performance_policy(lab_root, "acquire")
@@ -972,10 +975,17 @@ def measurement_cpu_policy(lab_root: Path):
         yield
     finally:
         try:
-            change_performance_policy(lab_root, "release")
-        except InterruptedError:
-            # A stop can arrive before the helper starts. Retry with the stop flag set.
-            change_performance_policy(lab_root, "release")
+            try:
+                change_performance_policy(lab_root, "release")
+            except InterruptedError:
+                # Retry if a stop arrives before the helper starts.
+                change_performance_policy(lab_root, "release")
+        except (OSError, RuntimeError) as error:
+            FAILURE_NOTIFICATION_CONTEXT["cpu_restoration"] = {"status": "failed", "error": str(error)}
+            print(f"Controller CPU restoration failed: {error}", file=sys.stderr, flush=True)
+            raise
+        else:
+            FAILURE_NOTIFICATION_CONTEXT["cpu_restoration"] = {"status": "restored"}
 
 
 def create_experiment_result_dir(result_root: Path) -> Path:
@@ -1415,15 +1425,21 @@ def finalize_cancellation(
 ) -> dict[str, Any]:
     cleanup = ensure_application_quiesced(context, lab_root, timeout_seconds=30)
     log_dir = Path(context["log_dir"])
+    cpu_restoration = context.get("cpu_restoration")
+    restoration_failed = cpu_restoration and cpu_restoration["status"] == "failed"
+    exit_code = 1 if restoration_failed else 130
+    status = "failed" if restoration_failed else "cancelled"
     document = {
         "experiment_set_id": context.get("experiment_set_id"),
         "experiment": context.get("experiment"),
-        "status": "cancelled",
-        "exit_code": 130,
+        "status": status,
+        "exit_code": exit_code,
         "cancelled_at": datetime.now(timezone.utc).isoformat(),
         "experiments": summaries or context.get("summaries") or [],
         "application_cleanup": cleanup,
     }
+    if cpu_restoration:
+        document["cpu_restoration"] = cpu_restoration
     (log_dir / "cancelled.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     if not context.get("terminal_sent"):
         notify(
@@ -1439,11 +1455,15 @@ def finalize_cancellation(
         )
         context["terminal_sent"] = True
     update_progress(
-        "cancelled",
+        status,
         "experiment cancelled",
-        status="cancelled",
+        status=status,
         target=None,
-        details={"exit_code": 130, "cleanup_status": cleanup["status"]},
+        details={
+            "exit_code": exit_code,
+            "cleanup_status": cleanup["status"],
+            **({"cpu_restoration": cpu_restoration} if cpu_restoration else {}),
+        },
     )
     return document
 
@@ -1499,8 +1519,7 @@ def run_main() -> int:
     })
     update_progress("preparing_experiment", "preparing experiment", target=None, details=None)
     if STOP_REQUESTED.is_set():
-        finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)
-        return 130
+        return finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)["exit_code"]
     for experiment_path in selected:
         FAILURE_NOTIFICATION_CONTEXT.pop("application_cleanup", None)
         summary = run_experiment(
@@ -1517,8 +1536,7 @@ def run_main() -> int:
             break
 
     if STOP_REQUESTED.is_set() or any(summary_interrupted(summary) for summary in summaries):
-        finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)
-        return 130
+        return finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)["exit_code"]
 
     update_progress("stopping_applications", "stopping application workloads", target=None, details=None)
     application_cleanup = ensure_application_quiesced(FAILURE_NOTIFICATION_CONTEXT, lab_root)
@@ -1669,8 +1687,7 @@ def main() -> int:
     except BaseException as error:
         context = FAILURE_NOTIFICATION_CONTEXT
         if STOP_REQUESTED.is_set() and context:
-            finalize_cancellation(context, Path(context["lab_root"]))
-            return 130
+            return finalize_cancellation(context, Path(context["lab_root"]))["exit_code"]
         if context and not context.get("terminal_sent"):
             cleanup = ensure_application_quiesced(context, Path(context["lab_root"]))
             notify(
@@ -1691,7 +1708,10 @@ def main() -> int:
             "interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "failed",
             "experiment interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "experiment failed",
             status="interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "failed",
-            details={"error": str(error)[:1000]},
+            details={
+                "error": str(error)[:1000],
+                **({"cpu_restoration": context["cpu_restoration"]} if "cpu_restoration" in context else {}),
+            },
         )
         raise
     finally:

@@ -233,6 +233,45 @@ class ExperimentRunnerTest(unittest.TestCase):
             cleanup.assert_called_once_with(root, 30)
             self.assertEqual(["experiment_cancelled"], [call.args[1] for call in notify.call_args_list])
 
+    def test_cancelled_measurement_records_cpu_restoration_failure(self) -> None:
+        repository = Path(__file__).resolve().parents[4]
+        experiment = repository / "demo/infra/experiments/smoke.yaml"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = argparse.Namespace(
+                experiments=[str(experiment)], all=False, env=[], lab_root=str(root),
+                result_dir=str(root / "results"), experiment_dir=str(experiment.parent), notify_hook="",
+            )
+
+            def cancel_target(*_args):
+                with patch.object(RUNNER, "TARGET_PROCESS_ACTIVE", True):
+                    RUNNER.request_managed_stop(RUNNER.signal.SIGINT, None)
+                return {"exit_code": 130, "interrupted": True}
+
+            with (
+                patch.object(RUNNER, "parse_args", return_value=args),
+                patch.object(RUNNER, "prepare_experiment_runtime"),
+                patch.object(RUNNER, "run_one", side_effect=cancel_target),
+                patch.object(RUNNER, "change_performance_policy", side_effect=[None, RuntimeError("sysfs write failed")]),
+                patch.object(RUNNER, "quiesce_application", return_value={"status": "clean", "application_state": "stopped"}),
+                patch.object(RUNNER, "notify"),
+                patch.object(RUNNER.sys, "stderr") as stderr,
+            ):
+                try:
+                    self.assertEqual(1, RUNNER.main())
+                finally:
+                    RUNNER.STOP_REQUESTED.clear()
+
+            result_path, = (root / "results").glob("*/cancelled.json")
+            document = json.loads(result_path.read_text(encoding="utf-8"))
+            progress = json.loads((root / "state/experiment/progress.json").read_text(encoding="utf-8"))
+            restoration = {"status": "failed", "error": "sysfs write failed"}
+            self.assertEqual("failed", document["status"])
+            self.assertEqual(1, document["exit_code"])
+            self.assertEqual(restoration, document["cpu_restoration"])
+            self.assertEqual(restoration, progress["details"]["cpu_restoration"])
+            stderr.write.assert_any_call("Controller CPU restoration failed: sysfs write failed")
+
     def test_application_cleanup_failure_is_terminal_and_not_retried(self) -> None:
         context: dict = {}
         failure = {

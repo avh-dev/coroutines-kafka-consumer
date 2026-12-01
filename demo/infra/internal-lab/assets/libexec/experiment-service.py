@@ -222,12 +222,24 @@ class ManagedExperiment:
                 queue = request["queue"]
                 entry = queue["experiments"][index - 1]
                 cancelled = self.stop_requested or queue["status"] == "cancelling"
+                progress = load_document(self.progress_path)
+                cpu_restoration = (progress.get("details") or {}).get("cpu_restoration")
+                if cpu_restoration:
+                    queue["cpu_restoration"] = cpu_restoration
+                restoration_failed = cpu_restoration and cpu_restoration["status"] == "failed"
+                runner_killed = exit_code >= 128 and exit_code != 130
+                if restoration_failed or runner_killed:
+                    # ExecStopPost checks restoration before publishing the queue outcome.
+                    entry.update(exit_code=exit_code, run_id=progress.get("experiment_set_id"))
+                    queue["status"] = "cancelling" if cancelled else "running"
+                    self.save(request)
+                    return 130 if cancelled else exit_code
                 status = "succeeded" if exit_code == 0 else "failed"
                 if cancelled and exit_code == 130:
                     status = "cancelled"
                 entry.update(
                     status=status, exit_code=exit_code,
-                    run_id=load_document(self.progress_path).get("experiment_set_id"),
+                    run_id=progress.get("experiment_set_id"),
                 )
                 queue["current_index"] = None
                 print(f"=== {banner} {status} (exit {exit_code}) ===", flush=True)
@@ -245,23 +257,55 @@ class ManagedExperiment:
         self.save(request)
         print(f"=== Experiment queue {status} (exit {exit_code}) ===", flush=True)
 
-    def finalize(self) -> None:
-        # Covers unit startup failure and termination before the worker can
-        # publish a final state, including systemd's stop timeout.
+    def restore_cpu(self) -> dict[str, str]:
+        helper = self.lab_root / "libexec/cluster-performance-release.sh"
+        try:
+            with (self.state_dir / "runner.lock").open("a") as stream:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return {"status": "failed", "error": "another experiment runner holds the CPU policy lock"}
+                completed = subprocess.run([str(helper)], text=True, capture_output=True)
+        except OSError as error:
+            return {"status": "failed", "error": str(error)}
+        if completed.stdout:
+            print(completed.stdout, end="", flush=True)
+        if completed.returncode:
+            error = (completed.stderr or completed.stdout).strip()
+            return {"status": "failed", "error": error or f"CPU policy release exited {completed.returncode}"}
+        return {"status": "restored"}
+
+    def finalize(self) -> int:
+        # Also covers termination before the runner could publish a result.
         with self.lock("launch"):
             request = load_document(self.request_path)
             queue = request.get("queue")
             if not queue or queue["status"] in TERMINAL:
-                return
+                return 0
             cancelled = queue["status"] == "cancelling"
-            status = "cancelled" if cancelled else "failed"
-            exit_code = 130 if cancelled else 1
+            restoration_failed = False
             if (index := queue["current_index"]) is not None:
+                progress = load_document(self.progress_path)
+                first_attempt = (progress.get("details") or {}).get("cpu_restoration") or {}
+                if first_attempt.get("status") == "restored":
+                    queue["cpu_restoration"] = first_attempt
+                else:
+                    restoration = self.restore_cpu()
+                    if first_attempt.get("error"):
+                        restoration["initial_error"] = first_attempt["error"]
+                    queue["cpu_restoration"] = restoration
+                    restoration_failed = restoration["status"] == "failed"
+                    if restoration_failed:
+                        print(f"Controller CPU restoration retry failed: {restoration['error']}", file=sys.stderr)
+            status = "cancelled" if cancelled and not restoration_failed else "failed"
+            exit_code = 130 if status == "cancelled" else 1
+            if index is not None:
                 queue["experiments"][index - 1].update(
-                    status=status, run_id=load_document(self.progress_path).get("experiment_set_id"),
+                    status=status, exit_code=exit_code, run_id=progress.get("experiment_set_id"),
                 )
                 queue["current_index"] = None
             self.end_queue(request, status, exit_code)
+            return int(restoration_failed)
 
 
 def main() -> int:
@@ -282,7 +326,7 @@ def main() -> int:
     elif command == "status":
         print(json.dumps(manager.snapshot()))
     elif command == "finalize":
-        manager.finalize()
+        return manager.finalize()
     else:
         raise ValueError(f"unknown managed experiment command: {command}")
     return 0

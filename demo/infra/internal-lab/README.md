@@ -299,13 +299,17 @@ gets its own cycle. Cancellation and failures also restore the controller policy
 The managed service retries restoration on shutdown if the runner was killed.
 
 On a dedicated worker, the system service `ckc-worker-cpu.service` applies
-the configured frequency at bootstrap and at each boot. It stays active between runs.
+the configured frequency at bootstrap and at each boot. The k3s agent starts only
+after the CPU service succeeds and stops if the CPU service stops. After fixing a
+CPU service failure, run `sudo systemctl start k3s-agent.service` on the worker
+to retry the CPU policy and rejoin the cluster.
 Single-host labs default to the system policy. Split labs default to 2,000,000 kHz.
 Set `runtime.performance_cpu_khz: 0` in `lab.yaml` to use the system policy
 on all nodes. The CPU helpers leave turbo settings intact.
 
 To upgrade an existing split lab, wait for the queue to finish and run
-`lab bootstrap` followed by `lab up` from the checkout. Verify the worker service
+`lab bootstrap` followed by `lab up` from the checkout. Bootstrap restarts the
+worker's k3s agent to apply the service dependency. Verify the worker service
 with `systemctl is-active ckc-worker-cpu.service` on the worker. Compare
 `scaling_min_freq`, `scaling_max_freq`, and `scaling_governor` under
 `/sys/devices/system/cpu/cpufreq/policy*/` on both hosts before and during load.
@@ -313,6 +317,10 @@ At the start of audit analysis, the controller should match its pre-run values
 and the worker should still show the configured frequency. For the cancellation
 check, start a separate run and use `lab experiment stop` during load, then
 compare both hosts again. Follow the run with `lab experiment logs -f`.
+If controller restoration fails, the runner records the reason in the run
+result. For a managed run, `lab experiment status` shows the final restoration
+outcome and the errors from both attempts when applicable. A failed retry marks
+the queue as failed.
 
 ### Clock synchronization and cross-node E2E evidence
 

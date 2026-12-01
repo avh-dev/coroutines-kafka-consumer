@@ -96,6 +96,10 @@ if [[ "${ID:-}" != "ubuntu" ]]; then
   echo "Internal-lab bootstrap currently supports Ubuntu; detected ${ID:-unknown}." >&2
   exit 1
 fi
+if [[ "${NODE_ROLE}" == "agent" ]] && systemctl cat k3s.service >/dev/null 2>&1; then
+  echo "This host is already configured as a k3s server; uninstall it before configuring an agent." >&2
+  exit 1
+fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -224,21 +228,6 @@ if [[ "${NODE_ROLE}" == "server" ]]; then
   fi
   timeout 120 bash -c 'until k3s kubectl get node "$1" >/dev/null 2>&1; do sleep 2; done' _ "${NODE_NAME}"
   k3s kubectl label node "${NODE_NAME}" ckc.dev/role=controller --overwrite
-else
-  if systemctl cat k3s.service >/dev/null 2>&1; then
-    echo "This host is already configured as a k3s server; uninstall it before configuring an agent." >&2
-    exit 1
-  fi
-  if ! command -v k3s >/dev/null 2>&1; then
-    curl -sfL https://get.k3s.io | \
-      K3S_URL="https://${SERVER_ADDRESS}:6443" K3S_TOKEN="$(<"${K3S_TOKEN_FILE}")" \
-      INSTALL_K3S_EXEC="agent --node-ip ${NODE_IP} --node-name ${NODE_NAME} --node-label ckc.dev/role=application" sh -
-  elif [[ "${K3S_NETWORK_CONFIG_CHANGED}" == "true" ]]; then
-    systemctl enable k3s-agent
-    systemctl restart k3s-agent
-  else
-    systemctl enable --now k3s-agent
-  fi
 fi
 
 swapoff -a || true
@@ -394,12 +383,21 @@ if grep -qxE 'disabled|unavailable' "${STATE_FILE}"; then
   exit 0
 fi
 while IFS='|' read -r policy minimum maximum governor; do
-  [[ -d "${policy}" ]] || continue
+  if [[ ! -d "${policy}" ]]; then
+    echo "Cannot restore CPU policy: ${policy} is missing." >&2
+    exit 1
+  fi
   hardware_maximum="$(<"${policy}/cpuinfo_max_freq")"
   printf '%s\n' "${hardware_maximum}" > "${policy}/scaling_max_freq"
   printf '%s\n' "${minimum}" > "${policy}/scaling_min_freq"
   printf '%s\n' "${maximum}" > "${policy}/scaling_max_freq"
   printf '%s\n' "${governor}" > "${policy}/scaling_governor"
+  if [[ "$(<"${policy}/scaling_min_freq")" != "${minimum}" ||
+        "$(<"${policy}/scaling_max_freq")" != "${maximum}" ||
+        "$(<"${policy}/scaling_governor")" != "${governor}" ]]; then
+    echo "CPU policy ${policy} does not match the saved values after restoration." >&2
+    exit 1
+  fi
 done < "${STATE_FILE}"
 rm -f "${STATE_FILE}"
 echo "CKC CPU performance lease released and the previous policy restored."
@@ -418,11 +416,13 @@ visudo -cf /etc/sudoers.d/ckc-lab >/dev/null
 if [[ "${NODE_ROLE}" == "server" ]]; then
   setcap cap_net_admin,cap_net_raw=eip "$(command -v tcpdump)"
 else
+  if systemctl cat k3s-agent.service >/dev/null 2>&1; then
+    systemctl stop k3s-agent.service
+  fi
   cat > /etc/systemd/system/ckc-worker-cpu.service <<'EOF'
 [Unit]
 Description=CKC dedicated worker CPU policy
 After=systemd-modules-load.service
-Before=k3s-agent.service
 
 [Service]
 Type=oneshot
@@ -433,9 +433,22 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 EOF
+  install -d -m 0755 /etc/systemd/system/k3s-agent.service.d
+  cat > /etc/systemd/system/k3s-agent.service.d/20-ckc-worker-cpu.conf <<'EOF'
+[Unit]
+BindsTo=ckc-worker-cpu.service
+After=ckc-worker-cpu.service
+EOF
   systemctl daemon-reload
   systemctl enable ckc-worker-cpu.service
   systemctl restart ckc-worker-cpu.service
+  if ! command -v k3s >/dev/null 2>&1; then
+    curl -sfL https://get.k3s.io | \
+      K3S_URL="https://${SERVER_ADDRESS}:6443" K3S_TOKEN="$(<"${K3S_TOKEN_FILE}")" \
+      INSTALL_K3S_EXEC="agent --node-ip ${NODE_IP} --node-name ${NODE_NAME} --node-label ckc.dev/role=application" sh -
+  else
+    systemctl enable --now k3s-agent.service
+  fi
 fi
 
 echo "Internal-lab host bootstrap is complete."

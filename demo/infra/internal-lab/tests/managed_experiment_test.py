@@ -81,11 +81,6 @@ class ManagedExperimentTest(unittest.TestCase):
         self.assertNotIn("cluster-performance-acquire.sh", unit)
         self.assertIn("ExecStart=@LAB_ROOT@/libexec/experiment-service.py run", unit)
         self.assertIn("ExecStopPost=-@LAB_ROOT@/libexec/quiesce-application.sh --timeout-seconds 30", unit)
-        self.assertIn(
-            "ExecStopPost=/usr/bin/flock --nonblock --conflict-exit-code 0 @LAB_ROOT@/state/experiment/runner.lock "
-            "@LAB_ROOT@/libexec/cluster-performance-release.sh",
-            unit,
-        )
         self.assertIn("ExecStopPost=@LAB_ROOT@/libexec/experiment-service.py finalize", unit)
         self.assertIn("KillSignal=SIGINT", unit)
         self.assertIn("KillMode=mixed", unit)
@@ -220,6 +215,70 @@ class ManagedExperimentTest(unittest.TestCase):
         queue = self.queue()
         self.assertEqual("cancelled", queue["status"])
         self.assertEqual(["cancelled", "not_started", "not_started"], [e["status"] for e in queue["experiments"]])
+
+    @mock.patch.object(MANAGED.subprocess, "Popen")
+    def test_cancellation_publishes_final_cpu_restoration_result(self, popen: mock.Mock) -> None:
+        for retry_code in (0, 1):
+            with self.subTest(retry_code=retry_code):
+                self.request()
+
+                def cancelled_child(timeout):
+                    request = MANAGED.load_document(self.manager.request_path)
+                    request["queue"]["status"] = "cancelling"
+                    self.manager.save(request)
+                    self.manager.progress_path.write_text(json.dumps({
+                        "experiment_set_id": "baseline-run",
+                        "details": {"cpu_restoration": {"status": "failed", "error": "first write failed"}},
+                    }), encoding="utf-8")
+                    return 1
+
+                popen.return_value.wait.side_effect = cancelled_child
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(130, self.manager.run())
+                    self.assertEqual("cancelling", self.queue()["status"])
+                    completed = subprocess.CompletedProcess([], retry_code, "", "retry write failed")
+                    with mock.patch.object(MANAGED.subprocess, "run", return_value=completed) as release:
+                        self.assertEqual(retry_code, self.manager.finalize())
+                    release.assert_called_once_with(
+                        [str(self.root / "libexec/cluster-performance-release.sh")], text=True, capture_output=True,
+                    )
+
+                queue = self.queue()
+                if retry_code:
+                    self.assertEqual("failed", queue["status"])
+                    self.assertEqual(1, queue["exit_code"])
+                    self.assertEqual({
+                        "status": "failed", "error": "retry write failed", "initial_error": "first write failed",
+                    }, queue["cpu_restoration"])
+                else:
+                    self.assertEqual("cancelled", queue["status"])
+                    self.assertEqual(130, queue["exit_code"])
+                    self.assertEqual({
+                        "status": "restored", "initial_error": "first write failed",
+                    }, queue["cpu_restoration"])
+                self.assertEqual(queue["status"], queue["experiments"][0]["status"])
+                self.assertEqual("not_started", queue["experiments"][1]["status"])
+
+    @mock.patch.object(MANAGED.subprocess, "Popen")
+    def test_runner_killed_during_cancellation_still_checks_cpu(self, popen: mock.Mock) -> None:
+        self.request()
+
+        def killed_child(timeout):
+            request = MANAGED.load_document(self.manager.request_path)
+            request["queue"]["status"] = "cancelling"
+            self.manager.save(request)
+            return -signal.SIGKILL
+
+        popen.return_value.wait.side_effect = killed_child
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(130, self.manager.run())
+            self.assertEqual("cancelling", self.queue()["status"])
+            with mock.patch.object(self.manager, "restore_cpu", return_value={"status": "restored"}) as restore:
+                self.assertEqual(0, self.manager.finalize())
+
+        restore.assert_called_once_with()
+        self.assertEqual("cancelled", self.queue()["status"])
+        self.assertEqual({"status": "restored"}, self.queue()["cpu_restoration"])
 
     def test_entrypoint_rejects_path_traversal(self) -> None:
         self.manager.save({"experiment": "../smoke.yaml"})
