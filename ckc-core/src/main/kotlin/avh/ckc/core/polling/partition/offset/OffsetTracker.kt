@@ -29,6 +29,8 @@ internal class OffsetTracker(
         private set
 
     private var completedAheadCount = 0
+    // Restored bits and gaps in Kafka's offset sequence do not count as record completions.
+    private var completedRecordsCount = 0L
     // This high-water mark is only used for the window size while it is ahead of the frontier.
     private var highestMarkedOffset = lastProcessedOffset
 
@@ -126,6 +128,7 @@ internal class OffsetTracker(
             if ((previous and bit) != 0L) return
             words[wordIndex] = previous or bit
             completedAheadCount++
+            completedRecordsCount++
             highestMarkedOffset = max(highestMarkedOffset, offset)
         }
     }
@@ -269,6 +272,13 @@ internal class OffsetTracker(
 
     val completedAhead: Int
         get() = synchronized(this) { completedAheadCount }
+
+    val completedRecords: Long
+        get() = synchronized(this) { completedRecordsCount }
+
+    // Advancing the frontier moves offsets out of completedAheadCount without changing this total.
+    val snapshotProgress: Long
+        get() = synchronized(this) { lastProcessedOffset + completedAheadCount }
 
     val holeOffsets: Int
         get() = synchronized(this) {

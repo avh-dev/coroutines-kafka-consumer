@@ -4,6 +4,7 @@ import avh.ckc.core.extension.RecordAdmission
 import avh.ckc.core.metrics.BackpressureAction
 import avh.ckc.core.metrics.RecordDropReason
 import avh.ckc.core.metrics.RecordHandoffReason
+import avh.ckc.core.polling.partition.PartitionState
 import avh.ckc.core.polling.partition.offset.OffsetTracker
 import avh.ckc.core.polling.partition.offset.OffsetTrackerMetadata
 import avh.ckc.core.polling.partition.offset.OffsetTrackerMetadataContext
@@ -28,11 +29,15 @@ import org.apache.kafka.clients.consumer.ConsumerRecords
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.apache.kafka.common.KafkaException
 import org.apache.kafka.common.TopicPartition
+import org.apache.kafka.common.errors.TimeoutException
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
+import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.never
 import org.mockito.Mockito.timeout
 import org.mockito.kotlin.any
@@ -920,11 +925,11 @@ class ConsumerPollLoopTest {
 
             verify(fixture.consumer, timeout(2_000)).position(fixture.topicPartition)
 
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 41L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 41L)
 
             assertEquals(fixture.topicPartition, state.topicPartition)
             assertEquals(41L, state.trackerRefForTest().lastProcessedOffset)
-            assertEquals(41L, state.lastCommittedOffset)
+            assertNull(state.lastCommittedOffset)
             assertEquals(listOf(state), metrics.boundPartitionStats.toList())
             assertFalse(metrics.polls.isEmpty())
 
@@ -951,7 +956,7 @@ class ConsumerPollLoopTest {
 
             val job = fixture.start()
 
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 41L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 41L)
 
             assertEquals(41L, state.trackerRefForTest().lastProcessedOffset)
             assertEquals(41L, state.lastCommittedOffset)
@@ -987,7 +992,7 @@ class ConsumerPollLoopTest {
 
             val job = fixture.start()
 
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 41L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 41L)
             assertEquals(128, state.offsetTrackerBitCapacity)
             assertFalse(state.isProcessed(43L))
             assertEquals(41L, state.trackerRefForTest().lastProcessedOffset)
@@ -1034,7 +1039,7 @@ class ConsumerPollLoopTest {
 
             val delivered = withTimeout(2_000) { fixture.workChannel.receive() }
             assertEquals(128L, delivered.offset())
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 127L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 127L)
             assertEquals(128, state.offsetTrackerBitCapacity)
             assertFalse(state.isProcessed(128L))
 
@@ -1067,7 +1072,7 @@ class ConsumerPollLoopTest {
             assertEquals(42L, first.offset())
             assertEquals(45L, second.offset())
 
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 41L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 41L)
             state.advanceAndGetPendingOffsetsCount()
             assertEquals(41L, state.trackerRefForTest().lastProcessedOffset)
             assertFalse(state.isProcessed(42L))
@@ -1165,7 +1170,7 @@ class ConsumerPollLoopTest {
 
             val job = fixture.start()
 
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 100L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 100L)
             state.trackerRefForTest().markProcessed(101L)
             listenerRef.get()!!.onPartitionsRevoked(listOf(fixture.topicPartition))
 
@@ -1183,23 +1188,24 @@ class ConsumerPollLoopTest {
         }
 
         @Test
-        fun `when partition is revoked with an inflight offset then later completed offsets are not committed`() = runBlocking {
+        fun `when partition is revoked with an open gap then only the final snapshot is committed`() = runBlocking {
             val listenerRef = AtomicReference<ConsumerRebalanceListener?>()
             val fixture = PollLoopFixture(
                 processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
                 workChannelCapacity = 4,
                 assignmentPosition = 101L,
-                commitIntervalMs = 25L,
+                commitIntervalMs = 60_000L,
                 listenerRef = listenerRef,
                 pollAnswer = { emptyRecords() }
             )
 
             val job = fixture.start()
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 100L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 100L)
             state.markProcessed(102L)
             state.markProcessed(103L)
 
             listenerRef.get()!!.onPartitionsRevoked(listOf(fixture.topicPartition))
+            fixture.awaitDeadlineBoundedCommit(100L)
             state.markProcessed(101L)
             delay(100)
 
@@ -1213,7 +1219,7 @@ class ConsumerPollLoopTest {
         }
 
         @Test
-        fun `when commit interval elapses in AT_LEAST_ONCE_NO_ORDERING mode then ready offsets are committed`() = runBlocking {
+        fun `when commit interval elapses then completions below threshold are saved behind a gap`() = runBlocking {
             val metrics = RecordingMetrics<ByteArray, ByteArray>()
             val fixture = PollLoopFixture(
                 processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
@@ -1226,19 +1232,20 @@ class ConsumerPollLoopTest {
 
             val job = fixture.start()
 
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 200L)
-            state.trackerRefForTest().markProcessed(201L)
-            state.trackerRefForTest().markProcessed(202L)
-            state.trackerRefForTest().markProcessed(203L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 200L)
+            state.markProcessed(202L)
 
-            fixture.awaitCommit(203L)
+            fixture.awaitCommit(200L)
             awaitFor(2_000L, 10L) { metrics.commits.firstOrNull() }
-            assertEquals(3L, metrics.commits.single().offsetsCount)
+            assertEquals(0L, metrics.commits.single().offsetsCount)
             val metadataStats = metrics.offsetCommitMetadata.single()
             assertEquals("topic-a", metadataStats.topic)
             assertEquals(true, metadataStats.includedInCommit)
             assertTrue(metadataStats.candidateSizeBytes > 0)
             assertEquals(1.0, metadataStats.compressionRatio)
+
+            state.markProcessed(201L)
+            fixture.awaitCommit(202L)
 
             job.cancel()
             job.join()
@@ -1247,37 +1254,299 @@ class ConsumerPollLoopTest {
         }
 
         @Test
-        fun `oversized metadata remains observable while commit contains only offset`() = runBlocking {
+        fun `oversized metadata preserves a snapshot at the same offset and allows offset advancement`() = runBlocking {
             val metrics = RecordingMetrics<ByteArray, ByteArray>()
             val fixture = PollLoopFixture(
                 processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
                 metrics = metrics,
                 workChannelCapacity = 4,
-                commitIntervalMs = 25L,
+                assignmentPosition = 100L,
+                commitIntervalMs = 60_000L,
+                commitRecordsThreshold = 1,
                 pollAnswer = { emptyRecords() }
             )
             val job = fixture.start()
             try {
-                val state = fixture.awaitAssignedState(lastCommittedOffset = -1L)
-                // Leave offset 1 pending and create a large, poorly compressible completion bitmap.
-                val random = kotlin.random.Random(62)
-                for (offset in 2L until 65_536L) {
-                    if (random.nextBoolean()) state.markProcessed(offset)
-                }
-                state.markProcessed(0L)
+                val state = fixture.awaitAssignedState(commitBaselineOffset = 99L)
+                state.markProcessed(102L)
+                fixture.awaitCommit(99L)
 
-                awaitFor(2_000L, 10L) { metrics.commits.firstOrNull() }
-                val stats = metrics.offsetCommitMetadata.single()
+                markOversizedTail(state, fromOffset = 103L)
+
+                val stats = awaitFor(2_000L, 10L) {
+                    metrics.offsetCommitMetadata.firstOrNull { !it.includedInCommit }
+                }
                 assertFalse(stats.includedInCommit)
                 assertTrue(stats.limitUtilization > 1.0)
+                state.markProcessed(100L)
+                fixture.awaitCommitAttempts(2)
+                verify(fixture.consumer, times(1)).commitSync(
+                    argThat<Map<TopicPartition, OffsetAndMetadata>> { get(fixture.topicPartition)?.offset() == 100L }
+                )
                 verify(fixture.consumer).commitSync(
                     argThat<Map<TopicPartition, OffsetAndMetadata>> {
-                        get(fixture.topicPartition)?.let { it.offset() == 1L && it.metadata().isEmpty() } == true
+                        get(fixture.topicPartition)?.let { it.offset() == 101L && it.metadata().isEmpty() } == true
                     }
                 )
             } finally {
                 job.cancel()
                 job.join()
+            }
+        }
+
+        @Test
+        fun `oversized snapshot preserves broker metadata after a commit response times out`() = runBlocking {
+            val metrics = RecordingMetrics<ByteArray, ByteArray>()
+            val brokerCommit = AtomicReference<OffsetAndMetadata?>()
+            val firstCommit = AtomicBoolean(true)
+            val firstLookupAfterCommit = AtomicBoolean(true)
+            val fixture = PollLoopFixture(
+                processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
+                metrics = metrics,
+                workChannelCapacity = 4,
+                assignmentPosition = 100L,
+                commitIntervalMs = 250L,
+                commitRecordsThreshold = 1,
+                pollAnswer = { emptyRecords() }
+            )
+            whenever(fixture.consumer.committed(any<Set<TopicPartition>>())).thenAnswer {
+                val saved = brokerCommit.get()
+                if (saved == null) {
+                    emptyMap<TopicPartition, OffsetAndMetadata>()
+                } else {
+                    if (firstLookupAfterCommit.compareAndSet(true, false)) {
+                        throw TimeoutException("could not read the broker offset")
+                    }
+                    mapOf(fixture.topicPartition to saved)
+                }
+            }
+            doAnswer { invocation ->
+                val request = invocation.getArgument<Map<TopicPartition, OffsetAndMetadata>>(0)
+                brokerCommit.set(request.getValue(fixture.topicPartition))
+                if (firstCommit.compareAndSet(true, false)) {
+                    val state = checkNotNull(fixture.registry.partitionStateFor(fixture.topicPartition))
+                    assertNull(state.lastCommittedOffset)
+                    markOversizedTail(state, fromOffset = 102L)
+                    throw TimeoutException("commit response was lost")
+                }
+                null
+            }.whenever(fixture.consumer).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
+
+            val job = fixture.start()
+            try {
+                val state = fixture.awaitAssignedState(commitBaselineOffset = 99L)
+                state.markProcessed(101L)
+                awaitFor(2_000L, 10L) { metrics.commits.firstOrNull { !it.success } }
+                val saved = checkNotNull(brokerCommit.get())
+                assertEquals(100L, saved.offset())
+                assertTrue(saved.metadata().isNotEmpty())
+
+                awaitFor(2_000L, 10L) { state.lastCommittedOffset?.takeIf { it == 99L } }
+
+                assertFalse(state.isProcessed(100L))
+                assertEquals(saved, brokerCommit.get())
+                verify(fixture.consumer, times(3)).committed(setOf(fixture.topicPartition))
+                verify(fixture.consumer, times(1)).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
+                assertEquals(listOf(true, false, false), metrics.offsetCommitMetadata.map { it.includedInCommit })
+            } finally {
+                job.cancel()
+                job.join()
+                fixture.loop.releaseResources()
+            }
+        }
+
+        @Test
+        fun `a failed offset lookup still commits ready snapshots from other partitions`() = runBlocking {
+            val secondPartition = TopicPartition("topic-a", 1)
+            val metrics = RecordingMetrics<ByteArray, ByteArray>()
+            val fixture = PollLoopFixture(
+                processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
+                metrics = metrics,
+                workChannelCapacity = 4,
+                assignmentPosition = 100L,
+                additionalAssignmentPositions = mapOf(secondPartition to 500L),
+                commitIntervalMs = 60_000L,
+                commitRecordsThreshold = 10,
+                pollAnswer = { emptyRecords() }
+            )
+            whenever(fixture.consumer.committed(setOf(fixture.topicPartition)))
+                .thenThrow(TimeoutException("could not read the broker offset"))
+
+            val job = fixture.start()
+            try {
+                val first = fixture.awaitAssignedState(commitBaselineOffset = 99L)
+                val second = awaitFor(2_000L, 10L) {
+                    fixture.registry.partitionStateFor(secondPartition)?.takeIf { it.commitBaselineOffset == 499L }
+                }
+                second.markProcessed(500L)
+                markOversizedTail(first, fromOffset = 101L)
+
+                awaitFor(2_000L, 10L) { metrics.commits.firstOrNull { it.success } }
+                verify(fixture.consumer).committed(setOf(fixture.topicPartition))
+                verify(fixture.consumer).commitSync(argThat<Map<TopicPartition, OffsetAndMetadata>> {
+                    keys == setOf(secondPartition) &&
+                        getValue(secondPartition).let { it.offset() == 501L && it.metadata().isNotEmpty() }
+                })
+                assertNull(first.lastCommittedOffset)
+                assertEquals(500L, second.lastCommittedOffset)
+                assertEquals(1, metrics.commits.single().partitionsCount)
+            } finally {
+                job.cancel()
+                job.join()
+                fixture.loop.releaseResources()
+            }
+        }
+
+        @Test
+        fun `revocation commits other snapshots before retrying an unreadable offset and reports failure`() = runBlocking {
+            val secondPartition = TopicPartition("topic-a", 1)
+            val listener = AtomicReference<ConsumerRebalanceListener?>()
+            val revoke = AtomicBoolean(false)
+            val revokeResult = CompletableDeferred<Result<Unit>>()
+            val fixture = PollLoopFixture(
+                processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
+                workChannelCapacity = 4,
+                assignmentPosition = 100L,
+                additionalAssignmentPositions = mapOf(secondPartition to 500L),
+                commitIntervalMs = 60_000L,
+                commitRecordsThreshold = Int.MAX_VALUE,
+                listenerRef = listener,
+                pollAnswer = {
+                    if (revoke.compareAndSet(true, false)) {
+                        revokeResult.complete(runCatching {
+                            checkNotNull(listener.get()).onPartitionsRevoked(listOf(topicPartition, secondPartition))
+                        })
+                    }
+                    emptyRecords()
+                }
+            )
+            whenever(fixture.consumer.committed(eq(setOf(fixture.topicPartition)), any<Duration>()))
+                .thenThrow(TimeoutException("could not read the broker offset"))
+
+            val job = fixture.start()
+            try {
+                val first = fixture.awaitAssignedState(commitBaselineOffset = 99L)
+                val second = awaitFor(2_000L, 10L) {
+                    fixture.registry.partitionStateFor(secondPartition)?.takeIf { it.commitBaselineOffset == 499L }
+                }
+                second.markProcessed(500L)
+                markOversizedTail(first, fromOffset = 101L)
+
+                revoke.set(true)
+                val result = withTimeout(2_000L) { revokeResult.await() }
+                val failure = assertThrows(RuntimeException::class.java) { result.getOrThrow() }
+                assertTrue(failure.message.orEmpty().startsWith("Final commit failed for revoked partitions"))
+                val calls = inOrder(fixture.consumer)
+                calls.verify(fixture.consumer).committed(eq(setOf(fixture.topicPartition)), any<Duration>())
+                calls.verify(fixture.consumer).commitSync(
+                    argThat<Map<TopicPartition, OffsetAndMetadata>> {
+                        keys == setOf(secondPartition) &&
+                            getValue(secondPartition).let { it.offset() == 501L && it.metadata().isNotEmpty() }
+                    },
+                    any<Duration>()
+                )
+                calls.verify(fixture.consumer).committed(eq(setOf(fixture.topicPartition)), any<Duration>())
+                verify(fixture.consumer).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>(), any<Duration>())
+                assertNull(first.lastCommittedOffset)
+                assertEquals(500L, second.lastCommittedOffset)
+            } finally {
+                job.cancel()
+                job.join()
+                fixture.loop.releaseResources()
+            }
+        }
+
+        @Test
+        fun `oversized first snapshot retries the initial position without metadata after commit failure`() = runBlocking {
+            val metrics = RecordingMetrics<ByteArray, ByteArray>()
+            val fixture = PollLoopFixture(
+                processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
+                metrics = metrics,
+                workChannelCapacity = 4,
+                assignmentPosition = 100L,
+                commitIntervalMs = 250L,
+                commitRecordsThreshold = 1,
+                pollAnswer = { emptyRecords() }
+            )
+            doThrow(IllegalStateException("commit failed"))
+                .doAnswer {
+                    assertNull(fixture.registry.partitionStateFor(fixture.topicPartition)!!.lastCommittedOffset)
+                    null
+                }
+                .whenever(fixture.consumer).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
+
+            val job = fixture.start()
+            try {
+                val state = fixture.awaitAssignedState(commitBaselineOffset = 99L)
+                assertNull(state.lastCommittedOffset)
+                markOversizedTail(state, fromOffset = 101L)
+
+                awaitFor(2_000L, 10L) { metrics.commits.firstOrNull { it.success } }
+                assertEquals(99L, state.lastCommittedOffset)
+                assertFalse(state.isProcessed(100L))
+                assertEquals(listOf(false, true), metrics.commits.map { it.success })
+                assertEquals(listOf(0L, 0L), metrics.commits.map { it.offsetsCount })
+                delay(300L)
+                verify(fixture.consumer, times(2)).commitSync(
+                    eq(mapOf(fixture.topicPartition to OffsetAndMetadata(100L)))
+                )
+                verify(fixture.consumer, times(2)).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
+            } finally {
+                job.cancel()
+                job.join()
+                fixture.loop.releaseResources()
+            }
+        }
+
+        @Test
+        fun `revocation retries saving the initial position when the first snapshot is oversized`() = runBlocking {
+            val metrics = RecordingMetrics<ByteArray, ByteArray>()
+            val listener = AtomicReference<ConsumerRebalanceListener?>()
+            val revoke = AtomicBoolean(false)
+            val fixture = PollLoopFixture(
+                processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
+                metrics = metrics,
+                workChannelCapacity = 4,
+                assignmentPosition = 100L,
+                commitIntervalMs = 60_000L,
+                commitRecordsThreshold = Int.MAX_VALUE,
+                listenerRef = listener,
+                pollAnswer = {
+                    if (revoke.compareAndSet(true, false)) {
+                        listener.get()!!.onPartitionsRevoked(listOf(topicPartition))
+                    }
+                    emptyRecords()
+                }
+            )
+            doThrow(IllegalStateException("commit failed"))
+                .doNothing()
+                .whenever(fixture.consumer).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>(), any<Duration>())
+            val job = fixture.start()
+            try {
+                val state = fixture.awaitAssignedState(commitBaselineOffset = 99L)
+                assertNull(state.lastCommittedOffset)
+                markOversizedTail(state, fromOffset = 101L)
+                revoke.set(true)
+
+                verify(fixture.consumer, timeout(2_000).times(2)).commitSync(
+                    eq(mapOf(fixture.topicPartition to OffsetAndMetadata(100L))),
+                    any<Duration>()
+                )
+                verify(fixture.consumer, never()).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
+                assertEquals(listOf(false), metrics.offsetCommitMetadata.map { it.includedInCommit })
+            } finally {
+                job.cancel()
+                job.join()
+                fixture.loop.releaseResources()
+            }
+        }
+
+        private fun markOversizedTail(state: PartitionState, fromOffset: Long) {
+            val random = kotlin.random.Random(62)
+            synchronized(state.trackerRefForTest()) {
+                for (offset in fromOffset until fromOffset + 65_536) {
+                    if (random.nextBoolean()) state.markProcessed(offset)
+                }
             }
         }
 
@@ -1293,7 +1562,7 @@ class ConsumerPollLoopTest {
             )
 
             val job = fixture.start()
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 200L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 200L)
 
             state.markProcessed(201L)
             state.markProcessed(202L)
@@ -1308,7 +1577,7 @@ class ConsumerPollLoopTest {
         }
 
         @Test
-        fun `record threshold sums pending offsets across assigned partitions`() = runBlocking {
+        fun `record threshold sums first completions across partitions even behind a gap`() = runBlocking {
             val secondPartition = TopicPartition("topic-a", 1)
             val fixture = PollLoopFixture(
                 processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
@@ -1321,18 +1590,21 @@ class ConsumerPollLoopTest {
             )
 
             val job = fixture.start()
-            val firstState = fixture.awaitAssignedState(lastCommittedOffset = 200L)
+            val firstState = fixture.awaitAssignedState(commitBaselineOffset = 200L)
             val secondState = awaitFor(2_000L, 10L) {
                 fixture.registry.partitionStateFor(secondPartition)
             }
 
-            firstState.markProcessed(201L)
+            firstState.markProcessed(202L)
+            firstState.markProcessed(202L)
             secondState.markProcessed(501L)
+            delay(100L)
+            verify(fixture.consumer, never()).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
             secondState.markProcessed(502L)
 
             verify(fixture.consumer, timeout(2_000)).commitSync(
                 argThat<Map<TopicPartition, OffsetAndMetadata>> {
-                    get(fixture.topicPartition)?.offset() == 202L &&
+                    get(fixture.topicPartition)?.offset() == 201L &&
                             get(secondPartition)?.offset() == 503L
                 }
             )
@@ -1344,7 +1616,7 @@ class ConsumerPollLoopTest {
         }
 
         @Test
-        fun `when commit fails then unchanged processed frontier and threshold are retried`() = runBlocking {
+        fun `when snapshot commit behind a gap fails then the timer retries it once`() = runBlocking {
             val fixture = PollLoopFixture(
                 processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
                 workChannelCapacity = 4,
@@ -1360,9 +1632,9 @@ class ConsumerPollLoopTest {
                 .commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
 
             val job = fixture.start()
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 299L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 299L)
 
-            state.trackerRefForTest().markProcessed(300L)
+            state.markProcessed(301L)
             fixture.awaitCommitAttempts(1)
             delay(100L)
             verify(fixture.consumer, times(1)).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
@@ -1371,17 +1643,95 @@ class ConsumerPollLoopTest {
 
             verify(fixture.consumer, timeout(2_000).times(2)).commitSync(
                 argThat<Map<TopicPartition, OffsetAndMetadata>> {
-                    get(fixture.topicPartition)?.offset() == 301L
+                    get(fixture.topicPartition)?.let { it.offset() == 300L && it.metadata().isNotEmpty() } == true
                 }
             )
-            awaitFor(2_000L, 10L) {
-                state.lastCommittedOffset.takeIf { it == 300L }
-            }
+            delay(350L)
+            verify(fixture.consumer, times(2)).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
 
             job.cancel()
             job.join()
 
             verify(fixture.consumer).close()
+        }
+
+        @Test
+        fun `restart skips only records in the last successful snapshot behind a gap`() = runBlocking {
+            val commits = ConcurrentLinkedQueue<OffsetAndMetadata>()
+            val commitStarted = CountDownLatch(1)
+            val finishCommit = CountDownLatch(1)
+            val fixture = PollLoopFixture(
+                processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
+                workChannelCapacity = 8,
+                assignmentPosition = 100L,
+                commitIntervalMs = 60_000L,
+                commitRecordsThreshold = 2,
+                pollAnswer = { emptyRecords() }
+            )
+            doAnswer { invocation ->
+                if (commits.isEmpty()) {
+                    commitStarted.countDown()
+                    check(finishCommit.await(5, TimeUnit.SECONDS))
+                }
+                commits += invocation.getArgument<Map<TopicPartition, OffsetAndMetadata>>(0)
+                    .getValue(fixture.topicPartition)
+                null
+            }.whenever(fixture.consumer).commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
+
+            val job = fixture.start()
+            val savedCommit = try {
+                val state = fixture.awaitAssignedState(commitBaselineOffset = 99L)
+                state.markProcessed(101L)
+                state.markProcessed(102L)
+                assertTrue(commitStarted.await(2, TimeUnit.SECONDS))
+                state.markProcessed(103L)
+                state.markProcessed(104L)
+                finishCommit.countDown()
+                awaitFor(2_000L, 10L) { commits.toList().takeIf { it.size == 2 } }
+                    .also { state.markProcessed(105L) }
+            } finally {
+                finishCommit.countDown()
+                job.cancel()
+                job.join()
+                fixture.loop.releaseResources()
+            }
+
+            val context = OffsetTrackerMetadataContext("test-group", fixture.topicPartition, 100L)
+            assertEquals(listOf(100L, 100L), savedCommit.map { it.offset() })
+            assertEquals(listOf(2, 4), savedCommit.map { commit ->
+                val snapshot = OffsetTrackerMetadata.decode(commit.metadata(), context)
+                OffsetTracker(initialProcessedOffset = 99L, snapshot = snapshot).completedAhead
+            })
+
+            val firstPoll = AtomicBoolean(true)
+            val restarted = PollLoopFixture(
+                processingMode = ProcessingMode.AT_LEAST_ONCE_NO_ORDERING,
+                workChannelCapacity = 8,
+                commitRecordsThreshold = 2,
+                committedOffsets = mapOf(fixture.topicPartition to savedCommit.last()),
+                pollAnswer = {
+                    if (firstPoll.compareAndSet(true, false)) {
+                        recordsOf(topicPartition, *(100L..105L).map { record(offset = it) }.toTypedArray())
+                    } else {
+                        emptyRecords()
+                    }
+                }
+            )
+            val restartedJob = restarted.start()
+            try {
+                val replay = withTimeout(2_000) {
+                    List(2) { restarted.workChannel.receive().offset() }
+                }
+                assertEquals(listOf(100L, 105L), replay)
+                val restored = restarted.awaitAssignedState(commitBaselineOffset = 99L)
+                replay.forEach(restored::markProcessed)
+                restarted.awaitCommit(105L)
+                assertTrue(restarted.workChannel.tryReceive().isFailure)
+            } finally {
+                restartedJob.cancel()
+                restartedJob.join()
+                restarted.loop.releaseResources()
+            }
         }
 
         @Test
@@ -1400,7 +1750,7 @@ class ConsumerPollLoopTest {
                 .commitSync(any<Map<TopicPartition, OffsetAndMetadata>>())
 
             val job = fixture.start()
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 299L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 299L)
 
             state.markProcessed(300L)
             state.markProcessed(301L)
@@ -1474,7 +1824,7 @@ class ConsumerPollLoopTest {
             )
             fixture.loop.configureShutdownDrainTimeout(kotlin.time.Duration.parse("2s"))
             val job = fixture.start()
-            fixture.awaitAssignedState(lastCommittedOffset = 9L)
+            fixture.awaitAssignedState(commitBaselineOffset = 9L)
 
             withTimeout(2_000) { fixture.loop.prepareForShutdown().await() }
             withTimeout(2_000) { fixture.loop.finalizeShutdown().await() }
@@ -1536,7 +1886,7 @@ class ConsumerPollLoopTest {
             )
 
             val job = fixture.start()
-            val state = fixture.awaitAssignedState(lastCommittedOffset = 9L)
+            val state = fixture.awaitAssignedState(commitBaselineOffset = 9L)
             assertTrue(initialPollEntered.await(2, TimeUnit.SECONDS))
             state.markProcessed(10L)
 
@@ -1624,7 +1974,7 @@ class ConsumerPollLoopTest {
                 retryBackoff = kotlin.time.Duration.parse("30s")
             )
             val job = fixture.start()
-            fixture.awaitAssignedState(lastCommittedOffset = 9L)
+            fixture.awaitAssignedState(commitBaselineOffset = 9L)
 
             triggerLoss.set(true)
             withTimeout(2_000) { job.join() }
@@ -1656,7 +2006,7 @@ class ConsumerPollLoopTest {
             )
             fixture.loop.configureProcessingCancellationTimeout(kotlin.time.Duration.parse("1ms"))
             val job = fixture.start()
-            fixture.awaitAssignedState(lastCommittedOffset = 9L)
+            fixture.awaitAssignedState(commitBaselineOffset = 9L)
             val record = record(offset = 10L)
             fixture.registry.observe(record)
             assertTrue(fixture.registry.tryStart(record))

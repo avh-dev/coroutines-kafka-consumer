@@ -17,5 +17,8 @@ internal data class OffsetCommitData(
     val advancedOffsetsCount: Long,
 
     /** Snapshot for at-least-once metadata, or null for freshness-first commits. */
-    val offsetTrackerSnapshot: OffsetTrackerSnapshot?
+    val offsetTrackerSnapshot: OffsetTrackerSnapshot?,
+
+    /** Progress represented by the submitted tracker snapshot. */
+    val snapshotProgress: Long? = null
 )

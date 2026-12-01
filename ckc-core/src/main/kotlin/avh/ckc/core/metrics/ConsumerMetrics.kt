@@ -154,8 +154,8 @@ interface ConsumerMetrics<K, V> {
     /**
      * Records the encoded offset-tracker metadata candidate prepared for one partition in a Kafka commit.
      *
-     * This callback runs before each commit attempt, including retries. [stats] indicates whether the candidate
-     * fits CKC's local metadata size limit and is attached to the attempt; it does not indicate Kafka acceptance.
+     * The callback runs once per encoding. Resending a prepared request emits no additional encoding event.
+     * [stats] indicates whether the candidate fits CKC's local size limit and can be attached to a commit request.
      */
     fun onOffsetCommitMetadataEncoded(stats: OffsetCommitMetadataStats) = Unit
 

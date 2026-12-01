@@ -186,14 +186,15 @@ class AdmissionControlledRecordSinkTest {
         }
 
         assertEquals(listOf(0L, 2L), admitted.map(ConsumerRecord<String, String>::offset))
-        assertNull(registry.partitionStateFor(ownFirst)?.advanceAndGetCommitData())
+        val state = checkNotNull(registry.partitionStateFor(ownFirst))
+        assertEquals(-1L, state.advanceAndGetCommitData()?.offset)
         tracker.markProcessed(ownLater)
         tracker.discard(ownLater)
-        assertNull(registry.partitionStateFor(ownFirst)?.advanceAndGetCommitData())
+        assertEquals(-1L, state.advanceAndGetCommitData()?.offset)
 
         tracker.markProcessed(ownFirst)
         tracker.discard(ownFirst)
-        assertEquals(2L, registry.partitionStateFor(ownFirst)?.advanceAndGetCommitData()?.offset)
+        assertEquals(2L, state.advanceAndGetCommitData()?.offset)
         assertFalse(registry.tryStart(foreign))
     }
 

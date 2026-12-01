@@ -34,15 +34,23 @@ internal class PartitionState(
     private var nextObservedOffset = 0L
     private var latestAcceptedOffset = -1L
     private var acceptedRecordsSinceCommit = 0L
+    private var completedRecordsAtLastAttempt = 0L
+    private var confirmedSnapshotProgress = -1L
+    private var oversizedSnapshotProgress: Long? = null
     val lease = PartitionLease(this, generation)
     @Volatile
     private var accepting = true
     private var activePipelines = 0
     private val revokeSignal = CompletableDeferred<Unit>()
 
-    /** Last offset whose Kafka commit completed successfully. */
-    internal var lastCommittedOffset: Long = -1
+    private var initialOffset = -1L
+
+    /** Last offset confirmed by Kafka, or null until this assignment has a saved position. */
+    internal var lastCommittedOffset: Long? = null
         private set
+
+    internal val commitBaselineOffset: Long
+        get() = lastCommittedOffset ?: initialOffset
 
     override val topic: String
         get() = topicPartition.topic()
@@ -60,18 +68,19 @@ internal class PartitionState(
         get() = offsetTracker.holeOffsets
 
     /**
-     * Initializes (or resets) the tracker if [initialPosition] is not the next offset
-     * after the last committed one.
+     * Initializes the tracker from a Kafka commit or from a position selected for reading.
      */
-    fun init(initialPosition: Long, forceReset: Boolean = false) {
-        val committedOffset = initialPosition - 1
-        if (forceReset || !initialized || committedOffset != lastCommittedOffset) {
-            offsetTracker = OffsetTracker(committedOffset, maxCapacityBits = maxTrackedOffsets)
+    fun init(initialPosition: Long, forceReset: Boolean = false, positionCommitted: Boolean = true) {
+        val offset = initialPosition - 1
+        if (forceReset || !initialized || offset != commitBaselineOffset) {
+            offsetTracker = OffsetTracker(offset, maxCapacityBits = maxTrackedOffsets)
             nextObservedOffset = initialPosition
-            latestAcceptedOffset = committedOffset
+            latestAcceptedOffset = offset
             acceptedRecordsSinceCommit = 0L
+            resetCommitTracking()
         }
-        lastCommittedOffset = committedOffset
+        initialOffset = offset
+        lastCommittedOffset = offset.takeIf { positionCommitted }
         initialized = true
     }
 
@@ -84,7 +93,7 @@ internal class PartitionState(
      */
     fun init(committedOffset: Long, snapshot: OffsetTrackerSnapshot, forceReset: Boolean = false) {
         val lastCommittedOffset = committedOffset - 1
-        if (forceReset || !initialized || lastCommittedOffset != this.lastCommittedOffset) {
+        if (forceReset || !initialized || lastCommittedOffset != commitBaselineOffset) {
             offsetTracker = OffsetTracker(
                 initialProcessedOffset = lastCommittedOffset,
                 snapshot = snapshot,
@@ -93,15 +102,29 @@ internal class PartitionState(
             nextObservedOffset = committedOffset
             latestAcceptedOffset = lastCommittedOffset
             acceptedRecordsSinceCommit = 0L
+            resetCommitTracking()
         }
         this.lastCommittedOffset = lastCommittedOffset
         initialized = true
     }
 
     /** Advances the processed frontier and returns the offset backlog not yet confirmed by Kafka. */
+    @VisibleForTesting
     fun advanceAndGetPendingOffsetsCount(): Long {
         offsetTracker.advanceProcessedFrontier()
-        return offsetTracker.lastProcessedOffset - lastCommittedOffset
+        return offsetTracker.lastProcessedOffset - commitBaselineOffset
+    }
+
+    private fun resetCommitTracking() {
+        completedRecordsAtLastAttempt = 0L
+        confirmedSnapshotProgress = offsetTracker.snapshotProgress
+        oversizedSnapshotProgress = null
+    }
+
+    fun advanceAndCountRecordsSinceCommitAttempt(): Long {
+        // Keep the tracking window moving even when no commit is due.
+        offsetTracker.advanceProcessedFrontier()
+        return offsetTracker.completedRecords - completedRecordsAtLastAttempt
     }
 
     /** Returns records accepted since the last successful freshness-first commit. */
@@ -109,23 +132,44 @@ internal class PartitionState(
 
     fun advanceAndGetCommitData(forceMetadata: Boolean = false): OffsetCommitData? {
         if (!initialized) return null
-        offsetTracker.advanceProcessedFrontier()
-        val offset = offsetTracker.lastProcessedOffset
-        if (offset <= lastCommittedOffset && !forceMetadata) return null
-        if (offsetTracker.bitCapacity > COMPACTION_CHECK_THRESHOLD_BITS) {
-            offsetTracker.compact()
+        val tracker = offsetTracker
+        return synchronized(tracker) {
+            tracker.advanceProcessedFrontier()
+            val offset = tracker.lastProcessedOffset
+            val progress = tracker.snapshotProgress
+            if (offset <= commitBaselineOffset && !forceMetadata &&
+                (progress == confirmedSnapshotProgress ||
+                    (offset == lastCommittedOffset && progress == oversizedSnapshotProgress))
+            ) return null
+            if (tracker.bitCapacity > COMPACTION_CHECK_THRESHOLD_BITS) {
+                tracker.compact()
+            }
+            // Completions after this copy still count toward the next threshold, even if commitSync fails.
+            completedRecordsAtLastAttempt = tracker.completedRecords
+            OffsetCommitData(
+                offset = offset,
+                advancedOffsetsCount = (offset - commitBaselineOffset).coerceAtLeast(0),
+                offsetTrackerSnapshot = tracker.snapshot(),
+                snapshotProgress = progress
+            )
         }
-        return OffsetCommitData(
-            offset = offset,
-            advancedOffsetsCount = (offset - lastCommittedOffset).coerceAtLeast(0),
-            offsetTrackerSnapshot = offsetTracker.snapshot()
-        )
+    }
+
+    fun recordOversizedSnapshot(commitData: OffsetCommitData) {
+        oversizedSnapshotProgress = requireNotNull(commitData.snapshotProgress)
+    }
+
+    fun markCommitted(commitData: OffsetCommitData, metadataIncluded: Boolean) {
+        markCommitted(commitData.offset)
+        if (metadataIncluded) {
+            confirmedSnapshotProgress = requireNotNull(commitData.snapshotProgress)
+        }
     }
 
     /** Returns the latest accepted position without depending on processing completion. */
     fun getAcceptedCommitData(): OffsetCommitData? {
         if (!initialized) return null
-        if (latestAcceptedOffset <= lastCommittedOffset) return null
+        if (latestAcceptedOffset <= commitBaselineOffset) return null
         return OffsetCommitData(
             offset = latestAcceptedOffset,
             advancedOffsetsCount = acceptedRecordsSinceCommit,
@@ -139,7 +183,7 @@ internal class PartitionState(
         require(offset <= maximumCommittableOffset) {
             "Committed offset $offset is ahead of ready offset $maximumCommittableOffset"
         }
-        if (offset > lastCommittedOffset) {
+        if (offset >= commitBaselineOffset) {
             lastCommittedOffset = offset
         }
         if (offset >= latestAcceptedOffset) {

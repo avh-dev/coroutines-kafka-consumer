@@ -46,9 +46,10 @@ class CoroutinesKafkaConsumerBuilder<K, V> {
     var commitIntervalMs: Long = 5_000L
 
     /**
-     * Number of commit-ready records that triggers an offset commit.
+     * Number of records that triggers a commit across all partitions assigned to a poll loop.
      *
-     * At-least-once modes count the processed contiguous frontier; freshness-first modes count accepted records.
+     * At-least-once modes count first-time completions, including records beyond the contiguous frontier.
+     * Freshness-first modes count accepted records.
      * The time-based [commitIntervalMs] remains a fallback when traffic does not reach this threshold.
      */
     var commitRecordsThreshold: Int = 1_000

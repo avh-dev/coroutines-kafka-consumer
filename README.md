@@ -73,10 +73,12 @@ offset 9 still running
 
 A consumer runtime must not commit past offsets `8` and `9` just because later records completed first. CKC tracks processed-but-not-yet-committable offsets and advances the commit frontier only when it is safe for the selected processing mode.
 
-Every mode attempts an explicit commit when either `commitRecordsThreshold` commit-ready records are pending
-within a poll loop or `commitIntervalMs` elapses. At-least-once modes select only the safe contiguous processed
-frontier; freshness-first modes select the latest accepted position. Kafka auto-commit is always disabled, and an
-explicit `enable.auto.commit=true` property is rejected.
+Every mode attempts an explicit commit when the poll loop reaches `commitRecordsThreshold` or
+`commitIntervalMs` elapses. At-least-once modes count first-time completions across the poll loop's
+partitions and commit the safe contiguous frontier with updated tracker metadata. The metadata can
+change while the Kafka offset stays fixed. Freshness-first modes count accepted records and commit
+the latest accepted position. Kafka auto-commit is always disabled, and an explicit
+`enable.auto.commit=true` property is rejected.
 
 The at-least-once tracker uses a small ring that grows on demand and is bounded by
 `maxTrackedOffsetsPerPartition` (1,048,576 bits, or 128 KiB per partition, by default).
@@ -91,6 +93,8 @@ separate operations. Commit metadata preserves processed offsets beyond the
 contiguous frontier so they can be skipped on recovery. Records whose completion
 was not included in a successful commit can still be processed again after a
 failure, including an abrupt process termination or an interrupted shutdown.
+If a new snapshot exceeds the metadata size limit while the Kafka offset is
+unchanged, CKC keeps the previously saved snapshot.
 
 Key ordering serializes records of the same key during normal processing; it
 does not prevent replay of an already processed tail after recovery. For example,

@@ -161,10 +161,10 @@ class PollLoopFixture(
 
     fun finalizeShutdown(): Deferred<Unit> = loop.finalizeShutdown()
 
-    internal suspend fun awaitAssignedState(lastCommittedOffset: Long? = null): PartitionState =
+    internal suspend fun awaitAssignedState(commitBaselineOffset: Long? = null): PartitionState =
         awaitFor(2_000L, 10L) {
             val state = registry.partitionStateFor(topicPartition) ?: return@awaitFor null
-            if (lastCommittedOffset == null || state.lastCommittedOffset == lastCommittedOffset) {
+            if (commitBaselineOffset == null || state.commitBaselineOffset == commitBaselineOffset) {
                 state
             } else {
                 null
