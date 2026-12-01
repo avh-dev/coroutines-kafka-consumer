@@ -7392,3 +7392,4 @@ Keep the system CPU policy by default in single-host labs.
 Passed 254 internal-lab unit tests, systemd unit verification, and acquisition, restoration, and repeated release checks against simulated sysfs. Live OptiLab acceptance is pending.
 After review, require the worker CPU service before k3s-agent can start. Keep a failed controller restoration in cancellation metadata and show the final retry outcome in managed status.
 Passed 259 unit tests. Verified the systemd dependency with temporary services and a failed restoration followed by a retry against simulated sysfs.
+After the second review, retry controller restoration when cancellation ends without confirmation, including when the runner cannot write its result. Passed 260 internal-lab unit tests.

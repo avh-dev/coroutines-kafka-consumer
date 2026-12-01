@@ -226,9 +226,11 @@ class ManagedExperiment:
                 cpu_restoration = (progress.get("details") or {}).get("cpu_restoration")
                 if cpu_restoration:
                     queue["cpu_restoration"] = cpu_restoration
-                restoration_failed = cpu_restoration and cpu_restoration["status"] == "failed"
+                restoration_status = (cpu_restoration or {}).get("status")
+                restoration_failed = restoration_status == "failed"
+                cancellation_needs_restore = cancelled and restoration_status != "restored"
                 runner_killed = exit_code >= 128 and exit_code != 130
-                if restoration_failed or runner_killed:
+                if restoration_failed or cancellation_needs_restore or runner_killed:
                     # ExecStopPost checks restoration before publishing the queue outcome.
                     entry.update(exit_code=exit_code, run_id=progress.get("experiment_set_id"))
                     queue["status"] = "cancelling" if cancelled else "running"

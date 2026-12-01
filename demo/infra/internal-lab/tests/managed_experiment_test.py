@@ -203,6 +203,10 @@ class ManagedExperimentTest(unittest.TestCase):
                 self.manager.progress_path.write_text('{"experiment_set_id": "baseline-run"}', encoding="utf-8")
             else:
                 child.send_signal.assert_called_once_with(signal.SIGINT)
+                self.manager.progress_path.write_text(json.dumps({
+                    "experiment_set_id": "baseline-run",
+                    "details": {"cpu_restoration": {"status": "restored"}},
+                }), encoding="utf-8")
                 return 130
             raise subprocess.TimeoutExpired("stub runner", timeout)
 
@@ -214,7 +218,39 @@ class ManagedExperimentTest(unittest.TestCase):
         systemctl.assert_called_once_with("stop", MANAGED.UNIT)
         queue = self.queue()
         self.assertEqual("cancelled", queue["status"])
+        self.assertEqual({"status": "restored"}, queue["cpu_restoration"])
         self.assertEqual(["cancelled", "not_started", "not_started"], [e["status"] for e in queue["experiments"]])
+
+    @mock.patch.object(MANAGED.subprocess, "Popen")
+    def test_cancellation_without_cpu_confirmation_uses_finalizer_result(self, popen: mock.Mock) -> None:
+        for retry_code, expected_status in ((0, "cancelled"), (1, "failed")):
+            with self.subTest(retry_code=retry_code):
+                self.request()
+
+                def cancelled_child(timeout):
+                    request = MANAGED.load_document(self.manager.request_path)
+                    request["queue"]["status"] = "cancelling"
+                    self.manager.save(request)
+                    self.manager.progress_path.write_text('{"experiment_set_id": "baseline-run"}', encoding="utf-8")
+                    return 1
+
+                popen.return_value.wait.side_effect = cancelled_child
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(130, self.manager.run())
+                    self.assertEqual("cancelling", self.queue()["status"])
+                    completed = subprocess.CompletedProcess([], retry_code, "", "retry write failed")
+                    with mock.patch.object(MANAGED.subprocess, "run", return_value=completed) as release:
+                        self.assertEqual(retry_code, self.manager.finalize())
+                    release.assert_called_once_with(
+                        [str(self.root / "libexec/cluster-performance-release.sh")], text=True, capture_output=True,
+                    )
+
+                queue = self.queue()
+                self.assertEqual(expected_status, queue["status"])
+                self.assertEqual(1 if retry_code else 130, queue["exit_code"])
+                self.assertEqual(expected_status, queue["experiments"][0]["status"])
+                expected_restoration = {"status": "failed", "error": "retry write failed"} if retry_code else {"status": "restored"}
+                self.assertEqual(expected_restoration, queue["cpu_restoration"])
 
     @mock.patch.object(MANAGED.subprocess, "Popen")
     def test_cancellation_publishes_final_cpu_restoration_result(self, popen: mock.Mock) -> None:
