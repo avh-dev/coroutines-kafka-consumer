@@ -400,7 +400,7 @@ internal class ConsumerPollLoop<K, V>(
     ) {
         val assignedPartitionStates = registerAssignments(partitions)
         assignedPartitionStates.forEach { state ->
-            state.init(startOffsets.getValue(state.topicPartition), forceReset = true)
+            state.init(startOffsets.getValue(state.topicPartition), forceReset = true, positionCommitted = false)
             metrics.bindPartitionMetrics(id, state)
         }
         refreshAssignedPartitionSnapshot()
@@ -456,7 +456,6 @@ internal class ConsumerPollLoop<K, V>(
             if (revokedPartitionStates.any { !it.awaitPipelines(deadline) }) {
                 throw PartitionHandoffTimeoutException("Timed out waiting for revoked partitions: $partitions")
             }
-            // Force metadata emission: snapshots can change even when the contiguous frontier does not.
             val result = commitOffsets(
                 consumer = consumer,
                 partitionStates = revokedPartitionStates,
@@ -559,7 +558,7 @@ internal class ConsumerPollLoop<K, V>(
                 } else {
                     consumer.position(it.topicPartition, positionTimeout)
                 }
-                it.init(position, forceReset = true)
+                it.init(position, forceReset = true, positionCommitted = false)
             } else if (processingMode.tracksProcessedOffsets()) {
                 initPartitionState(it, committed)
             } else {
@@ -718,7 +717,7 @@ internal class ConsumerPollLoop<K, V>(
     ): CommitAttemptResult {
         val offsets = mutableMapOf<TopicPartition, OffsetAndMetadata>()
         val commitDataByPartition = mutableMapOf<PartitionState, OffsetCommitData>()
-        var offsetsCount = 0L
+        val oversizedPartitions = mutableSetOf<TopicPartition>()
         for (partitionState in partitionStates) {
             // A different poll loop can already own this partition when a callback arrives late.
             if (partitionStateRegistry.partitionStateFor(partitionState.topicPartition) !== partitionState) continue
@@ -728,7 +727,6 @@ internal class ConsumerPollLoop<K, V>(
                 partitionState.getAcceptedCommitData()
             }
             if (commitData != null) {
-                commitDataByPartition[partitionState] = commitData
                 val kafkaOffset = commitData.offset + 1
                 val snapshot = commitData.offsetTrackerSnapshot
                 val metadata = if (snapshot == null) {
@@ -739,41 +737,119 @@ internal class ConsumerPollLoop<K, V>(
                         context = metadataContext(partitionState.topicPartition, kafkaOffset)
                     )
                     metrics.onOffsetCommitMetadataEncoded(encodedMetadata.toCommitMetadataStats(partitionState.topic))
+                    if (encodedMetadata.metadata == null) {
+                        partitionState.recordOversizedSnapshot(commitData)
+                        // Keep the existing metadata when we cannot replace it at this offset.
+                        if (commitData.offset == partitionState.lastCommittedOffset) continue
+                        oversizedPartitions += partitionState.topicPartition
+                    }
                     encodedMetadata.metadata
                 }
+                commitDataByPartition[partitionState] = commitData
                 offsets[partitionState.topicPartition] = if (metadata == null) {
                     OffsetAndMetadata(kafkaOffset)
                 } else {
                     OffsetAndMetadata(kafkaOffset, metadata)
                 }
-                offsetsCount += commitData.advancedOffsetsCount
             }
         }
-        if (offsets.isNotEmpty()) {
-            val startedAt = System.nanoTime()
-            lastCommitAttemptEpochMillis = System.currentTimeMillis()
-            try {
-                if (deadlineNanos == null) {
-                    consumer.commitSync(offsets)
+        // A final commit has no later periodic attempt. Give the first recovery position one retry.
+        var finalRetryAvailable = deadlineNanos != null
+        fun canRetryFinalCommit(): Boolean = finalRetryAvailable && commitDataByPartition.keys.any {
+            it.lastCommittedOffset == null && it.topicPartition in oversizedPartitions
+        }
+        fun stillOwnsCommitPartitions(): Boolean = commitDataByPartition.keys.all {
+            partitionStateRegistry.partitionStateFor(it.topicPartition) === it
+        }
+        while (true) {
+            var lookupFailed = false
+            if (oversizedPartitions.isNotEmpty()) {
+                // A failed commitSync can still have saved a snapshot on the broker.
+                val remainingNanos = deadlineNanos?.minus(System.nanoTime())
+                if (remainingNanos != null && remainingNanos <= 0L) return CommitAttemptResult.FAILED
+                val partitions = oversizedPartitions.toSet()
+                val committedOffsets = try {
+                    if (remainingNanos == null) {
+                        consumer.committed(partitions)
+                    } else {
+                        consumer.committed(partitions, Duration.ofNanos(remainingNanos))
+                    }
+                } catch (e: Exception) {
+                    log.warn("Error checking committed offsets before omitting metadata in manager #$id", e)
+                    null
+                }
+                if (!stillOwnsCommitPartitions()) return CommitAttemptResult.FAILED
+                lookupFailed = committedOffsets == null
+                if (committedOffsets != null) {
+                    val entries = commitDataByPartition.iterator()
+                    while (entries.hasNext()) {
+                        val (partitionState, commitData) = entries.next()
+                        val partition = partitionState.topicPartition
+                        if (partition !in oversizedPartitions) continue
+                        val savedOffset = committedOffsets[partition]?.offset() ?: continue
+                        val targetOffset = offsets.getValue(partition).offset()
+                        if (savedOffset < targetOffset) continue
+                        if (savedOffset == targetOffset) partitionState.markCommitted(commitData.offset)
+                        offsets.remove(partition)
+                        oversizedPartitions.remove(partition)
+                        entries.remove()
+                    }
+                }
+            }
+            val readyOffsets = if (lookupFailed) offsets.filterKeys { it !in oversizedPartitions } else offsets
+            if (readyOffsets.isNotEmpty()) {
+                val readyCommitData = if (lookupFailed) {
+                    commitDataByPartition.filterKeys { it.topicPartition in readyOffsets }
                 } else {
-                    val remainingNanos = deadlineNanos - System.nanoTime()
-                    if (remainingNanos <= 0L) return CommitAttemptResult.FAILED
-                    consumer.commitSync(offsets, Duration.ofNanos(remainingNanos))
+                    commitDataByPartition
                 }
-                commitDataByPartition.forEach { (partitionState, commitData) ->
-                    partitionState.markCommitted(commitData.offset)
+                if (submitOffsets(consumer, readyOffsets, readyCommitData, deadlineNanos)) {
+                    if (!lookupFailed) return CommitAttemptResult.SUCCEEDED
+                    // Retry only the deferred positions. Kafka already confirmed the other snapshots.
+                    offsets.keys.removeAll(readyOffsets.keys)
+                    commitDataByPartition.keys.removeAll(readyCommitData.keys)
                 }
-                lastCommitSucceeded = true
-                metrics.onCommit(offsets.size, offsetsCount, System.nanoTime() - startedAt, true)
-                return CommitAttemptResult.SUCCEEDED
-            } catch (e: Exception) {
-                lastCommitSucceeded = false
-                metrics.onCommit(offsets.size, offsetsCount, System.nanoTime() - startedAt, false)
-                log.warn("Error committing offsets in manager #$id", e)
-                return CommitAttemptResult.FAILED
+            } else if (!lookupFailed) {
+                return CommitAttemptResult.NO_OFFSETS
             }
+
+            if (!canRetryFinalCommit() || !stillOwnsCommitPartitions()) return CommitAttemptResult.FAILED
+            finalRetryAvailable = false
         }
-        return CommitAttemptResult.NO_OFFSETS
+    }
+
+    private fun submitOffsets(
+        consumer: KafkaConsumer<K, V>,
+        offsets: Map<TopicPartition, OffsetAndMetadata>,
+        commitDataByPartition: Map<PartitionState, OffsetCommitData>,
+        deadlineNanos: Long?
+    ): Boolean {
+        val offsetsCount = commitDataByPartition.values.sumOf { it.advancedOffsetsCount }
+        val startedAt = System.nanoTime()
+        val remainingNanos = deadlineNanos?.minus(startedAt)
+        if (remainingNanos != null && remainingNanos <= 0L) return false
+        lastCommitAttemptEpochMillis = System.currentTimeMillis()
+        try {
+            if (remainingNanos == null) {
+                consumer.commitSync(offsets)
+            } else {
+                consumer.commitSync(offsets, Duration.ofNanos(remainingNanos))
+            }
+            commitDataByPartition.forEach { (partitionState, commitData) ->
+                partitionState.markCommitted(
+                    commitData,
+                    metadataIncluded = offsets.getValue(partitionState.topicPartition).metadata().isNotEmpty()
+                )
+            }
+            lastCommitSucceeded = true
+            metrics.onCommit(offsets.size, offsetsCount, System.nanoTime() - startedAt, true)
+            return true
+        } catch (e: Exception) {
+            lastCommitSucceeded = false
+            metrics.onCommit(offsets.size, offsetsCount, System.nanoTime() - startedAt, false)
+            log.warn("Error committing offsets in manager #$id", e)
+            return false
+        }
     }
 
     private fun metadataContext(
@@ -824,7 +900,6 @@ internal class ConsumerPollLoop<K, V>(
 
         // Time remains the low-traffic fallback; the record threshold can trigger an earlier commit.
         var lastCommitAt = System.currentTimeMillis()
-        var pendingRecordsAtLastAttempt = 0L
         var state = State.ACTIVE
         globalPauseActive = false
 
@@ -852,23 +927,13 @@ internal class ConsumerPollLoop<K, V>(
                 pause(consumer, recordBackpressureMetric = false)
             }
 
-            val pendingOffsets = countPendingCommitRecords()
-            if (pendingOffsets < pendingRecordsAtLastAttempt) {
-                pendingRecordsAtLastAttempt = pendingOffsets
-            }
-
+            val completedRecords = countPendingCommitRecords()
             val now = System.currentTimeMillis()
             val intervalReached = now - lastCommitAt >= commitIntervalMs
-            val recordsThresholdReached =
-                pendingOffsets - pendingRecordsAtLastAttempt >= commitRecordsThreshold.toLong()
+            val recordsThresholdReached = completedRecords >= commitRecordsThreshold.toLong()
             if (intervalReached || recordsThresholdReached) {
-                val result = commitOffsets(consumer, assignedPartitions)
+                commitOffsets(consumer, assignedPartitions)
                 lastCommitAt = now
-                pendingRecordsAtLastAttempt = when (result) {
-                    CommitAttemptResult.FAILED -> pendingOffsets
-                    CommitAttemptResult.NO_OFFSETS,
-                    CommitAttemptResult.SUCCEEDED -> 0L
-                }
             }
 
             val records = pollRecords(consumer, state)
@@ -967,7 +1032,8 @@ internal class ConsumerPollLoop<K, V>(
         var total = 0L
         for (partitionState in assignedPartitions) {
             val pending = if (processingMode.tracksProcessedOffsets()) {
-                partitionState.advanceAndGetPendingOffsetsCount()
+                if (partitionStateRegistry.partitionStateFor(partitionState.topicPartition) !== partitionState) continue
+                partitionState.advanceAndCountRecordsSinceCommitAttempt()
             } else {
                 partitionState.acceptedRecordsPendingCommit()
             }

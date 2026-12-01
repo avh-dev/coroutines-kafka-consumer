@@ -112,6 +112,7 @@
 | [CORE-113](#core-113) | Reject warm-up routes into main subscriptions on the same Kafka cluster. | DONE |
 | [CORE-114](#core-114) | Expose completed and unmarked offsets ahead of the commit frontier. | DONE |
 | [CORE-115](#core-115) | Audit intentional freshness-first discards when partition ownership or the consumer runtime ends. | DONE |
+| [CORE-116](#core-116) | Persist at-least-once processing progress behind an open offset gap. | DONE |
 | [DEMO-1](#demo-1) | Add a Spring Boot demo application with shared protobuf contracts, local docker-compose environment, Prometheus endpoint, and order query API for comparing CKC and Spring Kafka consumers.           | DONE |
 | [DEMO-2](#demo-2) | README added to `ckc-demo` and `ckc-demo-contracts`                                                                                                       | DONE |
 | [DEMO-3](#demo-3) | Extend the local demo environment with Grafana/Prometheus provisioning, a prebuilt CKC dashboard, local LT-oriented stub support, and improve CKC demo failure visibility in logs.                    | DONE |
@@ -7359,3 +7360,22 @@ After the second review, exclude uninitialized partitions from commits and seria
 Passed 255 core tests, 161 warm-up tests, and four Kafka integration tests.
 After the third review, capture the evicted record’s assignment status during queue mutation and emit the selected audit outcome after releasing the queue lock.
 Passed 257 core tests and four Kafka integration tests. The 161 warm-up tests remained up-to-date.
+
+<a id="core-116"></a>
+### CORE-116 - Persist progress behind an open offset gap
+
+_Date: 2026-12-01_
+
+Count first-time record completions across the poll loop and commit updated tracker metadata even when the Kafka offset stays fixed.
+Confirm only the submitted snapshot and preserve previously saved metadata when a replacement exceeds Kafka's size limit.
+Passed 258 core, 161 warm-up, 65 Spring Boot starter, and three Kafka metadata integration tests.
+Published 13,500 records to one Kafka partition at 1,000 per second and killed the consumer while record 10,000 was still in progress.
+Kafka stored two snapshots at offset 9999 covering 36 and 1,038 completed records. Recovery reached offset 13500 with zero missing records, zero repeats from the saved snapshot, and 155 repeats among completions outside it.
+After review, distinguish the initial read position from a confirmed Kafka offset. If the first snapshot is oversized, submit the safe offset without metadata and retry on the next interval or within the final commit deadline.
+Document when an oversized candidate leaves the previously saved metadata available for recovery.
+Passed 260 core, 161 warm-up, 65 Spring Boot starter, and three Kafka metadata integration tests after review.
+After the second review, check the broker's saved position before sending an offset without metadata for an oversized snapshot. Preserve the broker's snapshot when a prior commit succeeded but its response timed out.
+Record one metadata metric event per encoding, including when a prepared request is sent more than once.
+Passed 261 core, 161 warm-up, 65 Spring Boot starter, and three Kafka metadata integration tests after the second review.
+After the third review, defer only offsets that require a failed broker lookup and submit the other prepared snapshots. During handoff, retry the deferred positions within the deadline and report failure if any required position remains unresolved.
+Passed 263 core, 161 warm-up, 65 Spring Boot starter, and three Kafka metadata integration tests.

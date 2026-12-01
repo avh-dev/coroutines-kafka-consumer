@@ -214,7 +214,7 @@ class PartitionStateTest {
         assertEquals(10L, retryAttempt?.offset)
         assertEquals(1L, retryAttempt?.advancedOffsetsCount)
 
-        ps.markCommitted(10L)
+        ps.markCommitted(requireNotNull(firstAttempt), metadataIncluded = true)
 
         assertNull(ps.advanceAndGetCommitData())
         assertEquals(10L, ps.lastCommittedOffset)

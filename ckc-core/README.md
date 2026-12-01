@@ -388,10 +388,13 @@ value, the schema uses `consumer_id=default`.
 The `offsettracker.completed.ahead` and `offsettracker.hole.offsets` gauges are available in
 `AT_LEAST_ONCE_*` modes. Both read zero when the window contains no marked offsets.
 
-Commit metadata observations are recorded per partition when preparing a commit, including retries.
-`included=true` means the candidate fits CKC's local 4096-byte limit and is attached to the commit attempt;
-it does not mean Kafka accepted the commit. CKC does not read the broker's metadata limit.
-`included=false` candidates remain observable, while their offsets are committed without CKC metadata.
+CKC records one commit metadata observation per encoded partition snapshot. Resending a prepared request
+emits no additional encoding event.
+`included=true` means the candidate fits CKC's local 4096-byte limit and can be attached to a commit request.
+The commit metric reports Kafka acceptance. CKC does not read the broker's metadata limit.
+`included=false` means the candidate exceeds the local limit. CKC submits the safe offset without metadata
+only when the broker has no saved position or its saved offset is behind the candidate. At the same
+offset, CKC omits the partition from the request and preserves its saved metadata for recovery.
 `compression=none|zstd` describes only the bitset payload, before the envelope and Base64 encoding.
 
 The `commit.metadata.payload.compression.ratio` summary describes individual encoding events. Its mean

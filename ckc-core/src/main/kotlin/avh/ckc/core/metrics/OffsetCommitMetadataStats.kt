@@ -11,8 +11,10 @@ enum class OffsetCommitMetadataCompression {
  *
  * [candidateSizeBytes] is the complete ASCII metadata string size, including the CKC prefix, envelope, checksum,
  * and Base64 expansion. [rawPayloadSizeBytes] and [encodedPayloadSizeBytes] cover only the variable bitset body so
- * their ratio describes compression without fixed-format overhead. A value not [includedInCommit] exceeded
- * [sizeLimitBytes] and the commit falls back to an offset without CKC metadata.
+ * their ratio describes compression without fixed-format overhead. A candidate outside [sizeLimitBytes]
+ * has [includedInCommit] set to false. CKC submits an offset without metadata when establishing or advancing
+ * the committed position on the broker. When the broker already holds that offset or a later one, CKC skips
+ * the partition to preserve its saved metadata.
  */
 data class OffsetCommitMetadataStats(
     val topic: String,
