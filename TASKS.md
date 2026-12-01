@@ -586,7 +586,7 @@
 | [INFRA-376](#infra-376) | Indent the per-topic E2E breakdown in report Highlights. | DONE |
 | [INFRA-377](#infra-377) | Align the pod scale with peak throughput before load decreases. | DONE |
 | [INFRA-378](#infra-378) | Show adaptive p99 on low-traffic sections of results timelines. | DONE |
-| [INFRA-379](#infra-379) | Restore the controller CPU policy before audit analysis. | IN_PROGRESS |
+| [INFRA-379](#infra-379) | Restore the controller CPU policy before audit analysis. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
