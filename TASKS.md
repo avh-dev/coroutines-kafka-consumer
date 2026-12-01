@@ -586,6 +586,7 @@
 | [INFRA-376](#infra-376) | Indent the per-topic E2E breakdown in report Highlights. | DONE |
 | [INFRA-377](#infra-377) | Align the pod scale with peak throughput before load decreases. | DONE |
 | [INFRA-378](#infra-378) | Show adaptive p99 on low-traffic sections of results timelines. | DONE |
+| [INFRA-379](#infra-379) | Restore the controller CPU policy before audit analysis. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7379,3 +7380,13 @@ Record one metadata metric event per encoding, including when a prepared request
 Passed 261 core, 161 warm-up, 65 Spring Boot starter, and three Kafka metadata integration tests after the second review.
 After the third review, defer only offsets that require a failed broker lookup and submit the other prepared snapshots. During handoff, retry the deferred positions within the deadline and report failure if any required position remains unresolved.
 Passed 263 core, 161 warm-up, 65 Spring Boot starter, and three Kafka metadata integration tests.
+
+<a id="infra-379"></a>
+### INFRA-379 - Restore the controller CPU policy before audit analysis
+
+_Date: 2026-12-01_
+
+Apply the dedicated worker CPU policy at host setup and boot. Scope the controller CPU policy to the warm-up, load, and drain for each experiment.
+Restore the controller before audit analysis and after failure or cancellation. Reuse the same policy cycle in each queued experiment.
+Keep the system CPU policy by default in single-host labs.
+Passed 254 internal-lab unit tests, systemd unit verification, and acquisition, restoration, and repeated release checks against simulated sysfs. Live OptiLab acceptance is pending.

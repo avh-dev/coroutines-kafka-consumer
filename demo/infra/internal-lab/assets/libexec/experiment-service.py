@@ -205,7 +205,7 @@ class ManagedExperiment:
                 try:
                     child = subprocess.Popen(
                         [str(runner), str(path), *options],
-                        env={**environment, "CKC_EXPERIMENT_REACQUIRE_CPU": "1" if index > 1 else "0"},
+                        env=environment,
                         stdin=subprocess.DEVNULL,
                     )
                 except OSError:

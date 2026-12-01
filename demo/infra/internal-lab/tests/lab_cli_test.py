@@ -74,7 +74,7 @@ nodes:
         self.assertEqual("ckc-lab", config.runtime_user)
         self.assertEqual("192.0.2.10", config.infra.lab_address)
         self.assertEqual("alexey", config.infra.admin_user)
-        self.assertEqual(2_000_000, config.performance_cpu_khz)
+        self.assertEqual(0, config.performance_cpu_khz)
 
     def test_loads_split_application_topology(self) -> None:
         config = LAB.load_config(self.write_config(topology="split-application"))
@@ -83,6 +83,7 @@ nodes:
         self.assertEqual("198.51.100.11", config.application.lab_address)
         self.assertEqual("app-node", config.application.k3s_name)
         self.assertEqual("direct", config.application_link)
+        self.assertEqual(2_000_000, config.performance_cpu_khz)
 
     def test_rejects_unknown_topology(self) -> None:
         with self.assertRaisesRegex(ValueError, "single-host or split-application"):

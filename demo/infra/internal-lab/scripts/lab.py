@@ -97,6 +97,10 @@ def _non_empty(value: Any, context: str) -> str:
     return text
 
 
+def default_performance_cpu_khz(topology: str) -> int:
+    return 2_000_000 if topology == "split-application" else 0
+
+
 def load_config(path: Path) -> LabConfig:
     if not path.is_file():
         raise FileNotFoundError(f"Lab configuration was not found: {path}. Run 'lab.sh init' first.")
@@ -117,7 +121,7 @@ def load_config(path: Path) -> LabConfig:
     operator = _mapping(root.get("operator"), "operator")
     public_key = Path(_non_empty(operator.get("public_key"), "operator.public_key")).expanduser()
     telegram_env = Path(str(operator.get("telegram_env") or "~/.config/ckc-lab/telegram.env")).expanduser()
-    performance_cpu_khz = int(runtime.get("performance_cpu_khz", 2_000_000))
+    performance_cpu_khz = int(runtime.get("performance_cpu_khz", default_performance_cpu_khz(topology)))
     if performance_cpu_khz < 0:
         raise ValueError("runtime.performance_cpu_khz must be zero or a positive integer")
     network = root.get("network") or {}
@@ -258,7 +262,10 @@ def init_command(args: argparse.Namespace) -> int:
         lab_root = prompt("Installed lab root", lab_root)
         public_key = prompt("Operator SSH public key", public_key)
         telegram_env = prompt("Optional Telegram environment file", telegram_env)
-        performance_cpu_khz = int(prompt("Experiment CPU frequency in kHz (0 disables tuning)", str(performance_cpu_khz)))
+        frequency = default_performance_cpu_khz(topology) if performance_cpu_khz is None else performance_cpu_khz
+        performance_cpu_khz = int(prompt("Lab CPU frequency in kHz (0 keeps the system policy)", str(frequency)))
+    if performance_cpu_khz is None:
+        performance_cpu_khz = default_performance_cpu_khz(topology)
     if not lab_address:
         lab_address = default_lab_address(host)
     controller_roles = ["controller", "k3s-server", "services"]
@@ -315,9 +322,10 @@ def print_plan(config: LabConfig) -> None:
         print(f"  roles:        {', '.join(node.roles)}")
     print(f"  runtime user: {config.runtime_user}")
     print(f"  lab root:     {config.lab_root}")
-    frequency = "disabled" if config.performance_cpu_khz == 0 else f"{config.performance_cpu_khz} kHz"
-    print(f"  experiment CPU: {frequency}")
+    frequency = "system policy" if config.performance_cpu_khz == 0 else f"{config.performance_cpu_khz} kHz"
+    print(f"  controller CPU during measurements: {frequency}")
     if config.split:
+        print(f"  worker CPU at boot: {frequency}")
         print(f"  application link: {config.application_link}")
 
 
@@ -700,7 +708,7 @@ def setup_command(args: argparse.Namespace) -> int:
             admin_user=getpass.getuser(), lab_address="", runtime_user="ckc-lab",
             lab_root="/opt/ckc-lab", public_key=str(default_public_key()),
             telegram_env=str(Path.home() / ".config/ckc-lab/telegram.env"),
-            performance_cpu_khz=2_000_000,
+            performance_cpu_khz=None,
             topology="single-host", application_host="", application_admin_user=getpass.getuser(),
             application_lab_address="", application_k3s_name="", application_link="lan",
         )
@@ -723,7 +731,7 @@ def parser() -> argparse.ArgumentParser:
     initialize.add_argument("--lab-root", default="/opt/ckc-lab")
     initialize.add_argument("--public-key", default=str(default_public_key()))
     initialize.add_argument("--telegram-env", default=str(Path.home() / ".config/ckc-lab/telegram.env"))
-    initialize.add_argument("--performance-cpu-khz", type=int, default=2_000_000)
+    initialize.add_argument("--performance-cpu-khz", type=int)
     initialize.add_argument("--topology", choices=("single-host", "split-application"), default="single-host")
     initialize.add_argument("--application-host", default="")
     initialize.add_argument("--application-admin-user", default=getpass.getuser())

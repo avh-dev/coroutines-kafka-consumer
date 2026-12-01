@@ -75,13 +75,17 @@ class ManagedExperimentTest(unittest.TestCase):
                 result = self.manager.run()
         return popen, result, output.getvalue()
 
-    def test_unit_wraps_the_run_in_cpu_acquire_and_release(self) -> None:
+    def test_unit_retains_a_locked_cpu_restore_fallback(self) -> None:
         unit = UNIT.read_text(encoding="utf-8")
 
-        self.assertIn("ExecStartPre=@LAB_ROOT@/libexec/cluster-performance-acquire.sh", unit)
+        self.assertNotIn("cluster-performance-acquire.sh", unit)
         self.assertIn("ExecStart=@LAB_ROOT@/libexec/experiment-service.py run", unit)
         self.assertIn("ExecStopPost=-@LAB_ROOT@/libexec/quiesce-application.sh --timeout-seconds 30", unit)
-        self.assertIn("ExecStopPost=@LAB_ROOT@/libexec/cluster-performance-release.sh", unit)
+        self.assertIn(
+            "ExecStopPost=/usr/bin/flock --nonblock --conflict-exit-code 0 @LAB_ROOT@/state/experiment/runner.lock "
+            "@LAB_ROOT@/libexec/cluster-performance-release.sh",
+            unit,
+        )
         self.assertIn("ExecStopPost=@LAB_ROOT@/libexec/experiment-service.py finalize", unit)
         self.assertIn("KillSignal=SIGINT", unit)
         self.assertIn("KillMode=mixed", unit)
@@ -132,8 +136,7 @@ class ManagedExperimentTest(unittest.TestCase):
 
         self.assertEqual(0, result)
         self.assertEqual([str(path) for path in self.paths], [call.args[0][1] for call in popen.call_args_list])
-        self.assertEqual("0", popen.call_args_list[0].kwargs["env"]["CKC_EXPERIMENT_REACQUIRE_CPU"])
-        self.assertEqual("1", popen.call_args_list[1].kwargs["env"]["CKC_EXPERIMENT_REACQUIRE_CPU"])
+        self.assertEqual(popen.call_args_list[0].kwargs["env"], popen.call_args_list[1].kwargs["env"])
         self.assertLess(output.index("baseline.yaml succeeded"), output.index("ckc.yaml starting"))
         queue = self.queue()
         self.assertEqual("succeeded", queue["status"])

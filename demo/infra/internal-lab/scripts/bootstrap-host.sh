@@ -11,7 +11,7 @@ RUNTIME_USER=""
 LAB_ROOT=""
 NODE_IP=""
 AUTHORIZED_KEY_FILES=()
-PERFORMANCE_CPU_KHZ="2000000"
+PERFORMANCE_CPU_KHZ=""
 NODE_ROLE="server"
 NODE_NAME=""
 SERVER_ADDRESS=""
@@ -45,6 +45,12 @@ fi
 if [[ ! "${NODE_IP}" =~ ^[A-Za-z0-9._:-]+$ ]]; then
   echo "Invalid node address: ${NODE_IP}" >&2
   exit 1
+fi
+if [[ -z "${PERFORMANCE_CPU_KHZ}" ]]; then
+  PERFORMANCE_CPU_KHZ=0
+  if [[ "${NODE_ROLE}" == "agent" ]]; then
+    PERFORMANCE_CPU_KHZ=2000000
+  fi
 fi
 if [[ ! "${PERFORMANCE_CPU_KHZ}" =~ ^[0-9]+$ ]]; then
   echo "Performance CPU frequency must be a non-negative integer in kHz: ${PERFORMANCE_CPU_KHZ}" >&2
@@ -323,13 +329,12 @@ if [[ -e "${STATE_FILE}" ]]; then
   exit 1
 fi
 if [[ "${PERFORMANCE_CPU_KHZ}" -eq 0 ]]; then
-  printf 'disabled\n' > "${STATE_FILE}"
   exit 0
 fi
 policies=(/sys/devices/system/cpu/cpufreq/policy*)
 if [[ ! -e "${policies[0]}" ]]; then
-  printf 'unavailable\n' > "${STATE_FILE}"
-  exit 0
+  echo "CPU frequency policies are unavailable on this host." >&2
+  exit 1
 fi
 temporary="${STATE_FILE}.tmp"
 : > "${temporary}"
@@ -358,6 +363,11 @@ for policy in "${policies[@]}"; do
   printf '%s\n' "${hardware_minimum}" > "${policy}/scaling_min_freq"
   printf '%s\n' "${PERFORMANCE_CPU_KHZ}" > "${policy}/scaling_max_freq"
   printf '%s\n' "${PERFORMANCE_CPU_KHZ}" > "${policy}/scaling_min_freq"
+  if [[ "$(<"${policy}/scaling_min_freq")" -ne "${PERFORMANCE_CPU_KHZ}" ||
+        "$(<"${policy}/scaling_max_freq")" -ne "${PERFORMANCE_CPU_KHZ}" ]]; then
+    echo "Could not set both limits for ${policy} to ${PERFORMANCE_CPU_KHZ} kHz." >&2
+    false
+  fi
 done
 trap - ERR
 echo "CKC CPU performance lease acquired at ${PERFORMANCE_CPU_KHZ} kHz."
@@ -395,14 +405,37 @@ rm -f "${STATE_FILE}"
 echo "CKC CPU performance lease released and the previous policy restored."
 EOF
 chmod 0755 /usr/local/libexec/ckc-lab/cpu-performance-release
+CPU_SUDO_COMMANDS=""
+if [[ "${NODE_ROLE}" == "server" ]]; then
+  CPU_SUDO_COMMANDS=', /usr/local/libexec/ckc-lab/cpu-performance-acquire "", /usr/local/libexec/ckc-lab/cpu-performance-release ""'
+fi
 cat > /etc/sudoers.d/ckc-lab <<EOF
-${RUNTIME_USER} ALL=(root) NOPASSWD: /usr/local/libexec/ckc-lab/import-k3s-images "", /usr/local/libexec/ckc-lab/import-k3s-images --check, /usr/local/libexec/ckc-lab/cpu-performance-acquire "", /usr/local/libexec/ckc-lab/cpu-performance-release ""
+${RUNTIME_USER} ALL=(root) NOPASSWD: /usr/local/libexec/ckc-lab/import-k3s-images "", /usr/local/libexec/ckc-lab/import-k3s-images --check${CPU_SUDO_COMMANDS}
 EOF
 chmod 0440 /etc/sudoers.d/ckc-lab
 visudo -cf /etc/sudoers.d/ckc-lab >/dev/null
 
 if [[ "${NODE_ROLE}" == "server" ]]; then
   setcap cap_net_admin,cap_net_raw=eip "$(command -v tcpdump)"
+else
+  cat > /etc/systemd/system/ckc-worker-cpu.service <<'EOF'
+[Unit]
+Description=CKC dedicated worker CPU policy
+After=systemd-modules-load.service
+Before=k3s-agent.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/ckc-lab/cpu-performance-acquire
+ExecStopPost=/usr/local/libexec/ckc-lab/cpu-performance-release
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable ckc-worker-cpu.service
+  systemctl restart ckc-worker-cpu.service
 fi
 
 echo "Internal-lab host bootstrap is complete."

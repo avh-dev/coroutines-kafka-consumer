@@ -516,7 +516,7 @@ class ExperimentRunnerTest(unittest.TestCase):
             with (
                 patch.object(RUNNER, "run_one", side_effect=run_one),
                 patch.object(RUNNER, "prepare_experiment_runtime") as prepare_runtime,
-                patch.object(RUNNER, "change_performance_policy"),
+                patch.object(RUNNER, "change_performance_policy") as cpu,
                 patch.object(RUNNER, "notify") as notify,
             ):
                 summary = RUNNER.run_experiment(
@@ -530,6 +530,7 @@ class ExperimentRunnerTest(unittest.TestCase):
                 )
 
             self.assertEqual([1000, 2000], [call["base_tps"] for call in calls])
+            self.assertEqual(["acquire", "release"], [call.args[1] for call in cpu.call_args_list])
             prepare_runtime.assert_called_once()
             self.assertEqual("cluster", prepare_runtime.call_args.args[2]["LAB_KAFKA_TOPOLOGY"])
             self.assertEqual("3", prepare_runtime.call_args.args[2]["LAB_KAFKA_BROKER_COUNT"])
@@ -567,7 +568,7 @@ class ExperimentRunnerTest(unittest.TestCase):
             "chaos_steps": [{"type": "service_crash", "target": "redis"}],
         }))
 
-    def test_application_is_quiesced_before_audit_analysis_starts(self) -> None:
+    def test_each_experiment_restores_cpu_and_quiesces_application_before_analysis(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repository = Path(__file__).resolve().parents[4]
@@ -580,8 +581,9 @@ class ExperimentRunnerTest(unittest.TestCase):
             events: list[str] = []
 
             def run_one(*args, **_kwargs):
+                events.append("load and drain")
                 target = args[4]
-                run_dir = root / "runs/run-a"
+                run_dir = root / "runs" / f"run-{events.count('load and drain')}"
                 audit_dir = run_dir / "audit"
                 audit_dir.mkdir(parents=True)
                 (audit_dir / "audit-run-a.log").write_text("P|1|0|1|1|1|order-a\n", encoding="utf-8")
@@ -601,13 +603,13 @@ class ExperimentRunnerTest(unittest.TestCase):
                 return {"status": "clean", "application_state": "stopped (0 replicas)"}
 
             def analyze(*_args, **_kwargs):
-                self.assertEqual(["quiesce", "release"], events)
+                self.assertEqual(["release", "quiesce"], events[-2:])
                 events.append("analyze")
                 return {"exit_code": 0}
 
             with (
                 patch.object(RUNNER, "run_one", side_effect=run_one),
-                patch.object(RUNNER, "prepare_experiment_runtime"),
+                patch.object(RUNNER, "prepare_experiment_runtime", side_effect=lambda *_: events.append("warm-up")),
                 patch.object(RUNNER, "ensure_application_quiesced", side_effect=quiesce),
                 patch.object(
                     RUNNER,
@@ -617,18 +619,13 @@ class ExperimentRunnerTest(unittest.TestCase):
                 patch.object(RUNNER, "analyze_one", side_effect=analyze),
                 patch.object(RUNNER, "notify"),
             ):
-                summary = RUNNER.run_experiment(
-                    experiment,
-                    root / "run-target.sh",
-                    root,
-                    root / "results",
-                    "set-a",
-                    {},
-                    None,
-                )
+                for index in range(2):
+                    summary = RUNNER.run_experiment(
+                        experiment, root / "run-target.sh", root, root / f"results-{index}", "set-a", {}, None,
+                    )
+                    self.assertEqual(0, summary["exit_code"])
 
-            self.assertEqual(["quiesce", "release", "analyze"], events)
-            self.assertEqual(0, summary["exit_code"])
+            self.assertEqual(["acquire", "warm-up", "load and drain", "release", "quiesce", "analyze"] * 2, events)
 
     def test_warmup_qualification_failure_overrides_successful_load_execution(self) -> None:
         repository = Path(__file__).resolve().parents[4]
@@ -665,6 +662,31 @@ class ExperimentRunnerTest(unittest.TestCase):
                 self.assertEqual("failed", target["run_status"]["status"])
                 self.assertEqual(1, target["exit_code"])
 
+    def test_interrupted_target_restores_cpu_and_skips_audit_analysis(self) -> None:
+        repository = Path(__file__).resolve().parents[4]
+        experiment = repository / "demo/infra/experiments/smoke.yaml"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = {
+                "target": "baseline", "resolved_test_path": str(experiment),
+                "exit_code": 130, "interrupted": True,
+            }
+            with (
+                patch.object(RUNNER, "run_one", return_value=result) as target,
+                patch.object(RUNNER, "prepare_experiment_runtime"),
+                patch.object(RUNNER, "change_performance_policy") as cpu,
+                patch.object(RUNNER, "analyze_one") as analyze,
+                patch.object(RUNNER, "notify"),
+            ):
+                summary = RUNNER.run_experiment(
+                    experiment, root / "run-target.sh", root, root / "results", "set-a", {}, None,
+                )
+
+        target.assert_called_once()
+        analyze.assert_not_called()
+        self.assertEqual(["acquire", "release"], [call.args[1] for call in cpu.call_args_list])
+        self.assertTrue(summary["cancelled"])
+
     def test_failed_application_quiesce_aborts_before_audit_analysis(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -693,6 +715,7 @@ class ExperimentRunnerTest(unittest.TestCase):
             with (
                 patch.object(RUNNER, "run_one", side_effect=run_one),
                 patch.object(RUNNER, "prepare_experiment_runtime"),
+                patch.object(RUNNER, "change_performance_policy"),
                 patch.object(RUNNER, "ensure_application_quiesced", return_value={
                     "status": "incomplete", "application_state": "cleanup incomplete", "error": "pod remains"
                 }),
@@ -730,6 +753,7 @@ class ExperimentRunnerTest(unittest.TestCase):
             with (
                 patch.object(RUNNER, "run_one", return_value=failed) as run_one,
                 patch.object(RUNNER, "prepare_experiment_runtime"),
+                patch.object(RUNNER, "change_performance_policy") as cpu,
                 patch.object(RUNNER, "notify"),
             ):
                 with self.assertRaisesRegex(RuntimeError, "failed during preparation"):
@@ -744,6 +768,7 @@ class ExperimentRunnerTest(unittest.TestCase):
                     )
 
             run_one.assert_called_once()
+            self.assertEqual(["acquire", "release"], [call.args[1] for call in cpu.call_args_list])
 
 
 if __name__ == "__main__":
