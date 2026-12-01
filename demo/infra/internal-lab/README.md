@@ -292,12 +292,35 @@ shutdown, completion, interruption, and failure are explicit states. The same
 document is included under `progress` by `status --json` and remains available
 after the service exits.
 
-The managed user service acquires the configured CPU policy on every configured
-node immediately before
-the run and restores the exact previous minimum, maximum, and governor in
-`ExecStopPost` after success, failure, or an explicit stop. The default experiment
-frequency is 2,000,000 kHz; set `runtime.performance_cpu_khz: 0` in `lab.yaml` to
-disable tuning. Turbo state is never modified.
+The experiment runner saves the controller's CPU minimum, maximum, and governor
+before warm-up. It applies the configured frequency through load and consumer drain,
+then restores the original policy before audit analysis. Each experiment in a queue
+gets its own cycle. Cancellation and failures also restore the controller policy.
+The managed service retries restoration on shutdown if the runner was killed.
+
+On a dedicated worker, the system service `ckc-worker-cpu.service` applies
+the configured frequency at bootstrap and at each boot. The k3s agent starts only
+after the CPU service succeeds and stops if the CPU service stops. After fixing a
+CPU service failure, run `sudo systemctl start k3s-agent.service` on the worker
+to retry the CPU policy and rejoin the cluster.
+Single-host labs default to the system policy. Split labs default to 2,000,000 kHz.
+Set `runtime.performance_cpu_khz: 0` in `lab.yaml` to use the system policy
+on all nodes. The CPU helpers leave turbo settings intact.
+
+To upgrade an existing split lab, wait for the queue to finish and run
+`lab bootstrap` followed by `lab up` from the checkout. Bootstrap restarts the
+worker's k3s agent to apply the service dependency. Verify the worker service
+with `systemctl is-active ckc-worker-cpu.service` on the worker. Compare
+`scaling_min_freq`, `scaling_max_freq`, and `scaling_governor` under
+`/sys/devices/system/cpu/cpufreq/policy*/` on both hosts before and during load.
+At the start of audit analysis, the controller should match its pre-run values
+and the worker should still show the configured frequency. For the cancellation
+check, start a separate run and use `lab experiment stop` during load, then
+compare both hosts again. Follow the run with `lab experiment logs -f`.
+If controller restoration fails, the runner records the reason in the run
+result. For a managed run, `lab experiment status` shows the final restoration
+outcome and the errors from both attempts when applicable. A failed retry marks
+the queue as failed.
 
 ### Clock synchronization and cross-node E2E evidence
 

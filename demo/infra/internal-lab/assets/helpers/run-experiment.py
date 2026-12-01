@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -77,6 +78,7 @@ STOP_REQUESTED = threading.Event()
 FAILURE_NOTIFICATION_CONTEXT: dict[str, Any] = {}
 PROGRESS_WRITER: ProgressWriter | None = None
 TARGET_PROCESS_ACTIVE = False
+CPU_POLICY_CHANGE_ACTIVE = False
 EXPERIMENT_LOCK = None
 
 
@@ -107,8 +109,10 @@ def update_progress(
 
 
 def request_managed_stop(_signum: int, _frame: object) -> None:
+    if STOP_REQUESTED.is_set():
+        return
     STOP_REQUESTED.set()
-    if not TARGET_PROCESS_ACTIVE and FAILURE_NOTIFICATION_CONTEXT:
+    if not (TARGET_PROCESS_ACTIVE or CPU_POLICY_CHANGE_ACTIVE) and FAILURE_NOTIFICATION_CONTEXT:
         raise InterruptedError("experiment cancelled by user request")
 
 
@@ -898,6 +902,8 @@ def run_one(
     status = run_status(run_dir)
     child_exit_code = int(process.returncode or 0)
     interrupted = stop_requested or status.get("status") == "interrupted" or child_exit_code == 130
+    if interrupted:
+        STOP_REQUESTED.set()
     exit_code = 130 if stop_requested else int(status.get("exit_code", child_exit_code))
     result = {
         "name": name,
@@ -941,15 +947,45 @@ def has_audit_input(audit_dir_value: str) -> bool:
 
 
 def change_performance_policy(lab_root: Path, action: str) -> None:
+    global CPU_POLICY_CHANGE_ACTIVE
     helper = lab_root / "libexec" / f"cluster-performance-{action}.sh"
-    if not helper.is_file():
-        raise FileNotFoundError(f"CPU performance helper was not found: {helper}")
-    completed = subprocess.run([str(helper)], text=True, capture_output=True, check=False)
+    # Let the helper finish its sysfs transaction when the runner is cancelled.
+    CPU_POLICY_CHANGE_ACTIVE = True
+    try:
+        if not helper.is_file():
+            raise FileNotFoundError(f"CPU performance helper was not found: {helper}")
+        completed = subprocess.run([str(helper)], text=True, capture_output=True, start_new_session=True)
+    finally:
+        CPU_POLICY_CHANGE_ACTIVE = False
     if completed.stdout:
-        print(completed.stdout, end="" if completed.stdout.endswith("\n") else "\n")
+        print(completed.stdout, end="" if completed.stdout.endswith("\n") else "\n", flush=True)
     if completed.returncode:
         detail = (completed.stderr or completed.stdout or f"exit {completed.returncode}").strip()
         raise RuntimeError(f"CPU performance policy {action} failed: {detail}")
+
+
+@contextmanager
+def measurement_cpu_policy(lab_root: Path):
+    FAILURE_NOTIFICATION_CONTEXT.pop("cpu_restoration", None)
+    update_progress("preparing_experiment", "acquiring measurement CPU policy", target=None, details=None)
+    try:
+        change_performance_policy(lab_root, "acquire")
+        if STOP_REQUESTED.is_set():
+            raise InterruptedError("experiment cancelled by user request")
+        yield
+    finally:
+        try:
+            try:
+                change_performance_policy(lab_root, "release")
+            except InterruptedError:
+                # Retry if a stop arrives before the helper starts.
+                change_performance_policy(lab_root, "release")
+        except (OSError, RuntimeError) as error:
+            FAILURE_NOTIFICATION_CONTEXT["cpu_restoration"] = {"status": "failed", "error": str(error)}
+            print(f"Controller CPU restoration failed: {error}", file=sys.stderr, flush=True)
+            raise
+        else:
+            FAILURE_NOTIFICATION_CONTEXT["cpu_restoration"] = {"status": "restored"}
 
 
 def create_experiment_result_dir(result_root: Path) -> Path:
@@ -1157,78 +1193,79 @@ def run_experiment(
         description = experiment.get("description")
         if description:
             log_file.write(f"description: {description}\n")
-        prepare_experiment_runtime(
-            lab_root,
-            experiment_name,
-            experiment_env,
-            log_file,
-            hook,
-            log_dir,
-        )
-        kafka_restart_expected = False
-        for index, target in enumerate(targets, start=1):
-            resolved_target = resolved_experiment.targets[index - 1]
-            materialized_target = materialized_targets[index - 1] if materialized_targets else None
-            target_definition = resolved_target.test.definition
-            target_base_tps = target_definition["load_test"].get("base_tps", base_tps)
-            target_resolved_test_path = (
-                materialized_target.definition_path
-                if materialized_target
-                else log_dir / f"{experiment_path.stem}-{resolved_target.id}-resolved-test.yaml"
-            )
-            if materialized_target is None:
-                write_resolved_test(target_resolved_test_path, target_definition)
-            target_run = merge_target_defaults(defaults, target)
-            target_run.update(
-                {
-                    "test_definition": resolved_target.test.source_name,
-                    "resolved_test_path": str(target_resolved_test_path),
-                    "base_tps": int(target_base_tps),
-                    "run_annotation_label": annotation_labels[index - 1],
-                    **({
-                        "consumer_profiles_path": str(
-                            materialized_target.definition_path.parents[1] / "implementation-profiles.yaml"
-                        ),
-                        "deployment_plan_path": str(materialized_target.deployment_plan_path),
-                    } if materialized_target else {}),
-                }
-            )
-            target_experiment_env = dict(experiment_env)
-            target_kafka = (target.get("lab") or {}).get("kafka") or {}
-            target_transport = target_kafka.get("transport")
-            if target_transport:
-                target_experiment_env["LAB_KAFKA_TRANSPORT"] = str(target_transport)
-            target_experiment_env.pop(KAFKA_CHAOS_RESTART_ENV, None)
-            if kafka_restart_expected:
-                target_experiment_env[KAFKA_CHAOS_RESTART_ENV] = "true"
-            result = run_one(
-                target_runner,
+        with measurement_cpu_policy(lab_root):
+            prepare_experiment_runtime(
                 lab_root,
-                defaults,
-                target_experiment_env,
-                target_run,
-                index,
-                len(targets),
                 experiment_name,
+                experiment_env,
                 log_file,
                 hook,
                 log_dir,
             )
-            if warmup_scale_up.qualification_requested(target_definition):
-                result["verify_warmup_scale_up"] = True
-                if result["exit_code"] == 0 and not has_audit_input(result["audit_dir"]):
-                    result["exit_code"] = 1
-                    result["run_status"] = dict(result.get("run_status") or {}, status="failed", exit_code=1)
-                    print(f"{result['name']}: required warm-up audit input is missing.", file=sys.stderr)
-            results.append(result)
-            if result["interrupted"]:
-                break
-            if result.get("preparation_failed"):
-                raise RuntimeError(
-                    f"Experiment target {result['name']!r} failed during preparation with "
-                    f"exit code {result['exit_code']}; remaining targets were not started"
+            kafka_restart_expected = False
+            for index, target in enumerate(targets, start=1):
+                resolved_target = resolved_experiment.targets[index - 1]
+                materialized_target = materialized_targets[index - 1] if materialized_targets else None
+                target_definition = resolved_target.test.definition
+                target_base_tps = target_definition["load_test"].get("base_tps", base_tps)
+                target_resolved_test_path = (
+                    materialized_target.definition_path
+                    if materialized_target
+                    else log_dir / f"{experiment_path.stem}-{resolved_target.id}-resolved-test.yaml"
                 )
-            kafka_restart_expected = target_restarts_kafka(target_definition)
+                if materialized_target is None:
+                    write_resolved_test(target_resolved_test_path, target_definition)
+                target_run = merge_target_defaults(defaults, target)
+                target_run.update(
+                    {
+                        "test_definition": resolved_target.test.source_name,
+                        "resolved_test_path": str(target_resolved_test_path),
+                        "base_tps": int(target_base_tps),
+                        "run_annotation_label": annotation_labels[index - 1],
+                        **({
+                            "consumer_profiles_path": str(
+                                materialized_target.definition_path.parents[1] / "implementation-profiles.yaml"
+                            ),
+                            "deployment_plan_path": str(materialized_target.deployment_plan_path),
+                        } if materialized_target else {}),
+                    }
+                )
+                target_experiment_env = dict(experiment_env)
+                target_kafka = (target.get("lab") or {}).get("kafka") or {}
+                target_transport = target_kafka.get("transport")
+                if target_transport:
+                    target_experiment_env["LAB_KAFKA_TRANSPORT"] = str(target_transport)
+                target_experiment_env.pop(KAFKA_CHAOS_RESTART_ENV, None)
+                if kafka_restart_expected:
+                    target_experiment_env[KAFKA_CHAOS_RESTART_ENV] = "true"
+                result = run_one(
+                    target_runner,
+                    lab_root,
+                    defaults,
+                    target_experiment_env,
+                    target_run,
+                    index,
+                    len(targets),
+                    experiment_name,
+                    log_file,
+                    hook,
+                    log_dir,
+                )
+                if warmup_scale_up.qualification_requested(target_definition):
+                    result["verify_warmup_scale_up"] = True
+                    if result["exit_code"] == 0 and not has_audit_input(result["audit_dir"]):
+                        result["exit_code"] = 1
+                        result["run_status"] = dict(result.get("run_status") or {}, status="failed", exit_code=1)
+                        print(f"{result['name']}: required warm-up audit input is missing.", file=sys.stderr)
+                results.append(result)
+                if result["interrupted"]:
+                    break
+                if result.get("preparation_failed"):
+                    raise RuntimeError(
+                        f"Experiment target {result['name']!r} failed during preparation with "
+                        f"exit code {result['exit_code']}; remaining targets were not started"
+                    )
+                kafka_restart_expected = target_restarts_kafka(target_definition)
 
         runs_exit_code = next((target["exit_code"] for target in results if target["exit_code"] != 0), 0)
         auditable_runs = [
@@ -1238,7 +1275,7 @@ def run_experiment(
             and result["env"].get("AUDIT_LOG_ENABLED", "true") == "true"
             and has_audit_input(str(result["audit_dir"]))
         ]
-        cancelled = any(result.get("interrupted") for result in results)
+        cancelled = STOP_REQUESTED.is_set() or any(result.get("interrupted") for result in results)
         if not cancelled:
             update_progress("stopping_applications", "stopping application workloads", target=None, details=None)
             application_cleanup = ensure_application_quiesced(FAILURE_NOTIFICATION_CONTEXT, lab_root)
@@ -1247,8 +1284,6 @@ def run_experiment(
                     "Application workloads could not be stopped before audit analysis: "
                     f"{application_cleanup.get('error') or application_cleanup.get('application_state')}"
                 )
-            update_progress("releasing_performance", "releasing measurement CPU policy", target=None, details=None)
-            change_performance_policy(lab_root, "release")
             notify(hook, "measurements_finished", {"experiment": experiment_name, "runs": len(results), "auditable_runs": len(auditable_runs)}, log_dir)
         if auditable_runs and not cancelled:
             worker_count = audit_analysis_workers(len(auditable_runs))
@@ -1337,7 +1372,7 @@ def run_experiment(
         },
         "analysis": analysis_results,
         "exit_code": exit_code,
-        "cancelled": any(result.get("interrupted") for result in results),
+        "cancelled": cancelled,
     }
     return summary
 
@@ -1390,15 +1425,21 @@ def finalize_cancellation(
 ) -> dict[str, Any]:
     cleanup = ensure_application_quiesced(context, lab_root, timeout_seconds=30)
     log_dir = Path(context["log_dir"])
+    cpu_restoration = context.get("cpu_restoration")
+    restoration_failed = cpu_restoration and cpu_restoration["status"] == "failed"
+    exit_code = 1 if restoration_failed else 130
+    status = "failed" if restoration_failed else "cancelled"
     document = {
         "experiment_set_id": context.get("experiment_set_id"),
         "experiment": context.get("experiment"),
-        "status": "cancelled",
-        "exit_code": 130,
+        "status": status,
+        "exit_code": exit_code,
         "cancelled_at": datetime.now(timezone.utc).isoformat(),
         "experiments": summaries or context.get("summaries") or [],
         "application_cleanup": cleanup,
     }
+    if cpu_restoration:
+        document["cpu_restoration"] = cpu_restoration
     (log_dir / "cancelled.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     if not context.get("terminal_sent"):
         notify(
@@ -1414,11 +1455,15 @@ def finalize_cancellation(
         )
         context["terminal_sent"] = True
     update_progress(
-        "cancelled",
+        status,
         "experiment cancelled",
-        status="cancelled",
+        status=status,
         target=None,
-        details={"exit_code": 130, "cleanup_status": cleanup["status"]},
+        details={
+            "exit_code": exit_code,
+            "cleanup_status": cleanup["status"],
+            **({"cpu_restoration": cpu_restoration} if cpu_restoration else {}),
+        },
     )
     return document
 
@@ -1474,13 +1519,8 @@ def run_main() -> int:
     })
     update_progress("preparing_experiment", "preparing experiment", target=None, details=None)
     if STOP_REQUESTED.is_set():
-        finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)
-        return 130
-    reacquire_cpu = os.environ.get("CKC_EXPERIMENT_REACQUIRE_CPU") == "1"
-    for experiment_index, experiment_path in enumerate(selected):
-        if experiment_index or reacquire_cpu:
-            update_progress("preparing_experiment", "acquiring measurement CPU policy", target=None, details=None)
-            change_performance_policy(lab_root, "acquire")
+        return finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)["exit_code"]
+    for experiment_path in selected:
         FAILURE_NOTIFICATION_CONTEXT.pop("application_cleanup", None)
         summary = run_experiment(
             experiment_path,
@@ -1496,8 +1536,7 @@ def run_main() -> int:
             break
 
     if STOP_REQUESTED.is_set() or any(summary_interrupted(summary) for summary in summaries):
-        finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)
-        return 130
+        return finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)["exit_code"]
 
     update_progress("stopping_applications", "stopping application workloads", target=None, details=None)
     application_cleanup = ensure_application_quiesced(FAILURE_NOTIFICATION_CONTEXT, lab_root)
@@ -1648,8 +1687,7 @@ def main() -> int:
     except BaseException as error:
         context = FAILURE_NOTIFICATION_CONTEXT
         if STOP_REQUESTED.is_set() and context:
-            finalize_cancellation(context, Path(context["lab_root"]))
-            return 130
+            return finalize_cancellation(context, Path(context["lab_root"]))["exit_code"]
         if context and not context.get("terminal_sent"):
             cleanup = ensure_application_quiesced(context, Path(context["lab_root"]))
             notify(
@@ -1670,7 +1708,10 @@ def main() -> int:
             "interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "failed",
             "experiment interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "experiment failed",
             status="interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "failed",
-            details={"error": str(error)[:1000]},
+            details={
+                "error": str(error)[:1000],
+                **({"cpu_restoration": context["cpu_restoration"]} if "cpu_restoration" in context else {}),
+            },
         )
         raise
     finally:
