@@ -159,16 +159,18 @@ else
 fi
 
 LAB_ROOT="${LAB_ROOT}" LAB_NODE_IP="${LAB_NODE_IP}" LAB_HOST="${LAB_HOST}" LAB_KAFKA_SECURITY_PROTOCOL="${LAB_KAFKA_SECURITY_PROTOCOL}" LAB_KAFKA_TLS_PROTOCOLS="${LAB_KAFKA_TLS_PROTOCOLS:-TLSv1.3}" docker compose -p ckc-internal-lab -f "${COMPOSE_DIR}/docker-compose.host-services.yml" up -d --wait --wait-timeout 240 --remove-orphans ${KAFKA_SERVICES} redis fluent-bit loki grafana process-exporter
-if [ "${LAB_KAFKA_IMPLEMENTATION}" = "apache-kafka" ] && [ "${LAB_KAFKA_TOPOLOGY}" = "single" ]; then
-  docker restart ckc-perf-kafka >/dev/null
-fi
 if [ "${LAB_KAFKA_IMPLEMENTATION}" = "apache-kafka" ]; then
+  # Compose can reuse brokers when only the bind-mounted agent or properties changed.
+  docker restart ${KAFKA_CONTAINERS} >/dev/null
   KAFKA_METRICS_PORTS="9414"
   [ "${LAB_KAFKA_TOPOLOGY}" = "cluster" ] && KAFKA_METRICS_PORTS="9414 9415 9416"
   for port in ${KAFKA_METRICS_PORTS}; do
     if ! timeout 45 sh -c "until curl -fsS 'http://127.0.0.1:${port}/prometheus' >/dev/null 2>&1; do sleep 2; done"; then
       echo "Kafka Thread Stats agent endpoint did not become ready on port ${port}." >&2
-      for container in ${KAFKA_CONTAINERS}; do docker logs --tail 80 "${container}" >&2 || true; done
+      for container in ${KAFKA_CONTAINERS}; do
+        docker logs --since 5m "${container}" 2>&1 | grep -F 'Thread Stats agent' | tail -10 >&2
+        docker logs --tail 80 "${container}" >&2 || true
+      done
       exit 1
     fi
   done
