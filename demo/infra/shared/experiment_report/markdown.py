@@ -1244,7 +1244,16 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         if not hpa.get("enabled"):
             return "Static replicas"
         hot_pod = hpa.get("hot_pod_cpu") or hpa.get("hotPodCpu") or {}
-        kind = "KEDA (CPU average + hot-pod guard)" if hot_pod.get("enabled") else "HPA (CPU)"
+        kind = "HPA (CPU)"
+        if hot_pod.get("enabled"):
+            if (
+                hot_pod.get("source") == "thread_stats_excluding_jit"
+                and hot_pod.get("strategy") == "replica_demand"
+                and hot_pod.get("replace_cpu_trigger")
+            ):
+                kind = "KEDA (Thread Stats CPU excluding JIT)"
+            else:
+                kind = "KEDA (CPU average + hot-pod guard)"
         minimum = hpa.get("min_replicas", hpa.get("minReplicas"))
         maximum = hpa.get("max_replicas", hpa.get("maxReplicas"))
         return f"{kind}, {number(minimum, 0)}–{number(maximum, 0)} pods"

@@ -1317,6 +1317,13 @@ def analyze_experiment(
             if isinstance(configured_target, dict) and isinstance(configured_target.get("application"), dict)
             else {}
         )
+        resolved_application = resolved_targets.get(report_target_name, {}).get("application") or configured_application
+        configured_hpa = resolved_application.get("hpa") or {}
+        if configured_hpa.get("hot_pod_cpu"):
+            target_configuration["hpa"] = {
+                **target_configuration["hpa"],
+                **configured_hpa,
+            }
         configured_lab = configured_target.get("lab") if isinstance(configured_target, dict) else {}
         configured_kafka = configured_lab.get("kafka") if isinstance(configured_lab, dict) else {}
         observed_kafka = environment_evidence.get("kafka")

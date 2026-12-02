@@ -884,7 +884,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual(12, hpa["spec"]["maxReplicas"])
         self.assertEqual(75, hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"])
 
-    def test_hourly_qualification_guards_ckc_against_a_sustained_hot_pod(self) -> None:
+    def test_hourly_qualification_scales_ckc_using_thread_stats_without_jit(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-hourly-50k-tls-qualification.yaml"
         resolved = resolve_experiment_definition(source, environment="aws")
         root = Path(self.temp.name) / "hourly-qualification"
@@ -896,8 +896,6 @@ class DeploymentPlanTest(unittest.TestCase):
             [500, 500, 500],
             [topic["worker_concurrency"] for topic in plan["application"]["planner"]["topics"]],
         )
-        self.assertEqual(85, plan["application"]["configuration"]["hpa"]["target_cpu_utilization_percentage"])
-        self.assertEqual(12, plan["application"]["configuration"]["hpa"]["max_replicas"])
 
         manifests = render_project_manifests(plan, DeploymentBindings(
             run_id="hourly-ckc",
@@ -929,15 +927,17 @@ class DeploymentPlanTest(unittest.TestCase):
         scaler = next(item for item in manifests if item["kind"] == "ScaledObject")
         self.assertEqual(1, scaler["spec"]["minReplicaCount"])
         self.assertEqual(12, scaler["spec"]["maxReplicaCount"])
-        self.assertEqual("0", scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleUp"]["tolerance"])
-        cpu, hot_pod = scaler["spec"]["triggers"]
-        self.assertEqual(("cpu", "85"), (cpu["type"], cpu["metadata"]["value"]))
-        self.assertEqual(("prometheus", "Value"), (hot_pod["type"], hot_pod["metricType"]))
-        self.assertEqual("100", hot_pod["metadata"]["threshold"])
-        self.assertEqual("http://10.0.0.10:8428", hot_pod["metadata"]["serverAddress"])
-        self.assertIn("[30s]", hot_pod["metadata"]["query"])
-        self.assertIn("[2m:15s]", hot_pod["metadata"]["query"])
-        self.assertIn("/ 0.85", hot_pod["metadata"]["query"])
+        behavior = scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
+        self.assertEqual(300, behavior["scaleDown"]["stabilizationWindowSeconds"])
+        (thread_stats,) = scaler["spec"]["triggers"]
+        self.assertEqual(("prometheus", "AverageValue"), (thread_stats["type"], thread_stats["metricType"]))
+        self.assertEqual("0.7225", thread_stats["metadata"]["threshold"])
+        self.assertEqual("http://10.0.0.10:8428", thread_stats["metadata"]["serverAddress"])
+        self.assertEqual(
+            'avg_over_time((sum (rate(thread_stats_cpu_seconds_total'
+            '{namespace="ckc-app", pod=~"ckc-demo-.+", group!="native-jit"}[30s])))[1m:15s])',
+            thread_stats["metadata"]["query"],
+        )
 
     def test_thread_stats_replica_demand_excludes_jit_and_uses_requested_cpu(self) -> None:
         plan = {

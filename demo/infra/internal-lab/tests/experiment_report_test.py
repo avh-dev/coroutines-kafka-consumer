@@ -1359,6 +1359,24 @@ class ExperimentReportTest(unittest.TestCase):
             root = Path(directory)
             summary_path = self.fixture(root)
             summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            resolved_experiment = root / "resolved-experiment.yaml"
+            self.write_yaml(resolved_experiment, {
+                "targets": [{
+                    "name": "target-a",
+                    "application": {"hpa": {
+                        "enabled": True,
+                        "min_replicas": 1,
+                        "max_replicas": 12,
+                        "hot_pod_cpu": {
+                            "enabled": True,
+                            "source": "thread_stats_excluding_jit",
+                            "strategy": "replica_demand",
+                            "replace_cpu_trigger": True,
+                        },
+                    }},
+                }],
+            })
+            summary["resolved_experiment_path"] = str(resolved_experiment)
             run_dir = Path(summary["targets"][0]["run_dir"])
             revision = {"sha": "b" * 40, "branch": "test-branch"}
             summary["provenance"] = {"revision": revision}
@@ -1416,6 +1434,7 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual("target-a", report.targets[0].events[0]["target_name"])
             self.assertEqual([image], report.to_dict()["targets"][0]["provenance"]["images"])
             report_text = render_markdown(report)
+            self.assertIn("KEDA (Thread Stats CPU excluding JIT), 1–12 pods", report_text)
             self.assertIn("Experiment commit `bbbbbbbbbbbb` (test-branch)", report_text)
             self.assertIn("| demo | `aaaaaaaaaaaa` | `sha256:dddddddddddd` | `sha256:eeeeeeeeeeee` |", report_text)
             svg = svg_renderer.load_profile_svg(report)

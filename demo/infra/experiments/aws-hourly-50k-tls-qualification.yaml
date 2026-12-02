@@ -119,7 +119,7 @@ targets:
       batch: {partitions: 195, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
       telemetry: {partitions: 285, processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED}
 - name: ckc.hpa-1-12
-  annotation_label: CKC · fixed one worker · HPA with traffic warm-up · AWS TLS
+  annotation_label: CKC · fixed one worker · Thread Stats autoscaling with traffic warm-up · AWS TLS
   implementation: ckc
   lab: {kafka: {msk_instance_type: kafka.t3.small}}
   scheduling: {alignment: utc_hour, minimum_lead_time: 5m}
@@ -133,14 +133,17 @@ targets:
       enabled: true
       min_replicas: 1
       max_replicas: 12
-      target_cpu_utilization_percentage: 85
       scale_down_stabilization_window_seconds: 300
       hot_pod_cpu:
         enabled: true
-        threshold_percentage: 100
+        source: thread_stats_excluding_jit
+        strategy: replica_demand
+        replace_cpu_trigger: true
+        target_utilization_percentage: 85
         averaging_window: 30s
-        observation_window: 2m
+        observation_window: 1m
         query_step: 15s
+        aggregation: average
         polling_interval_seconds: 15
   runtime:
     env:

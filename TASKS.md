@@ -599,6 +599,7 @@
 | [INFRA-389](#infra-389) | Use registry image bindings during checkout target preparation. | DONE |
 | [INFRA-390](#infra-390) | Compare Spring on M7g and CKC with traffic warm-up on T3 in one hourly AWS 50k experiment. | DONE |
 | [INFRA-391](#infra-391) | Split the AWS Spring baseline load generator across two pods. | DONE |
+| [INFRA-392](#infra-392) | Scale AWS CKC by Thread Stats CPU excluding native JIT. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7536,3 +7537,12 @@ _Date: 2026-12-02_
 The 2 December Spring baseline averaged about 44.8k acknowledged messages/s on the plateau. Fleet telemetry dropped from 9.0k to 2.7k/s even with two producers. Kafka reported no producer buffer waits, throttling, retries, or send failures.
 Spring now runs two indexed load-generator pods at 25k TPS each with two dispatcher threads per pod. Keep 100 workers per shard to halve the planned rate and simulated state growth per worker. The two pods still generate one fleet of 10,000 keys and run on the existing support node.
 Keep CKC and the MSK configurations as before. Both the 97 AWS tests and 96 shared orchestration tests passed. The new publication rate still needs a live run.
+
+<a id="infra-392"></a>
+### INFRA-392 - Scale AWS CKC using Thread Stats
+
+_Date: 2026-12-02_
+
+Use one KEDA Prometheus AverageValue trigger on deployment-wide Thread Stats CPU, excluding `native-jit`, with the same 85% of CPU request target and 1–12 replicas.
+Average the summed 30-second CPU rates over one minute. Show the Thread Stats strategy in the comparison report.
+The archived AWS scrape has the `native-jit` group. Experiment validation and 481 unit tests passed. No workload was launched.
