@@ -43,6 +43,7 @@ from audit_windows import write_measurement_windows
 from result_bundle import collect as collect_evidence
 from result_bundle import finalize as finalize_artifacts
 from result_bundle import prepare as prepare_evidence
+from registry_images import check_checkout_launch
 
 try:
     import yaml
@@ -1479,6 +1480,7 @@ def run_main() -> int:
     args = parse_args()
     lab_root = Path(args.lab_root)
     EXPERIMENT_LOCK = acquire_experiment_lock(lab_root)
+    check_checkout_launch(lab_root)
     experiment_dir = Path(args.experiment_dir)
     result_root = Path(args.result_dir)
 
@@ -1521,6 +1523,7 @@ def run_main() -> int:
     if STOP_REQUESTED.is_set():
         return finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)["exit_code"]
     for experiment_path in selected:
+        check_checkout_launch(lab_root)
         FAILURE_NOTIFICATION_CONTEXT.pop("application_cleanup", None)
         summary = run_experiment(
             experiment_path,

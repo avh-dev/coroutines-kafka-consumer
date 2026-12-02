@@ -332,6 +332,8 @@ source "${LAB_ENV_PATH}"
 
 LAB_ROOT="${LAB_ROOT:-${DEFAULT_LAB_ROOT}}"
 if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+  CHECKOUT_HEAD="$(PYTHONPATH="${SCRIPT_DIR}/../assets/helpers" python3 -c \
+    'from checkout_git import clean_head; from pathlib import Path; import sys; print(clean_head(Path(sys.argv[1])))' "${REPO_ROOT}")"
   export KUBECONFIG="${LAB_ROOT}/config/kubeconfig"
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   if [[ ! -r "${KUBECONFIG}" ]]; then
@@ -453,13 +455,27 @@ REMOTE_PROBE="$(controller "
   if test -x '${LAB_ROOT}/bin/run-experiment.sh' && test -f '${LAB_ROOT}/thread-stats/thread-stats-agent.jar'; then printf 'complete'; else printf 'incomplete'; fi
 ")"
 K3S_IMAGE_CACHE_CURRENT=1
-if ! k3s_image_cache_is_current; then
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 ]] && ! k3s_image_cache_is_current; then
   K3S_IMAGE_CACHE_CURRENT=0
   echo "One or more required lab images are absent from the K3s cache; they will be re-imported."
 fi
 if [[ "${REMOTE_PROBE}" == active\|* ]]; then
   echo "A managed experiment is active on ${LAB_TARGET}; stop it before updating the lab." >&2
   exit 1
+fi
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+  (
+    cd "${REPO_ROOT}"
+    ./gradlew :ckc-demo:installDist :ckc-demo-stubs:installDist :ckc-demo-load-test:installDist :ckc-warmup:stageWarmupBrokerCli
+  )
+  PUBLISH_ARGS=(--repo "${REPO_ROOT}" --sha "${CHECKOUT_HEAD}")
+  if [[ "${FORCE_REBUILD}" -eq 1 ]]; then
+    PUBLISH_ARGS+=(--force)
+  fi
+  python3 "${SCRIPT_DIR}/../assets/helpers/registry_images.py" --root "${LAB_ROOT}" --node-ip "${LAB_NODE_IP}" publish \
+    "${PUBLISH_ARGS[@]}" "demo=${DEMO_FINGERPRINT}" "demo-stubs=${DEMO_STUBS_FINGERPRINT}" \
+    "load-test=${LOAD_TEST_FINGERPRINT}" "kafka-network-exporter=${KAFKA_NETWORK_EXPORTER_FINGERPRINT}" \
+    "warmup-kafka=${WARMUP_KAFKA_FINGERPRINT}"
 fi
 REMOTE_REDIS_ADDRESS="$(controller \
   'KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/config}" kubectl -n ckc-perf get endpoints ckc-external-redis -o jsonpath="{.subsets[*].addresses[*].ip}" 2>/dev/null || true')"
@@ -559,9 +575,9 @@ LAB_ROOT=${LAB_ROOT}
 LAB_TOPOLOGY=${LAB_TOPOLOGY}
 LAB_APPLICATION_LINK=${LAB_APPLICATION_LINK}
 LAB_APPLICATION_HOST=${LAB_APPLICATION_HOST}
-LAB_APPLICATION_TARGET=${LAB_APPLICATION_TARGET}
-LAB_APPLICATION_NODE_SELECTOR=${LAB_APPLICATION_NODE_SELECTOR}
-LAB_CONTROLLER_NODE_SELECTOR=${LAB_CONTROLLER_NODE_SELECTOR}
+LAB_APPLICATION_TARGET='${LAB_APPLICATION_TARGET}'
+LAB_APPLICATION_NODE_SELECTOR='${LAB_APPLICATION_NODE_SELECTOR}'
+LAB_CONTROLLER_NODE_SELECTOR='${LAB_CONTROLLER_NODE_SELECTOR}'
 EOF
 if ! controller "python3 -c 'import yaml' >/dev/null 2>&1 && command -v tcpdump >/dev/null 2>&1 && command -v tshark >/dev/null 2>&1"; then
   echo "Lab prerequisites are missing on ${LAB_TARGET}; run lab.sh bootstrap before lab.sh up." >&2
@@ -579,10 +595,10 @@ RUNTIME_TEST_ASSETS_CHANGED=0
 BASE_DEPLOY_CHANGED=0
 DEMO_DEPLOY_RESTARTED=0
 
-if [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current demo "${DEMO_FINGERPRINT}" || ! worker_image_is_current demo "${DEMO_FINGERPRINT}"; then
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 ]] && { [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current demo "${DEMO_FINGERPRINT}" || ! worker_image_is_current demo "${DEMO_FINGERPRINT}"; }; then
   DEMO_IMAGE_CHANGED=1
 fi
-if [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current demo-stubs "${DEMO_STUBS_FINGERPRINT}" || ! worker_image_is_current demo-stubs "${DEMO_STUBS_FINGERPRINT}"; then
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 ]] && { [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current demo-stubs "${DEMO_STUBS_FINGERPRINT}" || ! worker_image_is_current demo-stubs "${DEMO_STUBS_FINGERPRINT}"; }; then
   DEMO_STUBS_IMAGE_CHANGED=1
 fi
 if [[ "${FORCE_REBUILD}" -eq 1 ]] ||
@@ -591,13 +607,13 @@ if [[ "${FORCE_REBUILD}" -eq 1 ]] ||
   THREAD_STATS_AGENT_CHANGED=1
   BASE_DEPLOY_CHANGED=1
 fi
-if [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current load-test "${LOAD_TEST_FINGERPRINT}" || ! worker_image_is_current load-test "${LOAD_TEST_FINGERPRINT}"; then
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 ]] && { [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current load-test "${LOAD_TEST_FINGERPRINT}" || ! worker_image_is_current load-test "${LOAD_TEST_FINGERPRINT}"; }; then
   LOAD_TEST_IMAGE_CHANGED=1
 fi
-if [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current kafka-network-exporter "${KAFKA_NETWORK_EXPORTER_FINGERPRINT}" || ! worker_image_is_current kafka-network-exporter "${KAFKA_NETWORK_EXPORTER_FINGERPRINT}"; then
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 ]] && { [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current kafka-network-exporter "${KAFKA_NETWORK_EXPORTER_FINGERPRINT}" || ! worker_image_is_current kafka-network-exporter "${KAFKA_NETWORK_EXPORTER_FINGERPRINT}"; }; then
   KAFKA_NETWORK_EXPORTER_IMAGE_CHANGED=1
 fi
-if [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current warmup-kafka "${WARMUP_KAFKA_FINGERPRINT}" || ! worker_image_is_current warmup-kafka "${WARMUP_KAFKA_FINGERPRINT}"; then
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 ]] && { [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_image_is_current warmup-kafka "${WARMUP_KAFKA_FINGERPRINT}" || ! worker_image_is_current warmup-kafka "${WARMUP_KAFKA_FINGERPRINT}"; }; then
   WARMUP_KAFKA_IMAGE_CHANGED=1
 fi
 if [[ "${FORCE_REBUILD}" -eq 1 ]] || ! remote_fingerprint_matches "assets-sync" "${ASSETS_SYNC_FINGERPRINT}"; then
@@ -729,16 +745,20 @@ fi
 record_remote_fingerprint "update" "${UPDATE_FINGERPRINT}"
 
 echo "Internal lab is updated."
-echo "  demo image changed=${DEMO_IMAGE_CHANGED}"
-echo "  demo-stubs image changed=${DEMO_STUBS_IMAGE_CHANGED}"
 echo "  Thread Stats agent changed=${THREAD_STATS_AGENT_CHANGED}"
-echo "  load-test image changed=${LOAD_TEST_IMAGE_CHANGED}"
-echo "  kafka-network-exporter image changed=${KAFKA_NETWORK_EXPORTER_IMAGE_CHANGED}"
-echo "  warmup-kafka image changed=${WARMUP_KAFKA_IMAGE_CHANGED}"
 echo "  assets synced=${ASSETS_SYNC_CHANGED}"
 echo "  runtime test assets synced=${RUNTIME_TEST_ASSETS_CHANGED}"
 echo "  base redeployed=${BASE_DEPLOY_CHANGED}"
-echo "  demo redeployed=${DEMO_DEPLOY_RESTARTED}"
-echo "  demo-stubs restarted=${DEMO_STUBS_IMAGE_CHANGED}"
-echo "  load-test image=ckc-perf/load-test:latest"
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 ]]; then
+  echo "  demo image changed=${DEMO_IMAGE_CHANGED}"
+  echo "  demo-stubs image changed=${DEMO_STUBS_IMAGE_CHANGED}"
+  echo "  load-test image changed=${LOAD_TEST_IMAGE_CHANGED}"
+  echo "  kafka-network-exporter image changed=${KAFKA_NETWORK_EXPORTER_IMAGE_CHANGED}"
+  echo "  warmup-kafka image changed=${WARMUP_KAFKA_IMAGE_CHANGED}"
+  echo "  demo redeployed=${DEMO_DEPLOY_RESTARTED}"
+  echo "  demo-stubs restarted=${DEMO_STUBS_IMAGE_CHANGED}"
+  echo "  load-test image=ckc-perf/load-test:latest"
+else
+  echo "  registry=${LAB_NODE_IP}:5000"
+fi
 echo "  lab entrypoints=${LAB_ROOT}/bin"

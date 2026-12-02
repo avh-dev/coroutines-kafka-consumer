@@ -109,8 +109,10 @@ class ManagedExperiment:
         paths = request_experiments(self.lab_root, request)
         sys.path.insert(0, str(self.lab_root / "helpers"))
         from experiment_test import validate_internal_lab_experiments
+        from registry_images import check_checkout_launch
 
         validate_internal_lab_experiments(paths)
+        check_checkout_launch(self.lab_root)
         with self.lock("control"):
             active_state = systemctl("show", "--property=ActiveState", "--value", UNIT, capture=True)
             if active_state not in {"inactive", "failed"}:

@@ -588,6 +588,7 @@
 | [INFRA-378](#infra-378) | Show adaptive p99 on low-traffic sections of results timelines. | DONE |
 | [INFRA-379](#infra-379) | Restore the controller CPU policy before audit analysis. | DONE |
 | [INFRA-380](#infra-380) | Run the single-host internal lab from a repository checkout. | DONE |
+| [INFRA-381](#infra-381) | Build and publish changed internal-lab images to the local registry. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7407,3 +7408,14 @@ Passed 262 internal-lab, 167 shared-infrastructure, and 121 demo unit tests. Ver
 Clean Ubuntu bootstrap and the live smoke experiment remain pending.
 After review, install ACL tooling on the controller, resolve shared Python imports through checkout links, bind-mount Grafana provider directories directly, and invoke the Telegram sender with Python.
 Passed 265 internal-lab tests. Verified Kafka TLS preparation from a clean Ubuntu container, the provisioned dashboard through the Grafana API, and result export through checkout links with an empty PYTHONPATH.
+
+<a id="infra-381"></a>
+### INFRA-381 - Publish changed internal-lab images to the local registry
+
+_Date: 2026-12-02_
+
+Publish checkout images to a persistent local registry and use immutable digests in workload manifests.
+Reuse per-image source inputs and fingerprint the packed files, pinned base images, build platform, and resolved system package versions.
+Reject staged, unstaged, and untracked checkout changes before building or starting an experiment, including when reusing published images.
+Record image provenance only after a successful push and registry digest lookup. Keep prior records for unchanged images and safe retries.
+Passed 270 internal-lab and 167 shared tests. Verified Docker build, push, restart, digest pull, an injected push failure, and apt and apk version pinning in isolated containers. Live k3s pull and smoke acceptance remain pending.

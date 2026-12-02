@@ -147,6 +147,9 @@ fi
 if [[ "${NODE_ROLE}" == "server" ]]; then
   systemctl enable --now docker
 fi
+if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
+  python3 "$(dirname -- "${BASH_SOURCE[0]}")/configure-registry.py" "${NODE_IP}:5000"
+fi
 
 # E2E evidence compares a Kafka record timestamp created on the controller with
 # a terminal audit timestamp created by the application node. k3s does not
@@ -289,7 +292,8 @@ NODE_ROLE=${NODE_ROLE}
 FLANNEL_INTERFACE=${FLANNEL_INTERFACE}
 EOF
 chmod 0644 /etc/ckc-lab/host.env
-cat > /usr/local/libexec/ckc-lab/import-k3s-images <<'EOF'
+if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
+  cat > /usr/local/libexec/ckc-lab/import-k3s-images <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 # shellcheck disable=SC1091
@@ -326,6 +330,7 @@ fi
 k3s ctr --namespace k8s.io images import "${archive}"
 EOF
 chmod 0755 /usr/local/libexec/ckc-lab/import-k3s-images
+fi
 cat > /usr/local/libexec/ckc-lab/cpu-performance-acquire <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -435,9 +440,15 @@ CPU_SUDO_COMMANDS=""
 if [[ "${NODE_ROLE}" == "server" ]]; then
   CPU_SUDO_COMMANDS=', /usr/local/libexec/ckc-lab/cpu-performance-acquire "", /usr/local/libexec/ckc-lab/cpu-performance-release ""'
 fi
-cat > /etc/sudoers.d/ckc-lab <<EOF
+if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
+  cat > /etc/sudoers.d/ckc-lab <<EOF
+${RUNTIME_USER} ALL=(root) NOPASSWD: /usr/local/libexec/ckc-lab/cpu-performance-acquire "", /usr/local/libexec/ckc-lab/cpu-performance-release ""
+EOF
+else
+  cat > /etc/sudoers.d/ckc-lab <<EOF
 ${RUNTIME_USER} ALL=(root) NOPASSWD: /usr/local/libexec/ckc-lab/import-k3s-images "", /usr/local/libexec/ckc-lab/import-k3s-images --check${CPU_SUDO_COMMANDS}
 EOF
+fi
 chmod 0440 /etc/sudoers.d/ckc-lab
 visudo -cf /etc/sudoers.d/ckc-lab >/dev/null
 

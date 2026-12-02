@@ -1,0 +1,131 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from checkout_git import clean_head
+from registry_images import SERVICES, bindings, package_arguments, publish, read_ledger
+
+
+class RegistryImagesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.repo = Path(work.name) / "repo"
+        self.repo.mkdir()
+        self.lab = Path(work.name) / "lab"
+        self.address = "192.0.2.10:5000"
+        self.manifests = {}
+        self.builds = []
+        self.fail_push = False
+        self.git("init", "--quiet")
+        for service, (module, paths, _) in SERVICES.items():
+            path = self.repo / module
+            path.mkdir(parents=True)
+            (path / "Dockerfile").write_text("FROM scratch\n")
+            for name in paths:
+                context_input = path / name
+                context_input.parent.mkdir(parents=True, exist_ok=True)
+                context_input.write_text(f"{service}\n")
+        cli = self.repo / "ckc-warmup/build/warmup-broker-cli"
+        cli.parent.mkdir(parents=True)
+        cli.write_text("warmup\n")
+        (self.repo / "smoke.yaml").write_text("name: smoke\n")
+        (self.repo / ".gitignore").write_text("build/\n")
+        self.commit("First build")
+        for name, options in (
+            ("ensure_registry", {}),
+            ("docker", {"side_effect": self.docker}),
+            ("docker_output", {"side_effect": lambda command, *_: "linux/amd64" if command == "version" else "sha256:" + "a" * 64}),
+            ("manifest_digest", {"side_effect": lambda _, service, value: self.manifests.get((service, value))}),
+        ):
+            context = patch(f"registry_images.{name}", **options)
+            context.start()
+            self.addCleanup(context.stop)
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-C", str(self.repo), *args], check=True, stdout=subprocess.DEVNULL)
+
+    def commit(self, message: str) -> None:
+        self.git("add", ".")
+        self.git("-c", "user.name=Unit Test", "-c", "user.email=unit@example.com", "commit", "-qm", message)
+
+    def docker(self, *args: str) -> None:
+        if args[0] == "build":
+            self.builds.append(args[-2].split("/")[-1].split(":")[0])
+        elif args[0] == "push":
+            if self.fail_push:
+                raise subprocess.CalledProcessError(1, args)
+            service, tag = args[1].split("/")[-1].split(":")
+            digest = "sha256:" + "b" * 64
+            self.manifests[(service, tag)] = digest
+            self.manifests[(service, digest)] = digest
+
+    def publish(self, changed: str = "") -> None:
+        sources = {service: ("changed" if service == changed else service) for service in SERVICES}
+        publish(self.lab, self.address, self.repo, clean_head(self.repo), sources, force=False)
+
+    def test_yaml_reuses_images_and_dependency_change_only_builds_affected_image(self) -> None:
+        self.publish()
+        first = read_ledger(self.lab)["current"]
+        self.assertEqual(list(SERVICES), self.builds)
+        self.builds.clear()
+        (self.repo / "smoke.yaml").write_text("name: updated\n")
+        self.commit("Change YAML")
+        self.publish()
+        self.assertFalse(self.builds)
+        self.assertEqual(first, read_ledger(self.lab)["current"])
+
+        sha = clean_head(self.repo)
+        module, (runtime,), _ = SERVICES["load-test"]
+        (self.repo / module / runtime).write_text("updated dependency\n")
+        self.publish()
+        self.assertEqual(["load-test"], self.builds)
+        ledger = read_ledger(self.lab)
+        current = ledger["current"]["load-test"]
+        self.assertEqual(sha, current["sha"])
+        self.assertTrue(current["tag"].startswith(sha[:12]))
+        self.assertNotEqual(first["load-test"]["fingerprint"], current["fingerprint"])
+        self.assertEqual(6, len(ledger["builds"]))
+        self.assertEqual(
+            f"{self.address}/ckc-perf/load-test@{current['digest']}",
+            bindings(self.lab, self.address)["LAB_IMAGE_LOAD_TEST"],
+        )
+
+    def test_failed_push_keeps_previous_build_record(self) -> None:
+        self.publish()
+        first = read_ledger(self.lab)
+        self.fail_push = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish("load-test")
+        self.assertEqual(first, read_ledger(self.lab))
+        self.fail_push = False
+        self.publish("load-test")
+        self.assertNotEqual(first["current"]["load-test"], read_ledger(self.lab)["current"]["load-test"])
+
+    def test_git_guard_reports_staged_and_untracked_paths_from_any_subdirectory(self) -> None:
+        (self.repo / "smoke.yaml").write_text("name: changed\n")
+        self.git("add", "smoke.yaml")
+        (self.repo / "new.yaml").touch()
+        with self.assertRaisesRegex(ValueError, r"(?s)M  smoke.yaml.*\?\? new.yaml"):
+            clean_head(self.repo / SERVICES["demo"][0])
+
+    def test_package_versions_are_pinned_in_build_arguments(self) -> None:
+        apt = "FROM ubuntu@sha256:example\nARG CKC_SYSTEM_PACKAGES=tcpdump\nRUN apt-get install"
+        apk = "FROM alpine@sha256:example\nARG CKC_SYSTEM_PACKAGES=nftables\nRUN apk add"
+        results = (
+            "Inst libpcap (1.0 Ubuntu [amd64])\nInst tcpdump (2.1 Ubuntu [amd64])",
+            "Inst libpcap (1.0 Ubuntu [amd64])\nInst tcpdump (2.2 Ubuntu [amd64])",
+            "(1/2) Installing gmp (6.3.0-r4)\n(2/2) Installing nftables (1.1.6-r1)",
+        )
+        with patch("registry_images.docker_output", side_effect=results):
+            cached = {}
+            self.assertEqual(["--build-arg", "CKC_SYSTEM_PACKAGES=libpcap=1.0 tcpdump=2.1"],
+                             package_arguments(apt, "linux/amd64", cached))
+            self.assertEqual(["--build-arg", "CKC_SYSTEM_PACKAGES=libpcap=1.0 tcpdump=2.1"],
+                             package_arguments(apt, "linux/amd64", cached))
+            self.assertEqual(["--build-arg", "CKC_SYSTEM_PACKAGES=libpcap=1.0 tcpdump=2.2"],
+                             package_arguments(apt, "linux/amd64", {}))
+            self.assertEqual(["--build-arg", "CKC_SYSTEM_PACKAGES=gmp=6.3.0-r4 nftables=1.1.6-r1"],
+                             package_arguments(apk, "linux/amd64", cached))
