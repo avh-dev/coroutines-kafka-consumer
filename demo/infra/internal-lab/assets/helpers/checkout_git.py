@@ -12,3 +12,22 @@ def clean_head(repository: Path) -> str:
     if changes:
         raise ValueError(f"Commit or remove these checkout changes before using the lab:\n{changes.rstrip()}")
     return subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
+
+
+def checkout_revision(lab_root: Path) -> dict[str, str] | None:
+    if not (lab_root / "config/kubeconfig").is_file():
+        return None
+    catalog = lab_root / "experiments"
+    sha = clean_head(catalog)
+    branch = subprocess.run(
+        ["git", "-C", str(catalog), "symbolic-ref", "--quiet", "--short", "HEAD"],
+        text=True, capture_output=True,
+    )
+    return {"sha": sha, **({"branch": branch.stdout.strip()} if branch.returncode == 0 else {})}
+
+
+def verify_revision(lab_root: Path, expected: dict[str, str]) -> None:
+    actual = checkout_revision(lab_root)
+    if actual is None or actual["sha"] != expected["sha"]:
+        sha = actual["sha"] if actual else "unavailable"
+        raise ValueError(f"Checkout changed after submission (expected {expected['sha']}, found {sha}). Submit the experiment again.")

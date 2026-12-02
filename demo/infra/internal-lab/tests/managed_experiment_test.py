@@ -3,8 +3,10 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import shutil
 import signal
+import subprocess
 import subprocess
 import sys
 import tempfile
@@ -79,12 +81,131 @@ class ManagedExperimentTest(unittest.TestCase):
         unit = UNIT.read_text(encoding="utf-8")
 
         self.assertNotIn("cluster-performance-acquire.sh", unit)
-        self.assertIn("ExecStart=@LAB_ROOT@/libexec/experiment-service.py run", unit)
+        self.assertIn("ExecStart=@EXPERIMENT_SERVICE@ run", unit)
         self.assertIn("ExecStopPost=-@LAB_ROOT@/libexec/quiesce-application.sh --timeout-seconds 30", unit)
-        self.assertIn("ExecStopPost=@LAB_ROOT@/libexec/experiment-service.py finalize", unit)
+        self.assertIn("ExecStopPost=@EXPERIMENT_SERVICE@ finalize", unit)
         self.assertIn("KillSignal=SIGINT", unit)
         self.assertIn("KillMode=mixed", unit)
         self.assertIn("StandardOutput=append:@LAB_ROOT@/logs/managed-experiment.log", unit)
+
+    def submit_checkout(self) -> tuple[list[str], str]:
+        catalog = self.root / "experiments"
+        subprocess.run(["git", "init", "-q", str(catalog)], check=True)
+        git = ["git", "-C", str(catalog), "-c", "user.name=Unit Test", "-c", "user.email=unit@example.com"]
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "submit smoke"], check=True)
+        sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        (self.root / "config").mkdir()
+        (self.root / "config/kubeconfig").touch()
+        with (
+            mock.patch("run_provenance.check_checkout_launch"),
+            mock.patch.object(MANAGED, "systemctl", side_effect=[
+                "inactive", f"{{ path={self.manager.state_dir}/experiment-service.py ; }}", "", "",
+            ]),
+        ):
+            self.manager.start({"experiments": [path.name for path in self.paths]})
+        return git, sha
+
+    def test_checkout_queue_pins_resolved_definition_and_rejects_a_new_commit(self) -> None:
+        git, sha = self.submit_checkout()
+        accepted = MANAGED.load_document(self.manager.request_path)["accepted_checkout"]
+        self.assertEqual(sha, accepted["revision"]["sha"])
+        self.assertTrue(accepted["revision"]["branch"])
+        definition = accepted["definitions"][self.paths[0].name]
+        self.assertEqual("smoke", definition["experiment"]["name"])
+        self.assertTrue(definition["targets"])
+
+        self.paths[0].unlink()
+        subprocess.run([*git, "add", "-u"], check=True)
+        subprocess.run([*git, "commit", "-qm", "remove smoke"], check=True)
+        with mock.patch.object(MANAGED.subprocess, "Popen", wraps=subprocess.Popen) as popen:
+            self.assertEqual(1, self.manager.run())
+        self.assertEqual("failed", self.queue()["status"])
+        self.assertIn("Checkout changed after submission", self.queue()["error"])
+        self.assertIn(sha, self.queue()["error"])
+        self.assertFalse(any("run-experiment.sh" in str(call) for call in popen.call_args_list))
+        progress = MANAGED.load_document(self.manager.progress_path)
+        self.assertEqual(self.queue()["error"], progress["label"])
+
+    def test_runner_reports_head_change_after_queue_service_check(self) -> None:
+        git, accepted_sha = self.submit_checkout()
+        (self.root / "bin").mkdir()
+        (self.root / "bin/run-experiment.sh").symlink_to(ROOT / "assets/bin/run-experiment.sh")
+        wrapper = self.root / "bin/with-docker-group.sh"
+        wrapper.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
+        wrapper.chmod(0o755)
+        real_popen = subprocess.Popen
+        actual_sha = None
+
+        def launch(command, **kwargs):
+            nonlocal actual_sha
+            if command[0] == str(wrapper):
+                # The manager has already checked HEAD. Change it before the runner starts.
+                self.paths[0].unlink()
+                subprocess.run([*git, "add", "-u"], check=True)
+                subprocess.run([*git, "commit", "-qm", "remove the queued experiment"], check=True)
+                actual_sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+                kwargs["stdout"] = subprocess.DEVNULL
+                kwargs["stderr"] = subprocess.DEVNULL
+            return real_popen(command, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, {"LAB_ROOT": str(self.root)}),
+            mock.patch.object(MANAGED.subprocess, "Popen", side_effect=launch),
+        ):
+            self.assertEqual(1, self.manager.run())
+
+        with mock.patch.object(MANAGED, "systemctl", return_value="Result=exit-code"):
+            _, request, progress = self.manager.snapshot()
+        queue = request["queue"]
+        self.assertEqual("failed", queue["status"])
+        self.assertEqual("failed", queue["experiments"][0]["status"])
+        self.assertEqual(queue["error"], progress["details"]["error"])
+        self.assertIsNotNone(actual_sha)
+        self.assertIn(f"expected {accepted_sha}, found {actual_sha}", queue["error"])
+        self.assertFalse((self.root / "results").exists())
+
+    def test_installed_service_rejects_queue_after_switch_to_unchecked_entrypoints(self) -> None:
+        # Track the executable paths and experiment definition in the same checkout.
+        checkout = self.root / "experiments"
+        assets = checkout / "assets"
+        assets.mkdir()
+        for part in ("bin", "libexec", "systemd"):
+            shutil.copytree(ROOT / "assets" / part, assets / part)
+            (self.root / part).symlink_to(assets / part, target_is_directory=True)
+        git, accepted_sha = self.submit_checkout()
+
+        fake_systemctl = self.root / "systemctl"
+        fake_systemctl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_systemctl.chmod(0o755)
+        environment = {**os.environ, "LAB_ROOT": str(self.root), "HOME": str(self.root),
+                       "PATH": f"{self.root}:{os.environ['PATH']}"}
+        subprocess.run([self.root / "libexec/install-user-service.sh"], env=environment, check=True, stdout=subprocess.DEVNULL)
+        unit = (self.root / ".config/systemd/user/ckc-experiment.service").read_text(encoding="utf-8")
+        self.assertIn(f"ExecStart={self.manager.state_dir}/experiment-service.py run", unit)
+        self.assertFalse((self.manager.state_dir / "experiment-service.py").is_symlink())
+
+        # This revision would invoke its runner without checking the accepted request.
+        marker = self.root / "runner-started"
+        (assets / "libexec/experiment-service.py").write_text(
+            f'#!/bin/sh\nexec "{self.root}/bin/run-experiment.sh"\n', encoding="utf-8",
+        )
+        (assets / "bin/run-experiment.sh").write_text(f'#!/bin/sh\ntouch "{marker}"\n', encoding="utf-8")
+        self.paths[0].write_text("name: changed\n", encoding="utf-8")
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "revision without checkout guards"], check=True)
+        previous_sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run([*git, "switch", "--quiet", "--detach", accepted_sha], check=True)
+        subprocess.run([*git, "switch", "--quiet", "--detach", previous_sha], check=True)
+
+        command = next(line.removeprefix("ExecStart=") for line in unit.splitlines() if line.startswith("ExecStart="))
+        clean_environment = environment.copy()
+        clean_environment.pop("PYTHONPATH", None)
+        result = subprocess.run(command.split(), env=clean_environment, capture_output=True, text=True)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertIn(f"expected {accepted_sha}, found {previous_sha}", self.queue()["error"])
+        self.assertEqual(self.queue()["error"], MANAGED.load_document(self.manager.progress_path)["label"])
 
     @mock.patch.object(MANAGED, "systemctl")
     def test_start_validates_installed_files_and_starts_the_unit_once(self, systemctl: mock.Mock) -> None:

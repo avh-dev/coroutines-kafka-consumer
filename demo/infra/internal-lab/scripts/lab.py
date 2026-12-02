@@ -33,6 +33,7 @@ from experiment_test import validate_internal_lab_experiments
 from checkout_git import clean_head
 
 DEFAULT_CONFIG = REPO_ROOT / ".demo-infra/internal-lab/lab.yaml"
+INSTALLED_EXPERIMENT_SERVICE = Path("state/experiment/experiment-service.py")
 BOOTSTRAP_SCRIPT = SCRIPT_DIR / "bootstrap-host.sh"
 UPDATE_SCRIPT = SCRIPT_DIR / "update-lab.sh"
 USER_PATTERN = re.compile(r"^[a-z_][a-z0-9_-]*[$]?$")
@@ -610,6 +611,9 @@ def resolve_repository_experiment(value: Path) -> Path:
 def managed_command(config: LabConfig, action: str) -> list[str]:
     entrypoint = config.lab_root / "libexec/experiment-service.py"
     if config.checkout:
+        installed = config.lab_root / INSTALLED_EXPERIMENT_SERVICE
+        if action == "start" or installed.is_file():
+            entrypoint = installed
         return ["env", f"LAB_ROOT={config.lab_root}", str(entrypoint), action]
     path = shlex.quote(str(entrypoint))
     missing = shlex.quote("The installed lab needs an update. Run 'lab up' before managing experiments.")
@@ -693,6 +697,8 @@ def print_managed_status(config: LabConfig, *, json_output: bool = False) -> int
     if queue:
         total = queue["total"]
         print(f"queue:        {queue['succeeded']}/{total} succeeded ({queue['status']})")
+        if queue.get("error"):
+            print(f"error:        {queue['error']}")
         if (index := queue["current_index"]) is not None:
             print(f"current:      {index}/{total} — {entries[index - 1]['experiment']}")
         elif queue["exit_code"] is not None:
@@ -750,6 +756,8 @@ def experiment_start_command(args: argparse.Namespace) -> int:
     config = load_config(args.config.resolve())
     if config.checkout and not args.dry_run:
         clean_head(REPO_ROOT)
+        if not (config.lab_root / INSTALLED_EXPERIMENT_SERVICE).is_file():
+            raise ValueError("The installed systemd service needs an update. Run 'lab up' before submitting a checkout experiment.")
     experiments = [resolve_repository_experiment(value) for value in args.experiments]
     validate_internal_lab_experiments(experiments)
     invalid_env = next((value for value in args.env if not ENV_OVERRIDE_PATTERN.fullmatch(value)), None)

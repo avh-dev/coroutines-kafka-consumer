@@ -7,9 +7,9 @@ Type=exec
 WorkingDirectory=@LAB_ROOT@
 Environment=LAB_ROOT=@LAB_ROOT@
 Environment=KUBECONFIG=@KUBECONFIG@
-ExecStart=@LAB_ROOT@/libexec/experiment-service.py run
+ExecStart=@EXPERIMENT_SERVICE@ run
 ExecStopPost=-@LAB_ROOT@/libexec/quiesce-application.sh --timeout-seconds 30
-ExecStopPost=@LAB_ROOT@/libexec/experiment-service.py finalize
+ExecStopPost=@EXPERIMENT_SERVICE@ finalize
 KillMode=mixed
 KillSignal=SIGINT
 TimeoutStopSec=5min

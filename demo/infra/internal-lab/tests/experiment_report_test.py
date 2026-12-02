@@ -1360,6 +1360,18 @@ class ExperimentReportTest(unittest.TestCase):
             summary_path = self.fixture(root)
             summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
             run_dir = Path(summary["targets"][0]["run_dir"])
+            revision = {"sha": "b" * 40, "branch": "test-branch"}
+            summary["provenance"] = {"revision": revision}
+            image = {
+                "reference": "192.0.2.10:5000/ckc-perf/demo@sha256:" + "d" * 64,
+                "service": "demo",
+                "build": {"sha": "a" * 40, "digest": "sha256:" + "d" * 64},
+                "containers": [{"pod": "demo-1", "image_id": "sha256:" + "e" * 64}],
+            }
+            metadata = run_dir / "run-metadata.json"
+            document = json.loads(metadata.read_text(encoding="utf-8"))
+            document["provenance"] = {"revision": revision, "images": [image]}
+            metadata.write_text(json.dumps(document), encoding="utf-8")
             (run_dir / "experiment-events.jsonl").write_text(
                 json.dumps(
                     {
@@ -1401,6 +1413,10 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual(79, report.targets[0].pcap_analysis["roles"]["producer"]["protocol"]["record_batches"]["records"])
             self.assertEqual(30.0, report.targets[0].events[0]["at_seconds"])
             self.assertEqual("target-a", report.targets[0].events[0]["target_name"])
+            self.assertEqual([image], report.to_dict()["targets"][0]["provenance"]["images"])
+            report_text = render_markdown(report)
+            self.assertIn("Experiment commit `bbbbbbbbbbbb` (test-branch)", report_text)
+            self.assertIn("| demo | `aaaaaaaaaaaa` | `sha256:dddddddddddd` | `sha256:eeeeeeeeeeee` |", report_text)
             svg = svg_renderer.load_profile_svg(report)
             self.assertNotIn("Planned time from workload start", svg)
             self.assertIn(">Max load</text>", svg)

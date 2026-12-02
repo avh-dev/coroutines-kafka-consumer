@@ -589,6 +589,7 @@
 | [INFRA-379](#infra-379) | Restore the controller CPU policy before audit analysis. | DONE |
 | [INFRA-380](#infra-380) | Run the single-host internal lab from a repository checkout. | DONE |
 | [INFRA-381](#infra-381) | Build and publish changed internal-lab images to the local registry. | DONE |
+| [INFRA-382](#infra-382) | Record experiment and image provenance in internal-lab results. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7422,3 +7423,18 @@ Passed 270 internal-lab and 167 shared tests. Verified Docker build, push, resta
 After review, preserve successful pushes in build history and atomically activate the full image set. Reuse verified publications when retrying a failed update.
 Persist Docker and k3s restart markers before configuration writes. Hash build inputs in blocks so Ubuntu 22.04 keeps the same fingerprints.
 Passed 272 internal-lab tests. Verified the fingerprint on Ubuntu 22.04 with Python 3.10 and confirmed the requested manifest digest in an isolated k3s node's CRI after retrying interrupted registry configuration.
+
+<a id="infra-382"></a>
+### INFRA-382 - Record internal-lab run provenance
+
+_Date: 2026-12-02_
+
+Record the checkout revision and resolved definitions for each accepted experiment, and retain published image and Kubernetes runtime identities with the result.
+Reject queued work when the checkout revision changes before launch, and preserve the accepted source and definitions with the result.
+Observe Kubernetes image IDs throughout each target and associate the recorded workload images with their published builds. Render experiment and build commits in the shared report and retain full identities in the evidence archive.
+Passed 274 internal-lab and 167 shared tests. On an isolated k3s node, verified that the observer recorded the same digest from a running pod that the registry published. OptiLab smoke acceptance remains pending.
+After review, include already-running shared stubs in Kubernetes image provenance. Preserve the runner's early checkout rejection in queue status with the expected and actual SHA.
+Passed 276 internal-lab and 167 shared tests. On an isolated k3s node, verified that initial collection captured the image ID of a pod already running with the shared stubs labels.
+After the second review, install the queue service and its Git checks outside the mutable checkout. Require systemd to use that entry point before accepting a request and preserve rejection details for older status commands.
+Passed 277 internal-lab and 167 shared tests. After accepting a request in a temporary checkout, switched all tracked files to a1fcc282 and ran the installed entry point through user systemd. The queue rejected the request before the runner and both status formats showed the two full SHAs.
+After the third review, allow status and stop through the previous checkout entry point while an existing queue is active. Require lab up before starting a new queue if the installed service is missing. Passed 278 internal-lab tests.

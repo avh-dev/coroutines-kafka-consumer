@@ -43,7 +43,9 @@ from audit_windows import write_measurement_windows
 from result_bundle import collect as collect_evidence
 from result_bundle import finalize as finalize_artifacts
 from result_bundle import prepare as prepare_evidence
-from registry_images import check_checkout_launch
+from registry_images import check_checkout_launch, read_ledger
+from checkout_git import verify_revision
+from run_provenance import accept_checkout, record_run_provenance, resolved_definitions
 
 try:
     import yaml
@@ -149,6 +151,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--result-dir", default=f"{lab_root}/results/experiments")
     parser.add_argument("--prometheus-url", default="http://127.0.0.1:30090")
     parser.add_argument("--notify-hook", default=os.environ.get("CKC_NOTIFY_HOOK", ""))
+    parser.add_argument("--accepted-request", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
         "--skip-archives",
         action="store_true",
@@ -826,6 +829,7 @@ def run_one(
     }, log_dir)
     env["EXPERIMENT_PROGRESS_FILE"] = str(lab_root / "state/experiment/progress.json")
     env["CKC_EXPERIMENT_INTERNAL"] = "1"
+    revision = FAILURE_NOTIFICATION_CONTEXT.get("revision")
     if expected_seconds is not None:
         env["EXPERIMENT_TARGET_EXPECTED_SECONDS"] = str(expected_seconds)
     process = start_target_process(command, {**os.environ, **env, "LAB_ROOT": str(lab_root)})
@@ -899,6 +903,8 @@ def run_one(
 
     ended_at = datetime.now(timezone.utc)
     run_dir = newest_run_dir(lab_root, before)
+    if run_dir and revision:
+        record_run_provenance(Path(run_dir), revision, FAILURE_NOTIFICATION_CONTEXT["image_builds"])
     audit_dir = str(Path(run_dir) / "audit") if run_dir else ""
     status = run_status(run_dir)
     child_exit_code = int(process.returncode or 0)
@@ -1115,6 +1121,16 @@ def run_experiment(
     hook: Path | None,
 ) -> dict[str, Any]:
     resolved_experiment, targets, base_tps = resolve_internal_lab_experiment(experiment_path)
+    accepted = FAILURE_NOTIFICATION_CONTEXT.get("accepted_checkout")
+    if accepted:
+        verify_revision(lab_root, accepted["revision"])
+        if accepted["definitions"].get(experiment_path.name) != resolved_definitions(resolved_experiment):
+            raise ValueError(f"{experiment_path.name}: resolved definitions changed after submission")
+        original = log_dir / f"{experiment_path.stem}-accepted-source.yaml"
+        original.write_bytes(experiment_path.read_bytes())
+        verify_revision(lab_root, accepted["revision"])
+    else:
+        original = experiment_path
     experiment = resolved_experiment.definition
     lab_configuration = (resolved_experiment.environment_definition or {}).get("lab") or {}
     if not isinstance(lab_configuration, dict):
@@ -1194,6 +1210,8 @@ def run_experiment(
         description = experiment.get("description")
         if description:
             log_file.write(f"description: {description}\n")
+        if accepted:
+            verify_revision(lab_root, accepted["revision"])
         with measurement_cpu_policy(lab_root):
             prepare_experiment_runtime(
                 lab_root,
@@ -1361,7 +1379,7 @@ def run_experiment(
         "base_tps": base_tps,
         "kafka_topology": kafka_topology,
         "kafka": kafka_configuration,
-        "experiment_file": str(experiment_path),
+        "experiment_file": str(original),
         "resolved_experiment_path": str(materialized_dir / "resolved-experiment.yaml"),
         "latency_limits_file": str(latency_limits_file),
         "result_dir": str(log_dir),
@@ -1375,6 +1393,8 @@ def run_experiment(
         "exit_code": exit_code,
         "cancelled": cancelled,
     }
+    if accepted:
+        summary["provenance"] = {"revision": accepted["revision"]}
     return summary
 
 
@@ -1473,13 +1493,20 @@ def run_main() -> int:
     global TARGET_PROCESS_ACTIVE, EXPERIMENT_LOCK, PROGRESS_WRITER
     FAILURE_NOTIFICATION_CONTEXT.clear()
     TARGET_PROCESS_ACTIVE = False
+    PROGRESS_WRITER = None
     lifecycle_started = time.monotonic()
     STOP_REQUESTED.clear()
     signal.signal(signal.SIGINT, request_managed_stop)
     signal.signal(signal.SIGTERM, request_managed_stop)
     args = parse_args()
     lab_root = Path(args.lab_root)
+    progress_path = Path(os.environ.get("EXPERIMENT_PROGRESS_FILE", lab_root / "state/experiment/progress.json"))
     EXPERIMENT_LOCK = acquire_experiment_lock(lab_root)
+    PROGRESS_WRITER = ProgressWriter(progress_path, ", ".join(Path(value).stem for value in args.experiments))
+    accepted_path = getattr(args, "accepted_request", None)
+    if accepted_path is not None:
+        accepted = json.loads(accepted_path.read_text(encoding="utf-8"))["accepted_checkout"]
+        verify_revision(lab_root, accepted["revision"])
     check_checkout_launch(lab_root)
     experiment_dir = Path(args.experiment_dir)
     result_root = Path(args.result_dir)
@@ -1496,15 +1523,24 @@ def run_main() -> int:
     else:
         raise ValueError("experiment is required without interactive input")
 
+    if accepted_path is None:
+        accepted = accept_checkout(lab_root, selected)
+
     cli_env = env_overrides(args.env)
     selected_env = selected_experiment_env(selected)
     global_env = {**interactive_global_env({**selected_env, **cli_env}), **cli_env}
     hook = notify_hook_path(lab_root, args.notify_hook)
     log_dir = create_experiment_result_dir(result_root)
+    if accepted:
+        snapshot = {
+            "revision": accepted["revision"],
+            "definitions": {path.name: accepted["definitions"][path.name] for path in selected},
+        }
+        (log_dir / "accepted-checkout.json").write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
     experiment_set_id = log_dir.name
     experiment_names = ", ".join(path.stem for path in selected)
     PROGRESS_WRITER = ProgressWriter(
-        Path(os.environ.get("EXPERIMENT_PROGRESS_FILE", lab_root / "state/experiment/progress.json")),
+        progress_path,
         experiment_names,
         experiment_set_id=experiment_set_id,
     )
@@ -1519,6 +1555,11 @@ def run_main() -> int:
         "experiment_set_id": experiment_set_id,
         "summaries": summaries,
     })
+    if accepted:
+        FAILURE_NOTIFICATION_CONTEXT.update(
+            revision=accepted["revision"], accepted_checkout=accepted,
+            image_builds=read_ledger(lab_root)["current"],
+        )
     update_progress("preparing_experiment", "preparing experiment", target=None, details=None)
     if STOP_REQUESTED.is_set():
         return finalize_cancellation(FAILURE_NOTIFICATION_CONTEXT, lab_root, summaries)["exit_code"]

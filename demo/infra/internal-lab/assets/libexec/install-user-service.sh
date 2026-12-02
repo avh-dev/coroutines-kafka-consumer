@@ -4,8 +4,10 @@ set -euo pipefail
 
 LAB_ROOT="${LAB_ROOT:-/opt/ckc-lab}"
 LAB_KUBECONFIG="%h/.kube/config"
+EXPERIMENT_SERVICE="${LAB_ROOT}/libexec/experiment-service.py"
 if [[ -f "${LAB_ROOT}/config/kubeconfig" ]]; then
   LAB_KUBECONFIG="${LAB_ROOT}/config/kubeconfig"
+  EXPERIMENT_SERVICE="${LAB_ROOT}/state/experiment/experiment-service.py"
 fi
 TEMPLATE="${LAB_ROOT}/systemd/ckc-experiment.service.in"
 UNIT_DIR="${HOME}/.config/systemd/user"
@@ -23,7 +25,18 @@ for required_template in "${TEMPLATE}" "${TELEGRAM_SERVICE_TEMPLATE}" "${TELEGRA
 done
 
 mkdir -p "${UNIT_DIR}" "${LAB_ROOT}/logs" "${LAB_ROOT}/state/experiment" "${LAB_ROOT}/state/notifications/telegram"
-sed -e "s#@LAB_ROOT@#${LAB_ROOT}#g" -e "s#@KUBECONFIG@#${LAB_KUBECONFIG}#g" "${TEMPLATE}" > "${UNIT_PATH}.tmp"
+if [[ -f "${LAB_ROOT}/config/kubeconfig" ]]; then
+  # Install the queue service and its startup checks outside the mutable checkout.
+  SERVICE_DIR="$(dirname "${EXPERIMENT_SERVICE}")"
+  for module in checkout_git experiment_progress; do
+    install -m 0644 "${LAB_ROOT}/helpers/${module}.py" "${SERVICE_DIR}/${module}.py.tmp"
+    mv -T "${SERVICE_DIR}/${module}.py.tmp" "${SERVICE_DIR}/${module}.py"
+  done
+  install -m 0755 "${LAB_ROOT}/libexec/experiment-service.py" "${EXPERIMENT_SERVICE}.tmp"
+  mv -T "${EXPERIMENT_SERVICE}.tmp" "${EXPERIMENT_SERVICE}"
+fi
+sed -e "s#@LAB_ROOT@#${LAB_ROOT}#g" -e "s#@KUBECONFIG@#${LAB_KUBECONFIG}#g" \
+  -e "s#@EXPERIMENT_SERVICE@#${EXPERIMENT_SERVICE}#g" "${TEMPLATE}" > "${UNIT_PATH}.tmp"
 mv "${UNIT_PATH}.tmp" "${UNIT_PATH}"
 sed "s#@LAB_ROOT@#${LAB_ROOT}#g" "${TELEGRAM_SERVICE_TEMPLATE}" > "${TELEGRAM_SERVICE_PATH}.tmp"
 mv "${TELEGRAM_SERVICE_PATH}.tmp" "${TELEGRAM_SERVICE_PATH}"
