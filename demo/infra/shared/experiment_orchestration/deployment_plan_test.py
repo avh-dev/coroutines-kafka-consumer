@@ -885,7 +885,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual(75, hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"])
 
     def test_hourly_qualification_guards_ckc_against_a_sustained_hot_pod(self) -> None:
-        source = REPO_ROOT / "demo/infra/experiments/aws-hourly-50k-tls-qualification.yaml"
+        source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hourly-50k-tls-warmup.yaml"
         resolved = resolve_experiment_definition(source, environment="aws")
         root = Path(self.temp.name) / "hourly-qualification"
         targets = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
@@ -925,7 +925,7 @@ class DeploymentPlanTest(unittest.TestCase):
         load_env = {entry["name"]: entry["value"] for entry in
                     job["spec"]["template"]["spec"]["containers"][0]["env"] if "value" in entry}
         self.assertEqual("50000", load_env["BASE_TPS"])
-        self.assertEqual("5000", load_env["CAULDRON_TELEMETRY_TPS_PER_PRODUCER"])
+        self.assertEqual("10000", load_env["CAULDRON_TELEMETRY_TPS_PER_PRODUCER"])
         scaler = next(item for item in manifests if item["kind"] == "ScaledObject")
         self.assertEqual(1, scaler["spec"]["minReplicaCount"])
         self.assertEqual(12, scaler["spec"]["maxReplicaCount"])
@@ -1536,6 +1536,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertTrue(definitions)
         expected = {
             name: ("3.9.x" if name in {
+                "aws-ckc-hourly-50k-tls-warmup.yaml",
                 "aws-eks-1-35-autoscaling-smoke.yaml",
                 "aws-hourly-50k-tls-qualification.yaml",
                 "aws-long-50k-tls-two-peaks.yaml",
