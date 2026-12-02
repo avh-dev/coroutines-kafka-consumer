@@ -1466,6 +1466,7 @@ def analyze_experiment(
                 criteria=criteria,
                 latency_sla=latency_results,
                 warnings=warnings,
+                provenance=metadata.get("provenance") or {},
             )
         )
 
@@ -1505,6 +1506,7 @@ def analyze_experiment(
         },
         sla_profile=sla_profile,
         targets=targets,
+        provenance=experiment_summary.get("provenance") or {},
         cost_evidence=(
             experiment_summary.get("cost_evidence")
             if isinstance(experiment_summary.get("cost_evidence"), dict) else {}

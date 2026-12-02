@@ -418,6 +418,29 @@ def render_warmup_and_resources(
     return lines
 
 
+def provenance_block(report: ExperimentReport) -> list[str]:
+    revision = report.provenance.get("revision") or {}
+    if not revision:
+        return []
+    branch = f" ({escaped(revision['branch'])})" if revision.get("branch") else ""
+    lines = ["### Run provenance", "", f"Experiment commit `{revision['sha'][:12]}`{branch}", ""]
+    for target in report.targets:
+        images = [image for image in target.provenance.get("images", []) if image.get("build")]
+        if not images:
+            lines.extend([f"- **{escaped(target.name)}**. No workload image identities were recorded.", ""])
+            continue
+        lines.extend([f"**{escaped(target.name)}**", "", "| Lab image | Build commit | Published digest | Kubernetes image ID |",
+                      "| --- | --- | --- | --- |"])
+        for image in images:
+            build = image["build"]
+            ids = sorted({container["image_id"].rsplit("@", 1)[-1].removeprefix("containerd://")
+                          for container in image["containers"]})
+            observed = ", ".join(f"`{escaped(value[:19])}`" for value in ids)
+            lines.append(f"| {escaped(image['service'])} | `{build['sha'][:12]}` | `{build['digest'][:19]}` | {observed} |")
+        lines.append("")
+    return lines
+
+
 def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> str:
     targets = report.targets
     column_count = len(targets) + 1
@@ -1475,6 +1498,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         "",
         "## Experiment conditions",
         "",
+        *provenance_block(report),
         "### Environment",
         "",
         *environment_block,

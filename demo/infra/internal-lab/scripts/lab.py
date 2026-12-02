@@ -693,6 +693,8 @@ def print_managed_status(config: LabConfig, *, json_output: bool = False) -> int
     if queue:
         total = queue["total"]
         print(f"queue:        {queue['succeeded']}/{total} succeeded ({queue['status']})")
+        if queue.get("error"):
+            print(f"error:        {queue['error']}")
         if (index := queue["current_index"]) is not None:
             print(f"current:      {index}/{total} — {entries[index - 1]['experiment']}")
         elif queue["exit_code"] is not None:

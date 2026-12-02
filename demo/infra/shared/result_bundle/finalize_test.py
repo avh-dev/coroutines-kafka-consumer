@@ -128,7 +128,17 @@ class CanonicalFinalizerTest(unittest.TestCase):
             audit = run / "audit"
             chunks = audit / "chunks"
             chunks.mkdir(parents=True)
-            (run / "run-metadata.json").write_text('{"run_id":"run-a"}\n', encoding="utf-8")
+            run_metadata = {
+                "run_id": "run-a",
+                "provenance": {
+                    "revision": {"sha": "b" * 40},
+                    "images": [{
+                        "build": {"sha": "a" * 40, "tag": "aaaaaaaaaaaa-test", "digest": "sha256:" + "d" * 64},
+                        "containers": [{"image_id": "sha256:" + "e" * 64}],
+                    }],
+                },
+            }
+            (run / "run-metadata.json").write_text(json.dumps(run_metadata), encoding="utf-8")
             (audit / "summary.yaml").write_text("totals: {}\nsource: /opt/ckc-lab/results/runs/run-a\n", encoding="utf-8")
             (audit / "analyzer-progress.log").write_text("Reading /opt/ckc-runner/audit/audit.log\n", encoding="utf-8")
             with gzip.open(chunks / "audit-0001.log.gz", "wb") as stream:
@@ -183,6 +193,8 @@ class CanonicalFinalizerTest(unittest.TestCase):
             (raw / "resolved-experiment.yaml").write_text(
                 f"source: {result}/input.yaml\n", encoding="utf-8"
             )
+            accepted = {"revision": {"sha": "b" * 40}, "definitions": {"smoke.yaml": {"experiment": {"name": "smoke"}}}}
+            (result / "accepted-checkout.json").write_text(json.dumps(accepted), encoding="utf-8")
             output = root / "final"
 
             artifacts = finalize(
@@ -240,6 +252,10 @@ class CanonicalFinalizerTest(unittest.TestCase):
                 evidence_names = set(archive.getnames())
                 readme = archive.extractfile(f"{identity}/README.md").read().decode()
                 resolved = archive.extractfile(f"{identity}/deployment/resolved-experiment.yaml").read().decode()
+                archived_checkout = archive.extractfile(f"{identity}/deployment/accepted-checkout.json")
+                self.assertEqual(accepted, json.load(archived_checkout))
+                archived_run = archive.extractfile(f"{identity}/deployment/targets/run-a/definition/run-metadata.json")
+                self.assertEqual(run_metadata, json.load(archived_run))
                 restore_compose = archive.extractfile(
                     f"{identity}/restore/_implementation/docker-compose.yml"
                 ).read().decode()

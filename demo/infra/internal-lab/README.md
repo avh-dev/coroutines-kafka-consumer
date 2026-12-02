@@ -55,6 +55,16 @@ image set after all required images are available. If a push fails, the next
 update reuses the images it already published. Use `lab up --force-rebuild`
 to rebuild every workload image.
 
+Submitting a checkout experiment records the Git revision, branch when present,
+and resolved definitions. Queued experiments fail before starting if the
+checkout revision changes. Submit them again from the desired commit.
+
+The report shows the experiment commit and each workload image's build commit.
+Full SHAs, published tags and digests, and Kubernetes container image IDs are
+available in the report model and target `run-metadata.json`. The evidence
+archive also includes `deployment/accepted-checkout.json` with the definitions
+captured at submission.
+
 ### Existing installed labs
 
 The existing version-1 configuration continues to use its installed root and

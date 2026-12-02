@@ -6,6 +6,7 @@ import json
 import shutil
 import signal
 import subprocess
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -85,6 +86,35 @@ class ManagedExperimentTest(unittest.TestCase):
         self.assertIn("KillSignal=SIGINT", unit)
         self.assertIn("KillMode=mixed", unit)
         self.assertIn("StandardOutput=append:@LAB_ROOT@/logs/managed-experiment.log", unit)
+
+    @mock.patch.object(MANAGED, "systemctl", return_value="inactive")
+    def test_checkout_queue_pins_resolved_definition_and_rejects_a_new_commit(self, _systemctl) -> None:
+        catalog = self.root / "experiments"
+        subprocess.run(["git", "init", "-q", str(catalog)], check=True)
+        git = ["git", "-C", str(catalog), "-c", "user.name=Unit Test", "-c", "user.email=unit@example.com"]
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "submit smoke"], check=True)
+        sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        (self.root / "config").mkdir()
+        (self.root / "config/kubeconfig").touch()
+        with mock.patch("run_provenance.check_checkout_launch"):
+            self.manager.start({"experiments": [path.name for path in self.paths]})
+        accepted = MANAGED.load_document(self.manager.request_path)["accepted_checkout"]
+        self.assertEqual(sha, accepted["revision"]["sha"])
+        self.assertTrue(accepted["revision"]["branch"])
+        definition = accepted["definitions"][self.paths[0].name]
+        self.assertEqual("smoke", definition["experiment"]["name"])
+        self.assertTrue(definition["targets"])
+
+        self.paths[0].unlink()
+        subprocess.run([*git, "add", "-u"], check=True)
+        subprocess.run([*git, "commit", "-qm", "remove smoke"], check=True)
+        with mock.patch.object(MANAGED.subprocess, "Popen", wraps=subprocess.Popen) as popen:
+            self.assertEqual(1, self.manager.run())
+        self.assertEqual("failed", self.queue()["status"])
+        self.assertIn("Checkout changed after submission", self.queue()["error"])
+        self.assertIn(sha, self.queue()["error"])
+        self.assertFalse(any("run-experiment.sh" in str(call) for call in popen.call_args_list))
 
     @mock.patch.object(MANAGED, "systemctl")
     def test_start_validates_installed_files_and_starts_the_unit_once(self, systemctl: mock.Mock) -> None:

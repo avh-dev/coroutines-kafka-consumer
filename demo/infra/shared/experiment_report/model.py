@@ -69,6 +69,7 @@ class TargetReport:
     criteria: list[CriterionResult] = field(default_factory=list)
     latency_sla: list[LatencySlaResult] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    provenance: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -90,6 +91,7 @@ class ExperimentReport:
     cost_evidence: dict[str, Any] = field(default_factory=dict)
     environment_topologies: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    provenance: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

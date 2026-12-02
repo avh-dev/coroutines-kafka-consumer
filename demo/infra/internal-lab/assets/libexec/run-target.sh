@@ -1296,6 +1296,38 @@ if [ -f "${DIAGNOSTICS_PID_PATH}" ]; then
   rm -f "${DIAGNOSTICS_PID_PATH}"
 fi
 
+IMAGE_OBSERVER_PID=""
+IMAGE_OBSERVATIONS="${RESULTS_DIR}/runs/${RUN_ID}/image-observations.jsonl"
+snapshot_run_images() {
+  if [ -n "${IMAGE_OBSERVER_PID}" ]; then
+    python3 "${LAB_ROOT}/helpers/observe-workload-images.py" "${RUN_ID}" "${IMAGE_OBSERVATIONS}" ||
+      echo "Could not snapshot Kubernetes image identities for ${RUN_ID}." >&2
+  fi
+}
+
+if [ -f "${LAB_ROOT}/config/kubeconfig" ]; then
+  IMAGE_OBSERVER_READY="${RESULTS_DIR}/runs/${RUN_ID}/.image-observer-ready"
+  mkdir -p "$(dirname "${IMAGE_OBSERVATIONS}")"
+  python3 "${LAB_ROOT}/helpers/observe-workload-images.py" "${RUN_ID}" "${IMAGE_OBSERVATIONS}" \
+    --ready "${IMAGE_OBSERVER_READY}" &
+  IMAGE_OBSERVER_PID=$!
+  stop_image_observer() {
+    kill "${IMAGE_OBSERVER_PID}" 2>/dev/null || true
+    wait "${IMAGE_OBSERVER_PID}" 2>/dev/null || true
+    unlink "${IMAGE_OBSERVER_READY}" 2>/dev/null || true
+  }
+  trap stop_image_observer EXIT
+  for _ in $(seq 1 60); do
+    [ ! -f "${IMAGE_OBSERVER_READY}" ] || break
+    kill -0 "${IMAGE_OBSERVER_PID}" 2>/dev/null || break
+    sleep 0.2
+  done
+  if [ ! -f "${IMAGE_OBSERVER_READY}" ]; then
+    echo "Could not start Kubernetes image observation for ${RUN_ID}." >&2
+    exit 1
+  fi
+fi
+
 if [ "${RUN_PREPARE}" -eq 1 ]; then
   echo
   echo "Preparing lab deployment and test."
@@ -1634,6 +1666,7 @@ PY
 }
 
 write_run_metadata
+snapshot_run_images
 python3 "${LAB_ROOT}/helpers/capture-environment-evidence.py" --metadata "${RUN_METADATA_FILE}"
 
 write_run_status() {
@@ -1777,6 +1810,7 @@ if [ "${LOAD_TEST_PODS_READY}" -ne 1 ] || ! kubectl -n ckc-perf wait \
   exit 1
 fi
 echo "Load-test generator ready; waiting for scheduled start at ${LOAD_TEST_STARTED_AT}."
+snapshot_run_images
 
 if ! TEST_RUN_ID="${RUN_ID}" \
   EXPERIMENT_EVENTS_FILE="${RUN_EVENTS_FILE}" \
@@ -1940,6 +1974,7 @@ collect_load_test_logs() {
 }
 
 stop_load_test_job() {
+  snapshot_run_images
   kubectl -n ckc-perf delete job "${LOAD_TEST_JOB_NAME}" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
   rm -f "${LOAD_TEST_JOB_PATH}"
 }

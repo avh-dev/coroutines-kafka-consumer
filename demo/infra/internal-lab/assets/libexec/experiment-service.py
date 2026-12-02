@@ -109,15 +109,19 @@ class ManagedExperiment:
         paths = request_experiments(self.lab_root, request)
         sys.path.insert(0, str(self.lab_root / "helpers"))
         from experiment_test import validate_internal_lab_experiments
-        from registry_images import check_checkout_launch
+        from run_provenance import accept_checkout
 
         validate_internal_lab_experiments(paths)
-        check_checkout_launch(self.lab_root)
         with self.lock("control"):
             active_state = systemctl("show", "--property=ActiveState", "--value", UNIT, capture=True)
             if active_state not in {"inactive", "failed"}:
                 raise ValueError("a managed experiment is already active. See 'lab experiment status'")
             with self.lock("launch"):
+                accepted = accept_checkout(self.lab_root, paths)
+                if accepted is not None:
+                    request["accepted_checkout"] = accepted
+                else:
+                    request.pop("accepted_checkout", None)
                 request["queue"] = new_queue(paths)
                 self.progress_path.unlink(missing_ok=True)
                 self.save(request)
@@ -175,6 +179,18 @@ class ManagedExperiment:
         signal.signal(signal.SIGTERM, self.request_stop)
         with self.lock("launch"):
             request = load_document(self.request_path)
+            accepted = request.get("accepted_checkout")
+            checkout = (self.lab_root / "config/kubeconfig").is_file()
+            if checkout or accepted:
+                sys.path.insert(0, str(self.lab_root / "helpers"))
+                from run_provenance import verify_revision
+
+                try:
+                    if not accepted:
+                        raise ValueError("Checkout revision is missing. Submit the experiment again.")
+                    verify_revision(self.lab_root, accepted["revision"])
+                except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                    return self.reject_checkout(request, error)
             paths = request_experiments(self.lab_root, request)
             if "queue" not in request:
                 self.progress_path.unlink(missing_ok=True)
@@ -183,9 +199,12 @@ class ManagedExperiment:
 
         runner = self.lab_root / "bin/run-experiment.sh"
         runner_command = [str(runner)]
-        if (self.lab_root / "config/kubeconfig").is_file():
+        if checkout:
             runner_command.insert(0, str(self.lab_root / "bin/with-docker-group.sh"))
-        options = ["--lab-root", str(self.lab_root)]
+            options_checkout = ["--accepted-request", str(self.request_path)]
+        else:
+            options_checkout = []
+        options = ["--lab-root", str(self.lab_root), *options_checkout]
         for value in request.get("env", []):
             options.extend(["--env", value])
         if request.get("skip_archives"):
@@ -209,6 +228,11 @@ class ManagedExperiment:
 
                 self.progress_path.unlink(missing_ok=True)
                 entry = queue["experiments"][index - 1]
+                if accepted:
+                    try:
+                        verify_revision(self.lab_root, accepted["revision"])
+                    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                        return self.reject_checkout(request, error, entry)
                 banner = f"Experiment {index}/{len(paths)} {path.name}"
                 print(f"=== {banner} starting ===", flush=True)
                 try:
@@ -262,6 +286,15 @@ class ManagedExperiment:
                     return exit_code
                 self.save(request)
         return 0
+
+    def reject_checkout(self, request: dict[str, Any], error: Exception, entry: dict | None = None) -> int:
+        message = str(error)
+        if entry is not None:
+            entry.update(status="failed", exit_code=1)
+        request["queue"]["error"] = message
+        print(message, file=sys.stderr, flush=True)
+        self.end_queue(request, "failed", 1)
+        return 1
 
     def end_queue(self, request: dict[str, Any], status: str, exit_code: int) -> None:
         request["queue"].update(status=status, exit_code=exit_code)

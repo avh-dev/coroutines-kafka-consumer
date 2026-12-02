@@ -406,6 +406,7 @@ def target_names_by_run(result_root: Path) -> dict[str, str]:
 
 def build_deployment(result_root: Path, report_dir: Path, destination: Path, replacements: dict[str, str]) -> None:
     raw = report_dir / "raw"
+    copy_portable(result_root / "accepted-checkout.json", destination / "accepted-checkout.json", replacements)
     for name in ("experiment.yaml", "resolved-experiment.yaml", "acceptance.yaml"):
         copy_portable(raw / name, destination / name, replacements)
     for root in materialized_roots(result_root):
