@@ -586,6 +586,35 @@ def write_atomic(path: Path, text: str) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def configure_operator_kubectl(config: LabConfig) -> None:
+    kubeconfig = config.lab_root / "config/kubeconfig"
+    if not kubeconfig.is_file():
+        return
+
+    home = Path.home()
+    shell_config = home / ".config/ckc-lab/kubectl.sh"
+    kubeconfig_arg = shlex.quote(str(kubeconfig))
+    write_atomic(shell_config, (
+        "# Managed by lab setup.\n"
+        'if [[ -z "${KUBECONFIG:-}" && ! -e "$HOME/.kube/config" && ! -L "$HOME/.kube/config"'
+        f" && -r {kubeconfig_arg} ]]; then\n"
+        f"  export KUBECONFIG={kubeconfig_arg}\n"
+        "fi\n"
+    ))
+    bashrc = home / ".bashrc"
+    hook = '  . "$HOME/.config/ckc-lab/kubectl.sh"'
+    contents = bashrc.read_text(encoding="utf-8") if bashrc.exists() else ""
+    if hook not in contents.splitlines():
+        with bashrc.open("a", encoding="utf-8") as stream:
+            stream.write(
+                '\n# Load the lab kubeconfig for interactive kubectl.\n'
+                'if [[ -r "$HOME/.config/ckc-lab/kubectl.sh" ]]; then\n'
+                f"{hook}\n"
+                "fi\n"
+            )
+    print(f"Lab kubeconfig: {kubeconfig}. For this shell, run: source {shlex.quote(str(shell_config))}")
+
+
 def environment_text(config: LabConfig) -> str:
     return "".join(f"{key}={shlex.quote(value)}\n" for key, value in lab_environment(config).items())
 
@@ -1044,14 +1073,18 @@ def setup_command(args: argparse.Namespace) -> int:
     if config.checkout and not config.split and not fresh:
         pending = config.path.with_name(PENDING_WORKER_CONFIG).is_file()
         if pending or add_worker or (sys.stdin.isatty() and prompt("Add a worker to this lab? (yes/no)", "no").lower() in {"y", "yes"}):
+            if not args.dry_run:
+                configure_operator_kubectl(config)
             return add_checkout_worker(config, dry_run=args.dry_run)
     if config.checkout and config.split:
         print_plan(config)
         if not args.dry_run:
+            configure_operator_kubectl(config)
             hardware_refresh_command(args)
         return up_command(argparse.Namespace(config=args.config, dry_run=args.dry_run, force_rebuild=False))
     bootstrap_command(argparse.Namespace(config=args.config, dry_run=args.dry_run))
     if config.checkout and not args.dry_run:
+        configure_operator_kubectl(config)
         hardware_refresh_command(args)
     result = up_command(argparse.Namespace(config=args.config, dry_run=args.dry_run, force_rebuild=False))
     if result == 0 and add_worker and config.checkout:
