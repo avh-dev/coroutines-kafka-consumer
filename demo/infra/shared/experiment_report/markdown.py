@@ -1264,8 +1264,12 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     row("Requested application placement", [escaped(target.configuration.get("placement")) for target in targets])
     if any(target.configuration.get("kafka_transport") for target in targets):
         row("Kafka transport", [escaped(target.configuration.get("kafka_transport") or "—") for target in targets])
-    if kafka.get("instance_type"):
-        row("MSK broker type", [escaped(kafka.get("instance_type")) for _ in targets])
+    msk_instance_types = [
+        target.configuration.get("msk_instance_type") or kafka.get("instance_type")
+        for target in targets
+    ]
+    if any(msk_instance_types):
+        row("MSK broker type", [escaped(instance_type) for instance_type in msk_instance_types])
     row("Consumer execution model", [execution_model(target) for target in targets])
     row("Autoscaling configuration", [autoscaling_configuration(target) for target in targets])
     if not any(target_uses_hpa(target) for target in targets):

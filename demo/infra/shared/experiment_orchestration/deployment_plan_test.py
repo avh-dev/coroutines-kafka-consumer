@@ -885,7 +885,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual(75, hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"])
 
     def test_hourly_qualification_guards_ckc_against_a_sustained_hot_pod(self) -> None:
-        source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hourly-50k-tls-warmup.yaml"
+        source = REPO_ROOT / "demo/infra/experiments/aws-hourly-50k-tls-qualification.yaml"
         resolved = resolve_experiment_definition(source, environment="aws")
         root = Path(self.temp.name) / "hourly-qualification"
         targets = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
@@ -1536,7 +1536,6 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertTrue(definitions)
         expected = {
             name: ("3.9.x" if name in {
-                "aws-ckc-hourly-50k-tls-warmup.yaml",
                 "aws-eks-1-35-autoscaling-smoke.yaml",
                 "aws-hourly-50k-tls-qualification.yaml",
                 "aws-long-50k-tls-two-peaks.yaml",

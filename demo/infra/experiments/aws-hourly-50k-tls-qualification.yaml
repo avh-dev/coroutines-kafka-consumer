@@ -1,6 +1,6 @@
 schema_version: 2
 name: aws-hourly-50k-tls-qualification
-description: Hour-aligned 50k TPS Spring Kafka baseline on three kafka.m7g.xlarge MSK brokers.
+description: Hour-aligned 50k TPS comparison of Spring Kafka on m7g.xlarge and CKC with traffic warm-up on t3.small.
 workload:
   stubs:
     error_rate_percent: 0
@@ -18,8 +18,7 @@ workload:
     workers: 100
     dispatcher_threads: 4
     base_tps: 50000
-    # 10k telemetry TPS uses two producers, with business-topic pools unchanged.
-    producer_capacity_tps: {order: 10000, batch: 10000, telemetry: 5000}
+    producer_capacity_tps: {order: 10000, batch: 10000, telemetry: 10000}
     # Half a normal curve from -4σ to its peak, sampled every five minutes and
     # normalized to 50k/s, then mirrored after the steady plateau.
     load_profile: 0 -> (5m, normal-ramp-1) -> 1 -> (5m, normal-ramp-2) -> 6 -> (5m, normal-ramp-3) -> 28 -> (5m, normal-ramp-4) -> 73 -> (5m, normal-ramp-5) -> 100 -> (10m, steady) -> 100 -> (5m, normal-cool-down-1) -> 73 -> (5m, normal-cool-down-2) -> 28 -> (5m, normal-cool-down-3) -> 6 -> (5m, normal-cool-down-4) -> 1 -> (5m, normal-cool-down-5) -> 0
@@ -61,6 +60,11 @@ targets:
 - name: spring-kafka.per-topic-keda-1-5
   annotation_label: Spring Kafka · native per-topic Kafka lag autoscaling · AWS TLS
   implementation: spring-kafka
+  lab: {kafka: {msk_instance_type: kafka.m7g.xlarge}}
+  workload:
+    load:
+      # Two producers for the 10k telemetry TPS segment of the Spring baseline.
+      producer_capacity_tps: {telemetry: 5000}
   scheduling: {alignment: utc_hour, minimum_lead_time: 5m}
   application:
     deployment_mode: per_topic
@@ -111,6 +115,62 @@ targets:
       order: {partitions: 210, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
       batch: {partitions: 195, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
       telemetry: {partitions: 285, processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED}
+- name: ckc.hpa-1-12
+  annotation_label: CKC · fixed one worker · HPA with traffic warm-up · AWS TLS
+  implementation: ckc
+  lab: {kafka: {msk_instance_type: kafka.t3.small}}
+  scheduling: {alignment: utc_hour, minimum_lead_time: 5m}
+  application:
+    replicas: 1
+    resources:
+      requests: {cpu: 850m, memory: 1Gi}
+      limits: {memory: 3Gi}
+    java_options: -Xms256m -Xmx768m -Xss256k -XX:+UseSerialGC
+    hpa:
+      enabled: true
+      min_replicas: 1
+      max_replicas: 12
+      target_cpu_utilization_percentage: 85
+      scale_down_stabilization_window_seconds: 300
+      hot_pod_cpu:
+        enabled: true
+        threshold_percentage: 100
+        averaging_window: 30s
+        observation_window: 2m
+        query_step: 15s
+        polling_interval_seconds: 15
+  runtime:
+    env:
+      DEMO_CONSUMER_PROCESSING_ENABLED: true
+      AUDIT_LOG_ENABLED: true
+      METRICS_IMPLEMENTATION: MICROMETER
+      KAFKA_CLIENT_METRICS_ENABLED: false
+      SPRING_KAFKA_LISTENER_METRICS_ENABLED: false
+      PROCESSING_DISPATCHER_TYPE: FIXED
+      WORKER_DISPATCHER_THREADS: 1
+      TRAFFIC_WARMUP_ENABLED: true
+      TRAFFIC_WARMUP_ORDER_QUOTA_PROFILE: &warmup_quota 1 -> (60s, first linear) -> 100 -> (90s, second linear) -> 300
+      TRAFFIC_WARMUP_BATCH_QUOTA_PROFILE: *warmup_quota
+      TRAFFIC_WARMUP_CAULDRON_QUOTA_PROFILE: *warmup_quota
+      TRAFFIC_WARMUP_DURATION_SECONDS: 150
+      TRAFFIC_WARMUP_MAX_INFLIGHT_DELEGATIONS: 300
+      TRAFFIC_WARMUP_PARTICIPANT_START_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_PREPARATION_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_COMPLETION_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_DELEGATION_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_PRODUCER_LINGER_MS: 15
+      TRAFFIC_WARMUP_PRODUCER_BATCH_SIZE: 32768
+      KAFKA_CONSUMER_FETCH_MIN_BYTES: 65536
+      KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 350
+      KAFKA_CONSUMER_MAX_POLL_RECORDS: 2000
+      KAFKA_CONSUMER_FETCH_MAX_BYTES: 52428800
+      KAFKA_CONSUMER_MAX_PARTITION_FETCH_BYTES: 1048576
+    planning_latency: {order_ms: 8, batch_ms: 7, telemetry_ms: 21}
+    parallelism: [workers]
+    topics:
+      order: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
+      batch: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
+      telemetry: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY}
 environments:
   aws:
     region: eu-central-1

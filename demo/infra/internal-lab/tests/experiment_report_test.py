@@ -1371,6 +1371,7 @@ class ExperimentReportTest(unittest.TestCase):
             metadata = run_dir / "run-metadata.json"
             document = json.loads(metadata.read_text(encoding="utf-8"))
             document["provenance"] = {"revision": revision, "images": [image]}
+            document["environment_evidence"]["kafka"]["instance_type"] = "kafka.m7g.xlarge"
             metadata.write_text(json.dumps(document), encoding="utf-8")
             (run_dir / "experiment-events.jsonl").write_text(
                 json.dumps(
@@ -1430,6 +1431,16 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertNotIn("Application nodes minimum", aws_markdown)
             self.assertNotIn("Application node-hours", aws_markdown)
             self.assertNotIn("Host Kafka CPU average", aws_markdown)
+            self.assertEqual("kafka.m7g.xlarge", report.targets[0].configuration["msk_instance_type"])
+
+            ckc = deepcopy(report.targets[0])
+            ckc.name = "ckc"
+            ckc.configuration["msk_instance_type"] = "kafka.t3.small"
+            report.targets.append(ckc)
+            self.assertIn(
+                '<th scope="row">MSK broker type</th><td>kafka.m7g.xlarge</td><td>kafka.t3.small</td>',
+                render_markdown(report),
+            )
 
     def test_results_timeline_uses_per_target_time_with_shared_scales(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -1195,7 +1195,7 @@ class AwsSessionTest(unittest.TestCase):
         self.assertEqual(8, config["eks"]["node_groups"]["application"]["max_size"])
         self.assertEqual(3000, config["targets"][0]["duration_seconds"])
 
-    def test_hourly_tls_qualifications_use_separate_fixed_msk_sizes(self) -> None:
+    def test_hourly_tls_qualification_materializes_spring_then_ckc_with_smaller_msk(self) -> None:
         args = SimpleNamespace(
             experiment="demo/infra/experiments/aws-hourly-50k-tls-qualification.yaml",
             experiment_id=None,
@@ -1210,13 +1210,8 @@ class AwsSessionTest(unittest.TestCase):
         resolved = session_module.resolve_experiment_definition(source, environment="aws")
         with tempfile.TemporaryDirectory() as directory:
             state = session_module.new_state(args, "safe-session", Path(directory))
-        args.experiment = "demo/infra/experiments/aws-ckc-hourly-50k-tls-warmup.yaml"
-        resolved_ckc = session_module.resolve_experiment_definition(REPO_ROOT / args.experiment, environment="aws")
-        with tempfile.TemporaryDirectory() as directory:
-            ckc_state = session_module.new_state(args, "safe-session", Path(directory))
 
         config = state["config"]
-        ckc_config = ckc_state["config"]
         self.assertEqual("tls", resolved.environment_definition["lab"]["kafka"]["transport"])
         self.assertEqual(
             "0 -> (5m, normal-ramp-1) -> 1 -> (5m, normal-ramp-2) -> 6 -> "
@@ -1229,19 +1224,18 @@ class AwsSessionTest(unittest.TestCase):
         )
         self.assertEqual([{"name": "steady-state", "start_seconds": 1500, "duration_seconds": 600}], resolved.test.definition["load_test"]["measurement_windows"])
         self.assertEqual("kafka.m7g.xlarge", config["kafka"]["instance_type"])
-        self.assertEqual("kafka.t3.small", ckc_config["kafka"]["instance_type"])
-        (spring,) = config["targets"]
-        (ckc,) = ckc_config["targets"]
-        self.assertEqual("spring-kafka.per-topic-keda-1-5", spring["name"])
-        self.assertEqual("ckc.hpa-1-12", ckc["name"])
-        for target in (spring, ckc):
-            self.assertFalse(target["lab"].get("kafka"))
-            self.assertEqual(3600, target["duration_seconds"])
-            self.assertEqual("utc_hour", target["start_alignment"])
-        spring_load = resolved.test.definition["load_test"]
-        ckc_load = resolved_ckc.test.definition["load_test"]
-        self.assertEqual({**spring_load, "producer_capacity_tps": {"order": 10000, "batch": 10000, "telemetry": 10000}}, ckc_load)
+        self.assertEqual(
+            ["spring-kafka.per-topic-keda-1-5", "ckc.hpa-1-12"],
+            [target["name"] for target in config["targets"]],
+        )
+        spring, ckc = config["targets"]
+        self.assertEqual("kafka.m7g.xlarge", spring["lab"]["kafka"]["msk_instance_type"])
+        self.assertEqual("kafka.t3.small", ckc["lab"]["kafka"]["msk_instance_type"])
+        spring_load, ckc_load = [target.test.definition["load_test"] for target in resolved.targets]
         self.assertEqual(5000, spring_load["producer_capacity_tps"]["telemetry"])
+        self.assertEqual(10000, ckc_load["producer_capacity_tps"]["telemetry"])
+        self.assertTrue(all(target["duration_seconds"] == 3600 for target in config["targets"]))
+        self.assertTrue(all(target["start_alignment"] == "utc_hour" for target in config["targets"]))
 
     def test_spring_tls_requalification_starts_without_hour_alignment(self) -> None:
         args = SimpleNamespace(

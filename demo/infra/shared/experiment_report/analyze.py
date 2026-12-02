@@ -1319,6 +1319,12 @@ def analyze_experiment(
         )
         configured_lab = configured_target.get("lab") if isinstance(configured_target, dict) else {}
         configured_kafka = configured_lab.get("kafka") if isinstance(configured_lab, dict) else {}
+        observed_kafka = environment_evidence.get("kafka")
+        msk_instance_type = observed_kafka.get("instance_type") if isinstance(observed_kafka, dict) else None
+        if not msk_instance_type and isinstance(configured_kafka, dict):
+            msk_instance_type = configured_kafka.get("msk_instance_type")
+        if msk_instance_type:
+            target_configuration["msk_instance_type"] = msk_instance_type
         if isinstance(configured_kafka, dict) and configured_kafka.get("transport"):
             target_configuration["kafka_transport"] = str(configured_kafka["transport"]).upper()
         if configured_application.get("deployment_mode") == "per_topic":

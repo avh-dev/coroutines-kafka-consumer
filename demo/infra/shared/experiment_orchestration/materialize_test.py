@@ -85,33 +85,23 @@ class MaterializeTest(unittest.TestCase):
         ))
 
     def test_hourly_qualification_materializes_warmup_topics_on_primary_kafka_for_ckc(self) -> None:
-        sources = (
-            "aws-hourly-50k-tls-qualification.yaml",
-            "aws-ckc-hourly-50k-tls-warmup.yaml",
-        )
-        deployments = []
-        broker_instances = []
-        with tempfile.TemporaryDirectory() as directory:
-            for name in sources:
-                source = REPO_ROOT / "demo/infra/experiments" / name
-                resolved = resolve_experiment_definition(source, environment="aws")
-                output_dir = Path(directory) / source.stem
-                (target,) = materialize_experiment(resolved, output_dir=output_dir, repo_dir=REPO_ROOT)
-                definition = yaml.safe_load(target.definition_path.read_text(encoding="utf-8"))
-                deployments.append(definition["deployment"])
-                terraform_inputs = yaml.safe_load(
-                    (output_dir / "environment" / "terraform-lab-inputs.json").read_text(encoding="utf-8")
-                )
-                broker_instances.append(terraform_inputs["msk_broker_instance_type"])
-                self.assertEqual(["m7i.xlarge"], terraform_inputs["support_node_instance_types"])
-                self.assertEqual((1, 1, 1), (
-                    terraform_inputs["support_node_desired_size"],
-                    terraform_inputs["support_node_min_size"],
-                    terraform_inputs["support_node_max_size"],
-                ))
+        source = REPO_ROOT / "demo/infra/experiments/aws-hourly-50k-tls-qualification.yaml"
+        resolved = resolve_experiment_definition(source, environment="aws")
 
-        spring, ckc = deployments
-        self.assertEqual(["kafka.m7g.xlarge", "kafka.t3.small"], broker_instances)
+        with tempfile.TemporaryDirectory() as directory:
+            targets = materialize_experiment(
+                resolved,
+                output_dir=Path(directory),
+                repo_dir=REPO_ROOT,
+            )
+            spring, ckc = [
+                yaml.safe_load(target.definition_path.read_text(encoding="utf-8"))["deployment"]
+                for target in targets
+            ]
+            terraform_inputs = yaml.safe_load(
+                (Path(directory) / "environment" / "terraform-lab-inputs.json").read_text(encoding="utf-8")
+            )
+
         self.assertEqual(["tls", "tls"], [spring["kafka_transport"], ckc["kafka_transport"]])
         self.assertFalse(spring["traffic_warmup_enabled"])
         self.assertTrue(ckc["traffic_warmup_enabled"])
@@ -129,6 +119,12 @@ class MaterializeTest(unittest.TestCase):
         )
         self.assertEqual(3, len(spring["kafka_topics"]))
         self.assertEqual(7, len(ckc["kafka_topics"]))
+        self.assertEqual(["m7i.xlarge"], terraform_inputs["support_node_instance_types"])
+        self.assertEqual((1, 1, 1), (
+            terraform_inputs["support_node_desired_size"],
+            terraform_inputs["support_node_min_size"],
+            terraform_inputs["support_node_max_size"],
+        ))
 
     def test_smoke_uses_two_minute_single_target_with_useful_traffic_windows(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/smoke.yaml"

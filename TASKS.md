@@ -597,7 +597,7 @@
 | [INFRA-387](#infra-387) | Configure kubectl for the checkout lab operator. | DONE |
 | [INFRA-388](#infra-388) | Wait for Linux CPU policy changes during lab setup and runs. | DONE |
 | [INFRA-389](#infra-389) | Use registry image bindings during checkout target preparation. | DONE |
-| [INFRA-390](#infra-390) | Prepare separate hourly AWS 50k runs for Spring on M7g and CKC with traffic warm-up on T3. | DONE |
+| [INFRA-390](#infra-390) | Compare Spring on M7g and CKC with traffic warm-up on T3 in one hourly AWS 50k experiment. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7520,8 +7520,9 @@ Verified all five published digests in the OptiLab registry. Passed 288 internal
 
 _Date: 2026-12-02_
 
-Prepare two fixed-size AWS sessions in order: Spring on three `kafka.m7g.xlarge` brokers, then CKC on three `kafka.t3.small` brokers.
+Run two targets in one AWS session. Start Spring on three `kafka.m7g.xlarge` brokers, then recreate MSK with three `kafka.t3.small` brokers for CKC.
 Create four single-partition CKC traffic warm-up topics on the primary T3 cluster through the existing Kafka reset.
 The 23 October archive recorded 48,040 msg/s for Spring and 49,999 msg/s for CKC during the plateau. The Spring shortfall was concentrated in fleet telemetry, and the producer logs reported no send failures.
 Increase the telemetry producer pool from one to two for Spring only. Verify the CKC workload matches the archived resolved test and keep all CKC target settings outside warm-up.
-Both definitions, 97 AWS tests, and 96 shared orchestration tests passed. The preceding shared warm-up change also passed 288 internal-lab tests. No workload was launched.
+Show the observed MSK broker type in each target column of the shared report. Cost Explorer evidence remains scoped to the AWS session.
+The definition, 97 AWS tests, 96 shared orchestration tests, and 288 internal-lab tests passed. No workload was launched.
