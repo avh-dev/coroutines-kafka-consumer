@@ -28,6 +28,14 @@ Docker, and k3s. The user systemd service stays available after logout.
 Use `lab experiment stop` to
 cancel the current run and the remaining queue.
 
+On the controller, after `lab setup`, a new interactive Bash session can use
+`kubectl -n ckc-perf get pods` as the operator. To enable it in the current
+session, run `source ~/.config/ckc-lab/kubectl.sh`. The Bash configuration
+uses the private lab kubeconfig when there is no `KUBECONFIG` or
+`~/.kube/config`. To select the lab explicitly, pass
+`--kubeconfig "$PWD/.demo-infra/internal-lab/config/kubeconfig"` from the
+repository root. That file grants administrator access to the lab cluster.
+
 The service reads the scripts, manifests, shared modules, and experiment
 catalog from the checkout. The next `lab experiment start smoke.yaml` reads
 the current YAML. `lab up` is available for rebuilding images or applying

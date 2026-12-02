@@ -272,6 +272,48 @@ nodes:
                 refresh.handler(refresh)
             self.assertEqual(snapshot, json.loads(snapshot_file.read_text()))
 
+    def test_setup_configures_bash_kubeconfig_without_overriding_operator_config(self) -> None:
+        path = self.checkout_config()
+        home = self.root / "operator-home"
+        home.mkdir()
+        bashrc = home / ".bashrc"
+        bashrc.write_text("# existing settings\n", encoding="utf-8")
+        kubeconfig = path.parent / "config/kubeconfig"
+        kubeconfig.parent.mkdir()
+        kubeconfig.write_text("test config\n", encoding="utf-8")
+        kubeconfig.chmod(0o600)
+        with (
+            mock.patch.object(Path, "home", return_value=home),
+            mock.patch.object(LAB, "clean_head"),
+            mock.patch.object(LAB, "bootstrap_command"),
+            mock.patch.object(LAB, "hardware_refresh_command"),
+            mock.patch.object(LAB, "up_command", return_value=0),
+            mock.patch.object(LAB.sys.stdin, "isatty", return_value=False),
+            redirect_stdout(io.StringIO()),
+        ):
+            setup = LAB.parser().parse_args(["--config", str(path), "setup"])
+            self.assertEqual(0, setup.handler(setup))
+            first = bashrc.read_text(encoding="utf-8")
+            self.assertTrue(first.startswith("# existing settings\n"))
+            self.assertEqual(0, setup.handler(setup))
+            self.assertEqual(first, bashrc.read_text(encoding="utf-8"))
+
+        def loaded_kubeconfig(selected: str = "") -> str:
+            return subprocess.check_output(
+                ["bash", "--noprofile", "--norc", "-c", '. "$HOME/.bashrc"; printf "%s" "${KUBECONFIG:-}"'],
+                env={**os.environ, "HOME": str(home), "KUBECONFIG": selected},
+                text=True,
+            )
+
+        self.assertEqual(str(kubeconfig), loaded_kubeconfig())
+        self.assertEqual("/another/cluster.yaml", loaded_kubeconfig("/another/cluster.yaml"))
+        personal_config = home / ".kube/config"
+        personal_config.parent.mkdir()
+        personal_config.write_text("personal config\n", encoding="utf-8")
+        self.assertEqual("", loaded_kubeconfig())
+        self.assertEqual("personal config\n", personal_config.read_text(encoding="utf-8"))
+        self.assertEqual(0o600, kubeconfig.stat().st_mode & 0o777)
+
     def test_refresh_preserves_snapshot_if_ethtool_omits_carrier(self) -> None:
         path = self.checkout_config()
         with mock.patch.object(LAB, "prompt", side_effect=[
