@@ -114,37 +114,58 @@ nodes:
         old_result = root / "results/existing/summary.json"
         old_result.parent.mkdir(parents=True)
         old_result.write_text('{"status":"complete"}', encoding="utf-8")
+        original_env = LAB.write_compatibility_environment(LAB.load_config(path)).read_bytes()
         digest = "sha256:" + "1" * 64
         image = f"192.0.2.10:5000/ckc-perf/demo-stubs@{digest}"
+        version = "v1.31.6+k3s1"
         command = ["--config", str(path), "setup", "--add-worker"]
         with (
             mock.patch.object(LAB, "clean_head"),
             mock.patch.object(LAB, "bindings", return_value={"LAB_IMAGE_STUBS": image}),
-            mock.patch.object(LAB, "manifest_digest", return_value=digest),
+            mock.patch.object(LAB, "manifest_digest", side_effect=[digest, None, digest]),
+            mock.patch.object(LAB, "capture", return_value=mock.Mock(
+                stdout=json.dumps({"clientVersion": {"gitVersion": "v1.32.0+k3s1"},
+                                   "serverVersion": {"gitVersion": version}}),
+            )) as capture,
             mock.patch.object(LAB.subprocess, "check_output", return_value="inactive\n"),
+            mock.patch.object(LAB.subprocess, "run") as update,
             mock.patch.object(LAB, "prompt", side_effect=["worker-ssh", "operator", "192.0.2.11", "worker-node", "direct", "2000000"]) as prompt,
             mock.patch.object(LAB, "run") as run,
             mock.patch.object(LAB, "bootstrap_node") as bootstrap,
             mock.patch.object(LAB, "verify_worker_registry", side_effect=[ValueError("pull failed"), None]) as verify,
-            mock.patch.object(LAB, "up_command") as up,
             redirect_stdout(io.StringIO()) as output,
         ):
             start = LAB.parser().parse_args(command)
             with self.assertRaisesRegex(ValueError, "pull failed"):
                 start.handler(start)
             self.assertFalse(LAB.load_config(path).split)
-            self.assertTrue(path.with_name(LAB.PENDING_WORKER_CONFIG).is_file())
+            pending = path.with_name(LAB.PENDING_WORKER_CONFIG)
+            saved_request = pending.read_bytes()
             self.assertFalse((root / "config/lab.env").exists())
 
             resume = LAB.parser().parse_args(["--config", str(path), "setup"])
+            with self.assertRaisesRegex(ValueError, "Run 'lab up' and then retry 'lab setup'"):
+                resume.handler(resume)
+            repair = LAB.parser().parse_args(["--config", str(path), "up"])
+            self.assertEqual(0, repair.handler(repair))
+            self.assertEqual([str(LAB.UPDATE_SCRIPT), "--repair-images"], update.call_args.args[0][-2:])
+            self.assertEqual(saved_request, pending.read_bytes())
+            self.assertEqual(original_env, (root / "lab.env").read_bytes())
+            start_experiment = LAB.parser().parse_args([
+                "--config", str(path), "experiment", "start", "smoke.yaml", "--no-update",
+            ])
+            with self.assertRaisesRegex(ValueError, "Worker setup is pending"):
+                start_experiment.handler(start_experiment)
             self.assertEqual(0, resume.handler(resume))
             self.assertEqual(6, prompt.call_count)
             self.assertEqual(2, verify.call_count)
             self.assertEqual(image, verify.call_args.args[1])
             self.assertEqual("agent", bootstrap.call_args.kwargs["node_role"])
             self.assertEqual(token, bootstrap.call_args.kwargs["token_file"])
+            self.assertEqual(version, bootstrap.call_args.kwargs["k3s_version"])
             self.assertEqual(2, bootstrap.call_count)
-            up.assert_not_called()
+            self.assertEqual(2, capture.call_count)
+            update.assert_called_once()
             self.assertTrue(all(call.args[0][2].endswith("configure-controller-peer.sh") for call in run.call_args_list))
         config = LAB.load_config(path)
         self.assertTrue(config.split)
@@ -155,6 +176,31 @@ nodes:
         self.assertIn("LAB_TOPOLOGY=split-application", (root / "config/lab.env").read_text())
         self.assertIn("LAB_APPLICATION_TARGET=operator@worker-ssh", (root / "config/lab.env").read_text())
         self.assertEqual('{"status":"complete"}', old_result.read_text())
+
+    def test_lan_worker_clock_access_is_retained_by_controller_bootstrap(self) -> None:
+        path = self.checkout_config()
+        with mock.patch.object(LAB, "prompt", side_effect=[
+            "worker-ssh", "operator", "192.0.2.11", "worker-node", "lan", "2000000",
+        ]):
+            topology = LAB.worker_candidate(LAB.load_config(path))
+        path.write_text(LAB.yaml.safe_dump(topology), encoding="utf-8")
+
+        with mock.patch.object(LAB, "run") as run:
+            args = LAB.parser().parse_args(["--config", str(path), "bootstrap"])
+            args.handler(args)
+            run.assert_called_once()
+            controller = run.call_args.args[0]
+            self.assertEqual("192.0.2.11", controller[controller.index("--chrony-client-address") + 1])
+            self.assertNotIn("--network-peer-address", controller)
+            run.reset_mock()
+            config = LAB.load_config(path)
+            LAB.bootstrap_node(
+                config, config.application, None, node_role="agent", token_file=self.root / "token",
+                dry_run=True, k3s_version="v1.31.6+k3s1",
+            )
+            worker = run.call_args.args[0][-1]
+            self.assertIn("--k3s-version v1.31.6+k3s1", worker)
+            self.assertNotIn("--network-peer-address", worker)
 
     def test_worker_setup_lock_rejects_an_active_queue(self) -> None:
         config = LAB.load_config(self.checkout_config())

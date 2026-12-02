@@ -16,7 +16,9 @@ NODE_ROLE="server"
 NODE_NAME=""
 SERVER_ADDRESS=""
 K3S_TOKEN_FILE=""
+K3S_VERSION=""
 NETWORK_PEER_ADDRESS=""
+CHRONY_CLIENT_ADDRESS=""
 CHECKOUT_CONTROLLER=0
 CHECKOUT_WORKER=0
 
@@ -31,7 +33,9 @@ while [[ $# -gt 0 ]]; do
     --node-name) NODE_NAME="${2:?--node-name requires a value}"; shift 2 ;;
     --server-address) SERVER_ADDRESS="${2:?--server-address requires a value}"; shift 2 ;;
     --k3s-token-file) K3S_TOKEN_FILE="${2:?--k3s-token-file requires a value}"; shift 2 ;;
+    --k3s-version) K3S_VERSION="${2:?--k3s-version requires a value}"; shift 2 ;;
     --network-peer-address) NETWORK_PEER_ADDRESS="${2:?--network-peer-address requires a value}"; shift 2 ;;
+    --chrony-client-address) CHRONY_CLIENT_ADDRESS="${2:?--chrony-client-address requires a value}"; shift 2 ;;
     --checkout-controller) CHECKOUT_CONTROLLER=1; shift ;;
     --checkout-worker) CHECKOUT_WORKER=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
@@ -76,6 +80,11 @@ if [[ -n "${NETWORK_PEER_ADDRESS}" && ! "${NETWORK_PEER_ADDRESS}" =~ ^[A-Za-z0-9
   echo "Invalid network peer address: ${NETWORK_PEER_ADDRESS}" >&2
   exit 1
 fi
+CHRONY_CLIENT_ADDRESS="${CHRONY_CLIENT_ADDRESS:-${NETWORK_PEER_ADDRESS}}"
+if [[ -n "${CHRONY_CLIENT_ADDRESS}" && ! "${CHRONY_CLIENT_ADDRESS}" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "Invalid chrony client address: ${CHRONY_CLIENT_ADDRESS}" >&2
+  exit 1
+fi
 if [[ "${NODE_ROLE}" == "agent" && ! -s "${K3S_TOKEN_FILE}" ]]; then
   echo "A readable k3s token file is required for an agent node." >&2
   exit 1
@@ -92,6 +101,10 @@ if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
 elif [[ "${CHECKOUT_WORKER}" -eq 1 ]]; then
   if [[ "${NODE_ROLE}" != "agent" ]] || ! id "${RUNTIME_USER}" >/dev/null 2>&1; then
     echo "A checkout worker needs an existing SSH account and the k3s agent role." >&2
+    exit 1
+  fi
+  if [[ ! "${K3S_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?\+k3s[0-9]+$ ]]; then
+    echo "An exact controller k3s release is required for a checkout worker." >&2
     exit 1
   fi
   if systemctl cat k3s-agent.service >/dev/null 2>&1 &&
@@ -180,8 +193,8 @@ makestep 0.1 3
 rtcsync
 logdir /var/log/chrony
 EOF
-  if [[ -n "${NETWORK_PEER_ADDRESS}" ]]; then
-    printf 'allow %s\n' "${NETWORK_PEER_ADDRESS}" >> "${CHRONY_CONFIG}"
+  if [[ -n "${CHRONY_CLIENT_ADDRESS}" ]]; then
+    printf 'allow %s\n' "${CHRONY_CLIENT_ADDRESS}" >> "${CHRONY_CONFIG}"
   fi
 else
   cat > "${CHRONY_CONFIG}" <<EOF
@@ -517,10 +530,17 @@ EOF
   systemctl daemon-reload
   systemctl enable ckc-worker-cpu.service
   systemctl restart ckc-worker-cpu.service
-  if ! systemctl cat k3s-agent.service >/dev/null 2>&1; then
+  installed_k3s_version=""
+  installer_version=()
+  if [[ -n "${K3S_VERSION}" ]]; then
+    installed_k3s_version="$(k3s --version 2>/dev/null | awk 'NR == 1 { print $3 }' || true)"
+    installer_version+=("INSTALL_K3S_VERSION=${K3S_VERSION}")
+  fi
+  if ! systemctl cat k3s-agent.service >/dev/null 2>&1 || [[ "${installed_k3s_version}" != "${K3S_VERSION}" ]]; then
     curl -sfL https://get.k3s.io | \
       K3S_URL="https://${SERVER_ADDRESS}:6443" K3S_TOKEN="$(<"${K3S_TOKEN_FILE}")" \
-      INSTALL_K3S_EXEC="agent --node-ip ${NODE_IP} --node-name ${NODE_NAME} --node-label ckc.dev/role=application" sh -
+      INSTALL_K3S_EXEC="agent --node-ip ${NODE_IP} --node-name ${NODE_NAME} --node-label ckc.dev/role=application" \
+      env "${installer_version[@]}" sh -
   else
     systemctl enable --now k3s-agent.service
   fi

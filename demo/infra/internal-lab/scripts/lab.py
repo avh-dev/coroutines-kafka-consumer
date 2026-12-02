@@ -417,6 +417,7 @@ def bootstrap_arguments(
     *,
     node_role: str,
     token_file: Path | None = None,
+    k3s_version: str | None = None,
 ) -> list[str]:
     arguments = [
         "--node-role", node_role,
@@ -426,8 +427,12 @@ def bootstrap_arguments(
     if config.split and (not config.checkout or config.application_link == "direct"):
         peer = config.application if node.name == config.infra.name else config.infra
         arguments.extend(["--network-peer-address", peer.lab_address])
+    if config.split and node_role == "server":
+        arguments.extend(["--chrony-client-address", config.application.lab_address])
     if token_file is not None:
         arguments.extend(["--k3s-token-file", str(token_file)])
+    if k3s_version is not None:
+        arguments.extend(["--k3s-version", k3s_version])
     checkout_worker = config.checkout and node_role == "agent"
     arguments.extend([
         "--runtime-user", node.admin_user if checkout_worker else config.runtime_user,
@@ -452,8 +457,11 @@ def bootstrap_node(
     node_role: str,
     token_file: Path | None,
     dry_run: bool,
+    k3s_version: str | None = None,
 ) -> None:
-    arguments = bootstrap_arguments(config, node, public_key, node_role=node_role, token_file=token_file)
+    arguments = bootstrap_arguments(
+        config, node, public_key, node_role=node_role, token_file=token_file, k3s_version=k3s_version,
+    )
     if node.local:
         run(["sudo", str(BOOTSTRAP_SCRIPT), *arguments], dry_run=dry_run)
         return
@@ -476,6 +484,7 @@ def bootstrap_node(
             run(["scp", str(token_file), f"{target}:{remote_token}"], dry_run=dry_run)
         remote_arguments = bootstrap_arguments(
             config, node, Path(remote_key) if public_key else None, node_role=node_role, token_file=remote_token,
+            k3s_version=k3s_version,
         )
         command = ["bash", remote_script, *remote_arguments]
         ssh_command = ["ssh", target]
@@ -630,9 +639,11 @@ def up_command(args: argparse.Namespace) -> int:
     config = load_config(args.config.resolve())
     if config.checkout and not args.dry_run:
         clean_head(REPO_ROOT)
-        require_finished_worker_setup(config)
-    environment_path = write_compatibility_environment(config)
+    repair_images = config.checkout and (config.lab_root / PENDING_WORKER_CONFIG).is_file()
+    environment_path = config.lab_root / "lab.env" if repair_images else write_compatibility_environment(config)
     command = [str(UPDATE_SCRIPT)]
+    if repair_images:
+        command.append("--repair-images")
     if args.force_rebuild:
         command.append("--force-rebuild")
     if config.checkout:
@@ -641,7 +652,8 @@ def up_command(args: argparse.Namespace) -> int:
     print("+ " + shlex.join(command))
     if not args.dry_run:
         subprocess.run(command, check=True, env=environment)
-    install_telegram_environment(config, dry_run=args.dry_run)
+    if not repair_images:
+        install_telegram_environment(config, dry_run=args.dry_run)
     return 0
 
 
@@ -856,7 +868,7 @@ def experiment_stop_command(args: argparse.Namespace) -> int:
 
 def require_finished_worker_setup(config: LabConfig) -> None:
     if config.path.with_name(PENDING_WORKER_CONFIG).exists():
-        raise ValueError("Worker setup is pending. Run 'lab setup' to finish before starting an experiment or updating the lab.")
+        raise ValueError("Worker setup is pending. Run 'lab setup' to finish before starting an experiment.")
 
 
 @contextmanager
@@ -943,15 +955,19 @@ def add_checkout_worker(config: LabConfig, *, dry_run: bool) -> int:
     if dry_run:
         print("Would configure the controller peer, join the worker, and verify a registry pull before saving the topology.")
         return 0
-    address = registry_address(config.infra.lab_address)
-    image = bindings(config.lab_root, address)["LAB_IMAGE_STUBS"]
-    digest = image.rsplit("@", 1)[1]
-    if manifest_digest(address, "demo-stubs", digest) != digest:
-        raise ValueError("The published stubs image is missing from the registry. Run lab up before adding a worker.")
-    token = config.lab_root / "config/k3s-join-token"
-    if not token.is_file():
-        raise ValueError("The controller join token is missing. Finish the controller setup first.")
     with worker_setup_lock(config):
+        address = registry_address(config.infra.lab_address)
+        image = bindings(config.lab_root, address)["LAB_IMAGE_STUBS"]
+        digest = image.rsplit("@", 1)[1]
+        if manifest_digest(address, "demo-stubs", digest) != digest:
+            raise ValueError("The published stubs image is missing. Run 'lab up' and then retry 'lab setup'.")
+        token = config.lab_root / "config/k3s-join-token"
+        if not token.is_file():
+            raise ValueError("The controller join token is missing. Finish the controller setup first.")
+        result = capture(["kubectl", "--kubeconfig", str(config.lab_root / "config/kubeconfig"), "version", "-o", "json"])
+        version = json.loads(result.stdout).get("serverVersion", {}).get("gitVersion", "")
+        if not isinstance(version, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\+k3s[0-9]+", version):
+            raise ValueError(f"Could not determine the controller's exact k3s release: {version!r}")
         if pending.is_file():
             print(f"Resuming worker setup from {pending}")
         else:
@@ -968,7 +984,7 @@ def add_checkout_worker(config: LabConfig, *, dry_run: bool) -> int:
             print("Changing the controller's Flannel interface will restart k3s.service.", flush=True)
         run(["sudo", "bash", str(SCRIPT_DIR / "configure-controller-peer.sh"), str(config.lab_root),
              worker.lab_address, proposed.application_link])
-        bootstrap_node(proposed, worker, None, node_role="agent", token_file=token, dry_run=False)
+        bootstrap_node(proposed, worker, None, node_role="agent", token_file=token, dry_run=False, k3s_version=version)
         verify_worker_registry(proposed, image)
         environment = environment_text(proposed)
         write_atomic(config.lab_root / "lab.env", environment)

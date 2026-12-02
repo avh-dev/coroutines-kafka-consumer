@@ -85,10 +85,13 @@ over that link. Setup announces any `k3s.service` restart needed to apply the
 controller's Flannel interface.
 
 Setup joins the worker, waits for Kubernetes `Ready`, and runs a probe pod
-on the worker using a digest that is already in the registry. It saves the
+on the worker using a digest that is already in the registry. The agent
+uses the controller's exact k3s release. Setup saves the
 split topology after the probe succeeds. If setup is interrupted, run
-`lab setup` again to resume. The controller's images, volumes, and earlier
-results stay in place.
+`lab setup` again to resume. If the registry lost the probe image, run `lab up`
+to restore the images, then retry `lab setup`. While worker setup is pending,
+`lab up` only publishes images and experiments cannot start. The controller's
+volumes and earlier results stay in place.
 
 ### Existing installed labs
 
