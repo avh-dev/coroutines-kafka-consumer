@@ -57,14 +57,18 @@ def on_host(target: str | None, *command: str) -> list[str]:
             "StrictHostKeyChecking=accept-new", target, shlex.join(arguments)]
 
 
-def frequency_values(name: str, target: str | None = None) -> list[int]:
+def _frequency_policy_readings(name: str, target: str | None) -> list[str]:
     readings = command_text(on_host(
         target, "sh", "-c", 'cat /sys/devices/system/cpu/cpufreq/policy*/"$1" 2>/dev/null', "cpufreq", name,
     ))
-    return [int(value) for value in readings.split() if value.isascii() and value.isdigit()]
+    return readings.split()
 
 
-def hardware_evidence(target: str | None = None) -> dict[str, Any]:
+def frequency_values(name: str, target: str | None = None) -> list[int]:
+    return [int(value) for value in _frequency_policy_readings(name, target) if value.isascii() and value.isdigit()]
+
+
+def hardware_evidence(target: str | None = None, *, include_governors: bool = False) -> dict[str, Any]:
     lscpu = command_json(on_host(target, "lscpu", "--json"))
     fields = {
         str(item.get("field") or "").rstrip(":"): str(item.get("data") or "").strip()
@@ -74,13 +78,20 @@ def hardware_evidence(target: str | None = None) -> dict[str, Any]:
     meminfo = command_text(on_host(target, "cat", "/proc/meminfo"))
     memory = re.search(r"^MemTotal:\s+(\d+) kB", meminfo, re.MULTILINE)
     hardware_max = frequency_values("cpuinfo_max_freq", target)
+    frequency: dict[str, Any] = {}
+    if hardware_max:
+        frequency["hardware_max_mhz"] = round(max(hardware_max) / 1000)
+    if include_governors:
+        governors = sorted(set(_frequency_policy_readings("scaling_governor", target)))
+        if governors:
+            frequency["governors"] = governors
     return {
         "cpu_model": fields.get("Model name"),
         "logical_cpus": fields.get("CPU(s)"),
         "sockets": fields.get("Socket(s)"),
         "cores_per_socket": fields.get("Core(s) per socket"),
         "max_mhz": fields.get("CPU max MHz"),
-        "frequency": {"hardware_max_mhz": round(max(hardware_max) / 1000)} if hardware_max else {},
+        "frequency": frequency,
         "memory_bytes": int(memory.group(1)) * 1024 if memory else None,
     }
 

@@ -219,9 +219,21 @@ class EnvironmentEvidenceTest(unittest.TestCase):
             "LAB_NODE_IP": "10.10.20.2", "LAB_APPLICATION_HOST": "10.10.20.3",
             "LAB_APPLICATION_LINK": "direct", "LAB_APPLICATION_TARGET": "ckc-lab@10.10.20.3",
         }
-        controller = {"cpu_model": "Controller CPU", "memory_bytes": 6 * 1024**3, "frequency": {}}
-        worker = {"cpu_model": "Worker CPU", "memory_bytes": 8 * 1024**3, "frequency": {}}
         link = {"type": "direct", "speed_mbps": 1000, "duplex": "full"}
+
+        def host_text(command: list[str]) -> str:
+            worker = command[0] == "ssh"
+            if command[-1].endswith("/proc/meminfo"):
+                return f"MemTotal: {(8 if worker else 6) * 1024**2} kB\n"
+            if command[-1].endswith("cpuinfo_max_freq"):
+                return "3000000\n"
+            if command[-1].endswith("scaling_governor"):
+                if worker:
+                    self.assertIn("ckc-lab@10.10.20.3", command)
+                    return "performance\nperformance\n"
+                return "powersave\nperformance\npowersave\n"
+            self.fail(f"Unexpected hardware probe {command}")
+
         with tempfile.TemporaryDirectory() as directory:
             metadata_file = Path(directory) / "run-metadata.json"
             metadata_file.write_text('{"run_id":"run-a"}', encoding="utf-8")
@@ -229,7 +241,10 @@ class EnvironmentEvidenceTest(unittest.TestCase):
                 patch("sys.argv", [str(SCRIPT), "--metadata", str(metadata_file), "--legacy-hardware"]),
                 patch.dict("os.environ", environment),
                 patch.object(MODULE, "kubernetes_evidence", return_value=({}, nodes, {"application": ["worker"]})),
-                patch.object(MODULE, "hardware_evidence", side_effect=[controller, worker]) as hardware,
+                patch.object(hardware_snapshot, "command_json", side_effect=lambda command: {
+                    "lscpu": [{"field": "Model name:", "data": "Worker CPU" if command[0] == "ssh" else "Controller CPU"}],
+                }),
+                patch.object(hardware_snapshot, "command_text", side_effect=host_text),
                 patch.object(MODULE, "inter_host_link", return_value=link) as inter_host_link,
                 patch.object(MODULE, "frequency_values", return_value=[2_000_000]),
                 patch.object(MODULE, "node_runtime_metrics", return_value={}),
@@ -237,14 +252,16 @@ class EnvironmentEvidenceTest(unittest.TestCase):
                 patch.object(MODULE, "java_version", return_value=None),
             ):
                 self.assertEqual(0, MODULE.main())
-            self.assertEqual("ckc-lab@10.10.20.3", hardware.call_args.args[0])
             inter_host_link.assert_called_once_with(
                 "10.10.20.2", "10.10.20.3", "ckc-lab@10.10.20.3", "direct", require_carrier=False,
             )
             evidence = json.loads(metadata_file.read_text())["environment_evidence"]
         self.assertEqual("Controller CPU", evidence["hardware"]["cpu_model"])
+        self.assertEqual(["performance", "powersave"], evidence["hardware"]["frequency"]["governors"])
+        self.assertEqual(["performance", "powersave"], evidence["hosts"][0]["hardware"]["frequency"]["governors"])
         self.assertEqual(8 * 1024**3, evidence["hosts"][1]["hardware"]["memory_bytes"])
         self.assertEqual(2000, evidence["hosts"][1]["hardware"]["frequency"]["configured_max_mhz"])
+        self.assertEqual(["performance"], evidence["hosts"][1]["hardware"]["frequency"]["governors"])
         self.assertEqual(link, evidence["inter_host_link"])
 
     def test_runtime_clock_telemetry_filters_clock_state_by_node(self) -> None:

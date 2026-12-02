@@ -253,7 +253,7 @@ def resolved_hosts(
 
 
 def legacy_hardware_evidence(controller: str, nodes: list[dict[str, Any]]) -> dict[str, Any]:
-    hosts = [{"name": controller, "role": "controller", "hardware": hardware_evidence()}]
+    hosts = [{"name": controller, "role": "controller", "hardware": hardware_evidence(include_governors=True)}]
     target = os.environ.get("LAB_APPLICATION_TARGET")
     link = {}
     if target:
@@ -262,7 +262,7 @@ def legacy_hardware_evidence(controller: str, nodes: list[dict[str, Any]]) -> di
             worker = command_text(on_host(target, "hostname")).strip()
         if not worker or worker == controller:
             raise ValueError(f"Could not identify the legacy application worker at {target}.")
-        hardware = hardware_evidence(target)
+        hardware = hardware_evidence(target, include_governors=True)
         if not hardware.get("cpu_model"):
             raise ValueError(f"Could not collect hardware from the legacy application worker at {target}.")
         limits = frequency_values("scaling_max_freq", target)
