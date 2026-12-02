@@ -177,6 +177,59 @@ nodes:
         self.assertIn("LAB_APPLICATION_TARGET=operator@worker-ssh", (root / "config/lab.env").read_text())
         self.assertEqual('{"status":"complete"}', old_result.read_text())
 
+    def test_setup_restarts_controller_before_querying_version_on_resume(self) -> None:
+        path = self.checkout_config()
+        root = path.parent
+        token = root / "config/k3s-join-token"
+        token.parent.mkdir()
+        token.write_text("test-token\n", encoding="utf-8")
+        with mock.patch.object(LAB, "prompt", side_effect=[
+            "worker-ssh", "operator", "192.0.2.11", "worker-node", "direct", "2000000",
+        ]):
+            topology = LAB.worker_candidate(LAB.load_config(path))
+        pending = path.with_name(LAB.PENDING_WORKER_CONFIG)
+        pending.write_text(LAB.yaml.safe_dump(topology), encoding="utf-8")
+
+        digest = "sha256:" + "1" * 64
+        image = f"192.0.2.10:5000/ckc-perf/demo-stubs@{digest}"
+        version = "v1.31.6+k3s1"
+        api_available = False
+
+        def configure_peer(command: list[str]) -> None:
+            nonlocal api_available
+            self.assertEqual(["sudo", "bash", str(LAB.SCRIPT_DIR / "configure-controller-peer.sh"),
+                              str(root), "192.0.2.11", "direct"], command)
+            self.assertTrue(pending.is_file())
+            api_available = True
+
+        def kubectl_version(command: list[str]) -> subprocess.CompletedProcess[str]:
+            if not api_available:
+                raise subprocess.CalledProcessError(1, command, stderr="connection refused")
+            self.assertEqual(["kubectl", "--kubeconfig", str(root / "config/kubeconfig"), "version", "-o", "json"], command)
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"serverVersion": {"gitVersion": version}}))
+
+        with (
+            mock.patch.object(LAB, "clean_head"),
+            mock.patch.object(LAB, "bindings", return_value={"LAB_IMAGE_STUBS": image}),
+            mock.patch.object(LAB, "manifest_digest", return_value=digest),
+            mock.patch.object(LAB.subprocess, "check_output", return_value="inactive\n"),
+            mock.patch.object(LAB, "prompt") as prompt,
+            mock.patch.object(LAB, "run", side_effect=configure_peer) as restart,
+            mock.patch.object(LAB, "capture", side_effect=kubectl_version) as capture,
+            mock.patch.object(LAB, "bootstrap_node") as bootstrap,
+            mock.patch.object(LAB, "verify_worker_registry") as verify,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(0, LAB.main(["--config", str(path), "setup"]))
+            prompt.assert_not_called()
+            restart.assert_called_once()
+            capture.assert_called_once()
+            bootstrap.assert_called_once()
+            self.assertEqual(version, bootstrap.call_args.kwargs["k3s_version"])
+            verify.assert_called_once()
+        self.assertFalse(pending.exists())
+        self.assertTrue(LAB.load_config(path).split)
+
     def test_lan_worker_clock_access_is_retained_by_controller_bootstrap(self) -> None:
         path = self.checkout_config()
         with mock.patch.object(LAB, "prompt", side_effect=[

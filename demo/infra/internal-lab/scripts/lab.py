@@ -964,10 +964,6 @@ def add_checkout_worker(config: LabConfig, *, dry_run: bool) -> int:
         token = config.lab_root / "config/k3s-join-token"
         if not token.is_file():
             raise ValueError("The controller join token is missing. Finish the controller setup first.")
-        result = capture(["kubectl", "--kubeconfig", str(config.lab_root / "config/kubeconfig"), "version", "-o", "json"])
-        version = json.loads(result.stdout).get("serverVersion", {}).get("gitVersion", "")
-        if not isinstance(version, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\+k3s[0-9]+", version):
-            raise ValueError(f"Could not determine the controller's exact k3s release: {version!r}")
         if pending.is_file():
             print(f"Resuming worker setup from {pending}")
         else:
@@ -984,6 +980,11 @@ def add_checkout_worker(config: LabConfig, *, dry_run: bool) -> int:
             print("Changing the controller's Flannel interface will restart k3s.service.", flush=True)
         run(["sudo", "bash", str(SCRIPT_DIR / "configure-controller-peer.sh"), str(config.lab_root),
              worker.lab_address, proposed.application_link])
+        # A previous Flannel restart may have left the API down until the helper retries it.
+        result = capture(["kubectl", "--kubeconfig", str(config.lab_root / "config/kubeconfig"), "version", "-o", "json"])
+        version = json.loads(result.stdout).get("serverVersion", {}).get("gitVersion", "")
+        if not isinstance(version, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\+k3s[0-9]+", version):
+            raise ValueError(f"Could not determine the controller's exact k3s release: {version!r}")
         bootstrap_node(proposed, worker, None, node_role="agent", token_file=token, dry_run=False, k3s_version=version)
         verify_worker_registry(proposed, image)
         environment = environment_text(proposed)
