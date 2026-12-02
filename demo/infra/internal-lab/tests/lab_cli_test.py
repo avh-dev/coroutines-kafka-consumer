@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -109,6 +110,9 @@ nodes:
     @mock.patch.object(LAB, "clean_head")
     def test_checkout_start_and_logs_use_local_entrypoints(self, _head: mock.Mock, run: mock.Mock, _status: mock.Mock) -> None:
         path = self.checkout_config()
+        installed = path.parent / "state/experiment/experiment-service.py"
+        installed.parent.mkdir(parents=True)
+        installed.touch()
         args = LAB.parser().parse_args([
             "--config", str(path), "experiment", "start", "smoke.yaml", "--no-update",
         ])
@@ -123,6 +127,49 @@ nodes:
         args = LAB.parser().parse_args(["--config", str(path), "experiment", "logs", "--follow"])
         args.handler(args)
         self.assertEqual(["tail", "-f", "-n", "100", str(path.parent / "logs/managed-experiment.log")], run.call_args.args[0])
+
+    def test_checkout_can_inspect_and_stop_an_active_queue_before_service_upgrade(self) -> None:
+        config_path = self.checkout_config()
+        root = config_path.parent
+        assets = LAB_SCRIPT.parents[1] / "assets"
+        (root / "libexec").symlink_to(assets / "libexec", target_is_directory=True)
+        state = root / "state/experiment"
+        state.mkdir(parents=True)
+        request = state / "request.json"
+        request.write_text(json.dumps({
+            "experiment": "smoke.yaml",
+            "queue": {
+                "status": "running", "current_index": 1, "exit_code": None,
+                "experiments": [{"experiment": "smoke.yaml", "status": "running", "exit_code": None}],
+            },
+        }), encoding="utf-8")
+        systemctl = self.root / "systemctl"
+        systemctl.write_text(
+            """#!/bin/sh
+case "$2" in
+  show) printf 'ActiveState=active\nSubState=running\nResult=success\n' ;;
+  stop) printf '%s\n' "$3" > "$LAB_ROOT/stop-requested" ;;
+  *) exit 1 ;;
+esac
+""", encoding="utf-8",
+        )
+        systemctl.chmod(0o755)
+        command = ["--config", str(config_path), "experiment"]
+        with mock.patch.dict(os.environ, {"PATH": f"{self.root}:{os.environ['PATH']}"}):
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(0, LAB.main([*command, "status", "--json"]))
+            self.assertEqual("running", json.loads(output.getvalue())["queue"]["status"])
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(0, LAB.main([*command, "stop"]))
+            self.assertEqual("cancelling", json.loads(request.read_text(encoding="utf-8"))["queue"]["status"])
+            self.assertEqual("ckc-experiment.service", (root / "stop-requested").read_text().strip())
+
+        with mock.patch.object(LAB, "clean_head"), mock.patch.object(LAB, "up_command") as up:
+            for options in ([], ["--no-update"]):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "Run 'lab up'"):
+                    args = LAB.parser().parse_args([*command, "start", *options, "smoke.yaml"])
+                    args.handler(args)
+            up.assert_not_called()
 
     def test_dirty_checkout_blocks_update_and_start_with_existing_images(self) -> None:
         config = self.checkout_config()
