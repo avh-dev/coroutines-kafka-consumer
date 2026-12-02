@@ -5,6 +5,7 @@ import gzip
 import tarfile
 import tempfile
 import unittest
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 
@@ -108,7 +109,7 @@ class CanonicalFinalizerTest(unittest.TestCase):
             root = Path(directory)
             run = root / "run-a"
             run.mkdir()
-            with patch("demo.infra.shared.result_bundle.collect.export_loki_run", side_effect=OSError("offline")):
+            with patch.object(import_module(".collect", __package__), "export_loki_run", side_effect=OSError("offline")):
                 manifest = collect(
                     result_root=root,
                     run_dirs=[run],

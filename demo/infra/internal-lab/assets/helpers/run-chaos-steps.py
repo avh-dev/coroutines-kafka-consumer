@@ -543,7 +543,9 @@ def verified_drain_connection(
         match = re.search(r"brokerEpoch=(\S+) drainId=(\S+) context=(\S+) advertisedBroker=(\S+)", line)
         timestamp = re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", line)
         if match and timestamp and match[1] == epoch and match[4] == address and match.groups()[:3] in acknowledgements:
-            if datetime.fromisoformat(timestamp[0]) > datetime.fromisoformat(endpoint["observedAt"]):
+            connection_at = datetime.fromisoformat(timestamp[0].replace("Z", "+00:00"))
+            observed_at = datetime.fromisoformat(endpoint["observedAt"].replace("Z", "+00:00"))
+            if connection_at > observed_at:
                 return line
     return None
 

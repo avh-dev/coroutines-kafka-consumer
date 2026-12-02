@@ -23,15 +23,16 @@ from typing import Any, Sequence
 
 try:
     import yaml
-except ImportError as error:
-    raise SystemExit("PyYAML is required on the operator machine (apt install python3-yaml).") from error
+except ModuleNotFoundError as error:
+    if error.name != "yaml":
+        raise
+    yaml = None
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[3]
 sys.path.insert(0, str(SCRIPT_DIR.parent / "assets/helpers"))
 
-from experiment_test import validate_internal_lab_experiments
 from checkout_git import clean_head
 from hardware_snapshot import SNAPSHOT_PATH, collect_hardware_snapshot
 from registry_images import bindings, manifest_digest, registry_address
@@ -813,6 +814,8 @@ def print_managed_status(config: LabConfig, *, json_output: bool = False) -> int
 
 
 def experiment_start_command(args: argparse.Namespace) -> int:
+    from experiment_test import validate_internal_lab_experiments
+
     config = load_config(args.config.resolve())
     if config.checkout and not args.dry_run:
         clean_head(REPO_ROOT)
@@ -1060,6 +1063,7 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description="Configure and deploy the CKC internal lab.")
     root.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     commands = root.add_subparsers(dest="command", required=True)
+    commands.add_parser("help", help="Show the lab commands.")
     initialize = commands.add_parser("init", help="Create a validated local lab configuration.")
     initialize.add_argument("--force", action="store_true")
     initialize.add_argument("--non-interactive", action="store_true")
@@ -1117,7 +1121,14 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+    root = parser()
+    args = root.parse_args(argv)
+    if args.command == "help":
+        root.print_help()
+        return 0
+    if yaml is None:
+        print("PyYAML is required. Run lab setup or install python3-yaml.", file=sys.stderr)
+        return 1
     try:
         return int(args.handler(args))
     except (FileNotFoundError, FileExistsError, ValueError, subprocess.CalledProcessError) as error:
