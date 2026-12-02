@@ -593,6 +593,7 @@
 | [INFRA-383](#infra-383) | Add a worker to an existing checkout lab through setup. | DONE |
 | [INFRA-384](#infra-384) | Capture hardware snapshots independently of experiment runs. | DONE |
 | [INFRA-385](#infra-385) | Fix lab CLI startup on a clean Ubuntu checkout. | DONE |
+| [INFRA-386](#infra-386) | Fix Kafka Thread Stats startup with the Maven Central agent. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7475,3 +7476,12 @@ _Date: 2026-12-02_
 Restore compatibility with Ubuntu's system Python and make CLI help available before lab setup.
 Render Kafka limits using Python 3.10-compatible f-strings and normalize UTC timestamps in the broker drain check.
 Test help without PyYAML, and keep the result-bundle test mocks compatible with Python 3.10.
+
+<a id="infra-386"></a>
+### INFRA-386 - Fix Kafka Thread Stats startup with the Maven Central agent
+
+_Date: 2026-12-02_
+
+Use the released Thread Stats agent's grouping properties for internal-lab Kafka.
+Reload the bind-mounted agent configuration during base deployment for both Kafka topologies and show recent agent diagnostics if the metrics endpoint fails.
+Verified the published 0.1.0 JAR with Kafka 4.3.1 in isolated containers. The existing single broker recovered after restart, and all three cluster brokers exposed Kafka thread groups. Passed 285 internal-lab tests.
