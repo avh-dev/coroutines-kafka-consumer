@@ -593,7 +593,7 @@
 | [INFRA-383](#infra-383) | Add a worker to an existing checkout lab through setup. | DONE |
 | [INFRA-384](#infra-384) | Capture hardware snapshots independently of experiment runs. | DONE |
 | [INFRA-385](#infra-385) | Fix lab CLI startup on a clean Ubuntu checkout. | DONE |
-| [INFRA-386](#infra-386) | Fix Kafka Thread Stats startup with the Maven Central agent. | IN_PROGRESS |
+| [INFRA-386](#infra-386) | Fix Kafka Thread Stats startup with the Maven Central agent. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
