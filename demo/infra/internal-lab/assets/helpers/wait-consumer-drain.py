@@ -12,6 +12,10 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from checkout_imports import add_shared_import_path
+
+add_shared_import_path()
+
 from experiment_orchestration.drain import DRAINED, IDLE, ConsumerDrainTracker, exact_group_regex
 from experiment_progress import ProgressWriter
 

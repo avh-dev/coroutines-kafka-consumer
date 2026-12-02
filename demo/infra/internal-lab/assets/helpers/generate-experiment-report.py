@@ -5,6 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from checkout_imports import add_shared_import_path
+
+add_shared_import_path()
+
 from experiment_report import generate_experiment_reports
 from experiment_report.analyze import load_yaml
 from experiment_report.generate import write_report

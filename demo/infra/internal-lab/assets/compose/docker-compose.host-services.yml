@@ -289,7 +289,8 @@ services:
       GF_SERVER_DOMAIN: "${LAB_HOST:-localhost}"
       GF_SERVER_ROOT_URL: "http://${LAB_HOST:-localhost}:3000/"
     volumes:
-      - ${LAB_ROOT}/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ${LAB_ROOT}/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ${LAB_ROOT}/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
       - ${LAB_ROOT}/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - loki

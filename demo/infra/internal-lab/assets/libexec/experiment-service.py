@@ -36,8 +36,10 @@ def load_document(path: Path) -> dict[str, Any]:
 
 
 def systemctl(*args: str, capture: bool = False, check: bool = True) -> str:
+    environment = dict(os.environ)
+    environment.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     result = subprocess.run(
-        ["systemctl", "--user", *args], check=check, text=True, capture_output=capture,
+        ["systemctl", "--user", *args], check=check, text=True, capture_output=capture, env=environment,
     )
     return result.stdout.strip() if capture else ""
 
@@ -178,11 +180,16 @@ class ManagedExperiment:
                 self.save(request)
 
         runner = self.lab_root / "bin/run-experiment.sh"
+        runner_command = [str(runner)]
+        if (self.lab_root / "config/kubeconfig").is_file():
+            runner_command.insert(0, str(self.lab_root / "bin/with-docker-group.sh"))
         options = ["--lab-root", str(self.lab_root)]
         for value in request.get("env", []):
             options.extend(["--env", value])
         if request.get("skip_archives"):
             options.append("--skip-archives")
+        if request.get("notify_hook"):
+            options.extend(["--notify-hook", request["notify_hook"]])
         environment = {**os.environ, "EXPERIMENT_PROGRESS_FILE": str(self.progress_path)}
         notify_hook = self.lab_root / "notify/notify.sh"
         if notify_hook.is_file() and os.access(notify_hook, os.X_OK):
@@ -204,7 +211,7 @@ class ManagedExperiment:
                 print(f"=== {banner} starting ===", flush=True)
                 try:
                     child = subprocess.Popen(
-                        [str(runner), str(path), *options],
+                        [*runner_command, str(path), *options],
                         env=environment,
                         stdin=subprocess.DEVNULL,
                     )

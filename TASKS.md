@@ -587,6 +587,7 @@
 | [INFRA-377](#infra-377) | Align the pod scale with peak throughput before load decreases. | DONE |
 | [INFRA-378](#infra-378) | Show adaptive p99 on low-traffic sections of results timelines. | DONE |
 | [INFRA-379](#infra-379) | Restore the controller CPU policy before audit analysis. | DONE |
+| [INFRA-380](#infra-380) | Run the single-host internal lab from a repository checkout. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7393,3 +7394,16 @@ Passed 254 internal-lab unit tests, systemd unit verification, and acquisition, 
 After review, require the worker CPU service before k3s-agent can start. Keep a failed controller restoration in cancellation metadata and show the final retry outcome in managed status.
 Passed 259 unit tests. Verified the systemd dependency with temporary services and a failed restoration followed by a retry against simulated sysfs.
 After the second review, retry controller restoration when cancellation ends without confirmation, including when the runner cannot write its result. Passed 260 internal-lab unit tests.
+
+<a id="infra-380"></a>
+### INFRA-380 - Run the single-host internal lab from a checkout
+
+_Date: 2026-12-01_
+
+Use the controller checkout as the source for experiment definitions and runtime assets. Keep generated state and results under the checkout.
+Start the user service locally without an operator SSH key. Route the shared runner through the same managed launch path for checkout labs.
+Resolve Thread Stats 0.1.0 from Maven Central for the demo starter and Kafka agent. Built the demo and verified the downloaded artifacts with empty Gradle and Maven caches.
+Passed 262 internal-lab, 167 shared-infrastructure, and 121 demo unit tests. Verified local startup, live YAML lookup, and status and log retrieval with a temporary user service and stubbed workload.
+Clean Ubuntu bootstrap and the live smoke experiment remain pending.
+After review, install ACL tooling on the controller, resolve shared Python imports through checkout links, bind-mount Grafana provider directories directly, and invoke the Telegram sender with Python.
+Passed 265 internal-lab tests. Verified Kafka TLS preparation from a clean Ubuntu container, the provisioned dashboard through the Grafana API, and result export through checkout links with an empty PYTHONPATH.

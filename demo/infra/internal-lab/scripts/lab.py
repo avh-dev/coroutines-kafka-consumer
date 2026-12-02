@@ -64,12 +64,13 @@ class LabConfig:
     topology: str
     runtime_user: str
     lab_root: Path
-    public_key: Path
+    public_key: Path | None
     telegram_env: Path
     performance_cpu_khz: int
     application_link: str
     redis_address: str
     nodes: tuple[Node, ...]
+    checkout: bool = False
 
     @property
     def infra(self) -> Node:
@@ -106,20 +107,23 @@ def load_config(path: Path) -> LabConfig:
         raise FileNotFoundError(f"Lab configuration was not found: {path}. Run 'lab.sh init' first.")
     document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     root = _mapping(document, "lab configuration")
-    if root.get("version") != 1:
-        raise ValueError("lab configuration version must be 1")
+    if root.get("version") not in {1, 2}:
+        raise ValueError("lab configuration version must be 1 or 2")
+    checkout = root["version"] == 2
     topology = _non_empty(root.get("topology"), "topology")
     if topology not in {"single-host", "split-application"}:
         raise ValueError(f"topology must be single-host or split-application; got {topology!r}")
+    if checkout and topology != "single-host":
+        raise ValueError("checkout setup currently supports a single host")
     runtime = _mapping(root.get("runtime"), "runtime")
-    runtime_user = _non_empty(runtime.get("user"), "runtime.user")
+    runtime_user = getpass.getuser() if checkout else _non_empty(runtime.get("user"), "runtime.user")
     if not USER_PATTERN.fullmatch(runtime_user):
         raise ValueError(f"runtime.user is not a valid Linux user: {runtime_user!r}")
-    lab_root = Path(_non_empty(runtime.get("root"), "runtime.root"))
+    lab_root = path.resolve().parent if checkout else Path(_non_empty(runtime.get("root"), "runtime.root"))
     if not lab_root.is_absolute() or lab_root == Path("/") or not PATH_PATTERN.fullmatch(str(lab_root)):
         raise ValueError("runtime.root must be a non-root absolute path")
     operator = _mapping(root.get("operator"), "operator")
-    public_key = Path(_non_empty(operator.get("public_key"), "operator.public_key")).expanduser()
+    public_key = None if checkout else Path(_non_empty(operator.get("public_key"), "operator.public_key")).expanduser()
     telegram_env = Path(str(operator.get("telegram_env") or "~/.config/ckc-lab/telegram.env")).expanduser()
     performance_cpu_khz = int(runtime.get("performance_cpu_khz", default_performance_cpu_khz(topology)))
     if performance_cpu_khz < 0:
@@ -164,6 +168,8 @@ def load_config(path: Path) -> LabConfig:
         raise ValueError("lab nodes must have unique names, k3s_name values, and lab_address values")
     controller = controllers[0]
     application = applications[0]
+    if checkout and not controller.local:
+        raise ValueError("a checkout lab must run on the local controller")
     redis_address = controller.lab_address
     if "redis_address" in network:
         value = _non_empty(network["redis_address"], "network.redis_address")
@@ -193,7 +199,7 @@ def load_config(path: Path) -> LabConfig:
             raise ValueError("split-application worker may only host the application k3s agent")
     return LabConfig(
         path, topology, runtime_user, lab_root, public_key, telegram_env,
-        performance_cpu_khz, application_link, redis_address, tuple(nodes),
+        performance_cpu_khz, application_link, redis_address, tuple(nodes), checkout,
     )
 
 
@@ -207,13 +213,20 @@ def default_public_key() -> Path:
 
 
 def default_lab_address(host: str) -> str:
+    if host == "local":
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))
+                return str(probe.getsockname()[0])
+        except OSError:
+            pass
     lookup = socket.gethostname() if host == "local" else host
     try:
         addresses = socket.getaddrinfo(lookup, None, socket.AF_INET, socket.SOCK_STREAM)
     except socket.gaierror:
         return ""
-    values = [entry[4][0] for entry in addresses if entry[4][0] != "127.0.0.1"]
-    return values[0] if values else "127.0.0.1"
+    values = [entry[4][0] for entry in addresses if not ipaddress.IPv4Address(entry[4][0]).is_loopback]
+    return values[0] if values else ""
 
 
 def prompt(label: str, default: str) -> str:
@@ -226,6 +239,8 @@ def init_command(args: argparse.Namespace) -> int:
     path = args.config.resolve()
     if path.exists() and not args.force:
         raise FileExistsError(f"Lab configuration already exists: {path}. Use --force to replace it.")
+    if getattr(args, "checkout", False):
+        return init_checkout(args, path)
     interactive = not args.non_interactive
     host = args.host
     admin_user = args.admin_user
@@ -314,6 +329,44 @@ def init_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def init_checkout(args: argparse.Namespace, path: Path) -> int:
+    address = args.lab_address or default_lab_address("local")
+    if not args.non_interactive:
+        print("Internal lab setup\n")
+        address = prompt("IPv4 address used by lab services", address)
+        worker = prompt("Use a separate worker? (yes/no)", "no").lower()
+        if worker in {"y", "yes"}:
+            print("This setup prepares the controller. A worker can be added in a later checkout setup.")
+        elif worker not in {"n", "no"}:
+            raise ValueError("worker choice must be yes or no")
+    try:
+        ip = ipaddress.IPv4Address(address)
+        if ip.is_loopback or ip.is_unspecified:
+            raise ValueError(f"{ip} is not reachable from the cluster")
+        address = str(ip)
+    except ValueError as error:
+        raise ValueError("A local IPv4 address is required for lab services") from error
+    frequency = args.performance_cpu_khz or 0
+    if frequency < 0:
+        raise ValueError("CPU frequency must be zero or a positive integer in kHz")
+    document = {
+        "version": 2,
+        "topology": "single-host",
+        "operator": {"telegram_env": args.telegram_env},
+        "runtime": {"performance_cpu_khz": frequency},
+        "nodes": {"infra": {
+            "host": "local",
+            "admin_user": getpass.getuser(),
+            "lab_address": address,
+            "roles": ["controller", "k3s-server", "services", "application"],
+        }},
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    print(f"Lab configuration written: {path}")
+    return 0
+
+
 def print_plan(config: LabConfig) -> None:
     print("\nResolved lab plan:")
     print(f"  topology:     {config.topology}")
@@ -347,7 +400,7 @@ def capture(command: Sequence[str], *, check: bool = True) -> subprocess.Complet
 def bootstrap_arguments(
     config: LabConfig,
     node: Node,
-    public_key: Path,
+    public_key: Path | None,
     *,
     node_role: str,
     token_file: Path | None = None,
@@ -366,16 +419,19 @@ def bootstrap_arguments(
         "--runtime-user", config.runtime_user,
         "--lab-root", str(config.lab_root),
         "--node-ip", node.lab_address,
-        "--authorized-key-file", str(public_key),
         "--performance-cpu-khz", str(config.performance_cpu_khz),
     ])
+    if public_key is not None:
+        arguments.extend(["--authorized-key-file", str(public_key)])
+    if config.checkout:
+        arguments.append("--checkout-controller")
     return arguments
 
 
 def bootstrap_node(
     config: LabConfig,
     node: Node,
-    public_key: Path,
+    public_key: Path | None,
     *,
     node_role: str,
     token_file: Path | None,
@@ -385,6 +441,7 @@ def bootstrap_node(
     if node.local:
         run(["sudo", str(BOOTSTRAP_SCRIPT), *arguments], dry_run=dry_run)
         return
+    assert public_key is not None
     target = f"{node.admin_user}@{node.ssh_host}"
     remote_dir = f"/tmp/ckc-lab-bootstrap-{os.getuid()}"
     remote_script = f"{remote_dir}/bootstrap-host.sh"
@@ -434,12 +491,15 @@ def combined_authorized_keys(operator_key: Path, controller_key: Path, directory
 
 def bootstrap_command(args: argparse.Namespace) -> int:
     config = load_config(args.config.resolve())
-    public_key = config.public_key.resolve()
-    if not public_key.is_file():
-        raise FileNotFoundError(f"Operator public key was not found: {public_key}")
+    public_key = config.public_key
+    if public_key is not None:
+        public_key = public_key.resolve()
+        if not public_key.is_file():
+            raise FileNotFoundError(f"Operator public key was not found: {public_key}")
     print_plan(config)
     bootstrap_node(config, config.infra, public_key, node_role="server", token_file=None, dry_run=args.dry_run)
     if config.split:
+        assert public_key is not None
         with tempfile.TemporaryDirectory(prefix="ckc-lab-bootstrap-") as temporary:
             directory = Path(temporary)
             token, controller_key = fetch_controller_bootstrap_material(config, directory, dry_run=args.dry_run)
@@ -471,6 +531,8 @@ def write_compatibility_environment(config: LabConfig) -> Path:
         "LAB_APPLICATION_NODE_SELECTOR": "" if not config.split else "ckc.dev/role=application",
         "LAB_CONTROLLER_NODE_SELECTOR": "" if not config.split else "ckc.dev/role=controller",
     }
+    if config.checkout:
+        values["CKC_CHECKOUT_LAB"] = "1"
     path.write_text("".join(f"{key}={shlex.quote(value)}\n" for key, value in values.items()), encoding="utf-8")
     return path
 
@@ -487,6 +549,17 @@ def install_telegram_environment(config: LabConfig, *, dry_run: bool) -> None:
         return
     target = runtime_target(config)
     destination = config.lab_root / "config/telegram.env"
+    if config.checkout:
+        if not dry_run:
+            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                try:
+                    stream.write(source.read_bytes())
+                    stream.close()
+                    temporary.replace(destination)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        return
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     if not dry_run:
         remote_digest = capture([
@@ -511,6 +584,8 @@ def up_command(args: argparse.Namespace) -> int:
     command = [str(UPDATE_SCRIPT)]
     if args.force_rebuild:
         command.append("--force-rebuild")
+    if config.checkout:
+        command = [str(SCRIPT_DIR.parent / "assets/bin/with-docker-group.sh"), *command]
     environment = {**os.environ, "CKC_LAB_ENV": str(environment_path)}
     print("+ " + shlex.join(command))
     if not args.dry_run:
@@ -531,6 +606,8 @@ def resolve_repository_experiment(value: Path) -> Path:
 
 def managed_command(config: LabConfig, action: str) -> list[str]:
     entrypoint = config.lab_root / "libexec/experiment-service.py"
+    if config.checkout:
+        return ["env", f"LAB_ROOT={config.lab_root}", str(entrypoint), action]
     path = shlex.quote(str(entrypoint))
     missing = shlex.quote("The installed lab needs an update. Run 'lab up' before managing experiments.")
     return [
@@ -686,6 +763,8 @@ def experiment_start_command(args: argparse.Namespace) -> int:
         "env": list(args.env),
         "skip_archives": bool(args.skip_archives),
     }
+    if args.notify_hook:
+        request["notify_hook"] = str(args.notify_hook.resolve())
     command = managed_command(config, "start")
     print("+ " + shlex.join(command), flush=True)
     if args.dry_run:
@@ -700,8 +779,7 @@ def experiment_status_command(args: argparse.Namespace) -> int:
 
 def experiment_logs_command(args: argparse.Namespace) -> int:
     config = load_config(args.config.resolve())
-    target = runtime_target(config)
-    command = ["ssh", "-o", "BatchMode=yes", target, "tail"]
+    command = ["tail"] if config.checkout else ["ssh", "-o", "BatchMode=yes", runtime_target(config), "tail"]
     if args.follow:
         command.append("-f")
     command.extend(["-n", str(args.lines), str(config.lab_root / "logs/managed-experiment.log")])
@@ -718,13 +796,9 @@ def experiment_stop_command(args: argparse.Namespace) -> int:
 def setup_command(args: argparse.Namespace) -> int:
     if not args.config.exists():
         init_args = argparse.Namespace(
-            config=args.config, force=False, non_interactive=False, host="local",
-            admin_user=getpass.getuser(), lab_address="", runtime_user="ckc-lab",
-            lab_root="/opt/ckc-lab", public_key=str(default_public_key()),
+            config=args.config, force=False, non_interactive=False, checkout=True, lab_address="",
             telegram_env=str(Path.home() / ".config/ckc-lab/telegram.env"),
             performance_cpu_khz=None,
-            topology="single-host", application_host="", application_admin_user=getpass.getuser(),
-            application_lab_address="", application_k3s_name="", application_link="lan",
         )
         init_command(init_args)
     bootstrap_command(argparse.Namespace(config=args.config, dry_run=args.dry_run))
@@ -738,6 +812,7 @@ def parser() -> argparse.ArgumentParser:
     initialize = commands.add_parser("init", help="Create a validated local lab configuration.")
     initialize.add_argument("--force", action="store_true")
     initialize.add_argument("--non-interactive", action="store_true")
+    initialize.add_argument("--checkout", action="store_true", help="Configure a single-host lab in this checkout.")
     initialize.add_argument("--host", default="local")
     initialize.add_argument("--admin-user", default=getpass.getuser())
     initialize.add_argument("--lab-address", default="")
@@ -768,6 +843,7 @@ def parser() -> argparse.ArgumentParser:
     start = experiment_commands.add_parser("start", help="Start detached experiments in the given order.")
     start.add_argument("experiments", nargs="+", type=Path)
     start.add_argument("--env", action="append", default=[])
+    start.add_argument("--notify-hook", type=Path)
     start.add_argument("--skip-archives", action="store_true")
     start.add_argument("--no-update", action="store_true")
     start.add_argument("--dry-run", action="store_true")

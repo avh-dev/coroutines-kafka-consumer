@@ -3,6 +3,10 @@
 set -euo pipefail
 
 LAB_ROOT="${LAB_ROOT:-/opt/ckc-lab}"
+LAB_KUBECONFIG="%h/.kube/config"
+if [[ -f "${LAB_ROOT}/config/kubeconfig" ]]; then
+  LAB_KUBECONFIG="${LAB_ROOT}/config/kubeconfig"
+fi
 TEMPLATE="${LAB_ROOT}/systemd/ckc-experiment.service.in"
 UNIT_DIR="${HOME}/.config/systemd/user"
 UNIT_PATH="${UNIT_DIR}/ckc-experiment.service"
@@ -19,7 +23,7 @@ for required_template in "${TEMPLATE}" "${TELEGRAM_SERVICE_TEMPLATE}" "${TELEGRA
 done
 
 mkdir -p "${UNIT_DIR}" "${LAB_ROOT}/logs" "${LAB_ROOT}/state/experiment" "${LAB_ROOT}/state/notifications/telegram"
-sed "s#@LAB_ROOT@#${LAB_ROOT}#g" "${TEMPLATE}" > "${UNIT_PATH}.tmp"
+sed -e "s#@LAB_ROOT@#${LAB_ROOT}#g" -e "s#@KUBECONFIG@#${LAB_KUBECONFIG}#g" "${TEMPLATE}" > "${UNIT_PATH}.tmp"
 mv "${UNIT_PATH}.tmp" "${UNIT_PATH}"
 sed "s#@LAB_ROOT@#${LAB_ROOT}#g" "${TELEGRAM_SERVICE_TEMPLATE}" > "${TELEGRAM_SERVICE_PATH}.tmp"
 mv "${TELEGRAM_SERVICE_PATH}.tmp" "${TELEGRAM_SERVICE_PATH}"

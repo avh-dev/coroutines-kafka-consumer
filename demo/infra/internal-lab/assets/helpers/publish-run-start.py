@@ -8,6 +8,10 @@ import os
 from pathlib import Path
 from typing import Any
 
+from checkout_imports import add_shared_import_path
+
+add_shared_import_path()
+
 from experiment_events import append_event, publish_grafana_annotation
 from experiment_notifications import notify
 

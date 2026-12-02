@@ -7,8 +7,44 @@ are generated and replaced for each target.
 
 ## Configure and install
 
-The operator can run the repository on the lab host, on a laptop, or on another
-Linux machine with SSH access to the lab host. Start the setup wizard:
+On a clean Ubuntu controller, clone the repository and run the setup wizard from
+the checkout. Define the `lab` alias from the repository root.
+
+```bash
+alias lab="$PWD/demo/infra/internal-lab/scripts/lab.sh"
+lab setup
+lab experiment start smoke.yaml
+lab experiment status
+lab experiment logs -f
+```
+
+Choose the controller's IPv4 address that the pods can reach. This setup
+prepares a single-node lab. It uses the current Ubuntu user and stores
+configuration, Kubernetes credentials, generated files, logs, and results in
+`.demo-infra/internal-lab/`. It installs PyYAML before starting the wizard
+when necessary, and bootstrap installs the JDK, Docker, and k3s. The user
+systemd service stays available after logout. Use `lab experiment stop` to
+cancel the current run and the remaining queue.
+
+The service reads the scripts, manifests, shared modules, and experiment
+catalog from the checkout. The next `lab experiment start smoke.yaml` reads
+the current YAML. `lab up` is available for rebuilding images or applying
+changes to base services. The same managed launch can be submitted from the
+repository root:
+
+```bash
+demo/infra/run-experiment.sh smoke.yaml --environment internal-lab
+```
+
+For unattended single-host configuration, run
+`lab init --checkout --non-interactive --lab-address <controller-ipv4>`, then
+`lab setup`. The demo application and Kafka agent both resolve Thread Stats
+from Maven Central using `threadStatsVersion` in `gradle.properties`.
+
+### Existing installed labs
+
+The existing version-1 configuration continues to use its installed root and
+runtime user. The following commands configure that installation mode:
 
 ```bash
 demo/infra/internal-lab/scripts/lab.sh init
@@ -148,10 +184,7 @@ service logs under `logs`, and run results under `results`.
 it mutates the remote host. An unchanged checkout exits without running Gradle
 or transferring files; a changed checkout synchronizes only the affected
 artifacts. The demo starter and Java agent use the same `threadStatsVersion`
-from `gradle.properties`. Snapshot artifacts are normally taken from the local
-Maven repository; if the agent is absent there, Gradle resolves it from the
-configured Maven repositories. Updating the lab never builds the neighboring
-Thread Stats checkout.
+from `gradle.properties`. Gradle resolves both from Maven Central.
 
 ### Optional warm-up Kafka transport
 
@@ -683,6 +716,14 @@ After shared orchestration, reporting, dashboard, audit, or bundle changes:
    and workload labels;
 6. verify Kafka exporter metrics and inspect the generated report;
 7. open the produced evidence through the shared offline restore kit.
+
+After setup, query Grafana for the provisioned dashboard using the lab's admin
+password. Check that the response shows `dashboard.title` as `CKC Overview`
+and `meta.provisioned` as `true`.
+
+```bash
+curl -fsS --user admin http://127.0.0.1:3000/api/dashboards/uid/ckc-overview
+```
 
 To prepare a smoke run without launching it as an installation check:
 

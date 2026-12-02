@@ -27,6 +27,7 @@ class RunRequest:
     notify_hook: str
     telegram_env: Path
     max_session_hours: int
+    internal_lab_checkout: bool = False
 
 
 class EnvironmentAdapter(Protocol):
@@ -70,6 +71,19 @@ class InternalLabAdapter:
     name = "internal-lab"
 
     def command(self, request: RunRequest, experiment: ResolvedExperiment) -> list[str]:
+        if request.internal_lab_checkout:
+            arguments = [
+                str(request.repo_root / "demo/infra/internal-lab/scripts/lab.sh"),
+                "--config", str(request.lab_root / "lab.yaml"),
+                "experiment", "start", str(request.experiment),
+            ]
+            if not request.build_images:
+                arguments.append("--no-update")
+            for value in request.env:
+                arguments.extend(["--env", value])
+            if request.notify_hook:
+                arguments.extend(["--notify-hook", request.notify_hook])
+            return arguments
         helper = request.lab_root / "helpers/run-experiment.py"
         installed_experiment = request.lab_root / "experiments" / request.experiment.name
         arguments = [
@@ -146,14 +160,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     repo_root = Path(__file__).resolve().parents[4]
     experiment = args.experiment.resolve()
+    if args.environment == "internal-lab" and not experiment.is_file():
+        experiment = (repo_root / "demo/infra/experiments" / args.experiment).resolve()
     if not experiment.is_file():
         raise FileNotFoundError(f"Experiment was not found: {experiment}")
     lab_root = args.lab_root or Path("/opt/ckc-lab")
     internal_lab_host = args.internal_lab_host or "optilab"
     internal_lab_user = args.internal_lab_user or "ckc-lab"
-    lab_config_path = repo_root / ".demo-infra/internal-lab/lab.yaml"
+    checkout_root = args.lab_root or repo_root / ".demo-infra/internal-lab"
+    lab_config_path = checkout_root / "lab.yaml"
+    if not lab_config_path.is_file():
+        lab_config_path = repo_root / ".demo-infra/internal-lab/lab.yaml"
+    local_controller = args.internal_lab_host in (None, "local") and args.internal_lab_user is None
+    internal_lab_checkout = args.environment == "internal-lab" and local_controller
     if args.environment == "internal-lab" and lab_config_path.is_file():
         lab_config = yaml.safe_load(lab_config_path.read_text(encoding="utf-8")) or {}
+        internal_lab_checkout = lab_config.get("version") == 2
+        if internal_lab_checkout and not local_controller:
+            raise ValueError("A checkout lab uses the local controller and the current user")
         runtime = lab_config.get("runtime") or {}
         nodes = lab_config.get("nodes") or {}
         controller = next((node for node in nodes.values() if "controller" in (node.get("roles") or [])), {})
@@ -162,6 +186,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         internal_lab_host = args.internal_lab_host or str(controller.get("host") or "optilab")
         if internal_lab_host == "local":
             internal_lab_host = "127.0.0.1"
+    if internal_lab_checkout:
+        lab_root = checkout_root.resolve()
     request = RunRequest(
         repo_root=repo_root,
         experiment=experiment,
@@ -175,5 +201,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         notify_hook=args.notify_hook,
         telegram_env=args.telegram_env.expanduser().resolve(),
         max_session_hours=args.max_session_hours,
+        internal_lab_checkout=internal_lab_checkout,
     )
     return run(request)

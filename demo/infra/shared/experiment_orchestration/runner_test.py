@@ -59,6 +59,34 @@ class SharedExperimentRunnerTest(unittest.TestCase):
         self.assertIn("/opt/ckc-lab/experiments/portable-smoke.yaml", command[-1])
         self.assertIn("AUDIT_LOG_ENABLED=true", command[-1])
 
+    def test_checkout_internal_lab_adapter_dispatches_to_the_local_managed_cli(self) -> None:
+        request = RunRequest(**{
+            **self.request("internal-lab").__dict__,
+            "internal_lab_checkout": True,
+            "lab_root": Path(self.temp.name),
+            "notify_hook": "/tmp/operator-hook",
+        })
+        command = InternalLabAdapter().command(request, mock.Mock())
+
+        self.assertEqual([
+            str(REPO_ROOT / "demo/infra/internal-lab/scripts/lab.sh"),
+            "--config", str(request.lab_root / "lab.yaml"),
+            "experiment", "start", str(request.experiment),
+            "--no-update", "--env", "AUDIT_LOG_ENABLED=true", "--notify-hook", "/tmp/operator-hook",
+        ], command)
+
+    @mock.patch.object(runner, "run", return_value=0)
+    def test_shared_entrypoint_selects_the_checkout_configuration(self, dispatch: mock.Mock) -> None:
+        state = Path(self.temp.name)
+        (state / "lab.yaml").write_text("version: 2\n", encoding="utf-8")
+        self.assertEqual(0, runner.main([
+            "smoke.yaml", "--environment", "internal-lab", "--lab-root", str(state),
+        ]))
+        request = dispatch.call_args.args[0]
+        self.assertTrue(request.internal_lab_checkout)
+        self.assertEqual(state, request.lab_root)
+        self.assertEqual(REPO_ROOT / "demo/infra/experiments/smoke.yaml", request.experiment)
+
     def test_aws_adapter_keeps_operator_env_out_of_cloud_command(self) -> None:
         request = self.request("aws")
         experiment = mock.Mock(environment_definition={"region": "eu-central-1"})

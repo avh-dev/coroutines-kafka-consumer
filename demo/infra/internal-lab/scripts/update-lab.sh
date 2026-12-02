@@ -13,7 +13,7 @@ if [[ "$(basename -- "${GIT_COMMON_DIR}")" == ".git" && -d "$(dirname -- "${GIT_
 else
   REPORT_REPOSITORY_ROOT="${REPO_ROOT}"
 fi
-STATE_DIR="${REPO_ROOT}/.demo-infra/internal-lab"
+DEFAULT_STATE_DIR="${REPO_ROOT}/.demo-infra/internal-lab"
 DEFAULT_LAB_ROOT="/opt/ckc-lab"
 LEGACY_LAB_ROOT="/opt/ckc-internal-lab"
 LEGACY_FINGERPRINT_LOCALE="${LC_ALL:-${LC_COLLATE:-${LANG:-C}}}"
@@ -30,6 +30,14 @@ Options:
   --force-rebuild  Rebuild and reload lab images even if the fingerprint matches.
   -h, --help       Show this help.
 EOF
+}
+
+controller() {
+  if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+    bash -c "$1"
+  else
+    ssh -o BatchMode=yes -o ConnectTimeout=5 "${LAB_TARGET}" "$1"
+  fi
 }
 
 resolve_host_ip() {
@@ -142,7 +150,7 @@ remote_image_is_current() {
   local service="$1"
   local fingerprint="$2"
 
-  ssh "${LAB_TARGET}" \
+  controller \
     "test \"\$(cat '${LAB_ROOT}/state/fingerprints/images/${service}.fingerprint' 2>/dev/null || true)\" = '${fingerprint}'"
 }
 
@@ -156,7 +164,7 @@ worker_image_is_current() {
 }
 
 k3s_image_cache_is_current() {
-  ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "${LAB_TARGET}" \
+  controller \
     "sudo -n /usr/local/libexec/ckc-lab/import-k3s-images --check" || return 1
   if [[ -n "${LAB_APPLICATION_TARGET:-}" ]]; then
     ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "${LAB_APPLICATION_TARGET}" \
@@ -168,7 +176,7 @@ remote_fingerprint_matches() {
   local name="$1"
   local fingerprint="$2"
 
-  ssh "${LAB_TARGET}" \
+  controller \
     "test \"\$(cat '${LAB_ROOT}/state/fingerprints/${name}.fingerprint' 2>/dev/null || true)\" = '${fingerprint}'"
 }
 
@@ -180,32 +188,17 @@ remote_paths_exist() {
   for path in "${paths[@]}"; do
     command="${command} test -e '$(printf "%q" "${path}")';"
   done
-  ssh "${LAB_TARGET}" "${command}"
+  controller "${command}"
 }
 
 resolve_thread_stats_agent() {
-  if [[ -n "${THREAD_STATS_AGENT_JAR:-}" ]]; then
-    if [[ ! -f "${THREAD_STATS_AGENT_JAR}" ]]; then
-      echo "THREAD_STATS_AGENT_JAR does not exist: ${THREAD_STATS_AGENT_JAR}" >&2
-      exit 1
-    fi
-    printf "%s\n" "${THREAD_STATS_AGENT_JAR}"
-    return
-  fi
-
-  local version maven_repository maven_jar staged_jar
+  local version staged_jar
   version="$(sed -n 's/^threadStatsVersion=//p' "${REPO_ROOT}/gradle.properties" | tail -n 1)"
   if [[ -z "${version}" ]]; then
     echo "threadStatsVersion is missing from gradle.properties." >&2
     exit 1
   fi
-  maven_repository="${MAVEN_REPO_LOCAL:-${HOME}/.m2/repository}"
-  maven_jar="${maven_repository}/dev/avh/threadstats/thread-stats-agent/${version}/thread-stats-agent-${version}.jar"
   staged_jar="${REPO_ROOT}/build/internal-lab/thread-stats-agent/${version}/thread-stats-agent.jar"
-  if [[ -f "${maven_jar}" ]]; then
-    printf '%s\n' "${maven_jar}"
-    return
-  fi
   if [[ ! -f "${staged_jar}" ]]; then
     echo "Resolving Thread Stats agent dev.avh.threadstats:thread-stats-agent:${version}." >&2
     (cd "${REPO_ROOT}" && ./gradlew --quiet stageThreadStatsAgent >&2)
@@ -221,14 +214,14 @@ record_remote_fingerprint() {
   local name="$1"
   local fingerprint="$2"
 
-  ssh "${LAB_TARGET}" "mkdir -p '${LAB_ROOT}/state/fingerprints' && printf '%s\n' '${fingerprint}' > '${LAB_ROOT}/state/fingerprints/${name}.fingerprint'"
+  controller "mkdir -p '${LAB_ROOT}/state/fingerprints' && printf '%s\n' '${fingerprint}' > '${LAB_ROOT}/state/fingerprints/${name}.fingerprint'"
 }
 
 record_remote_image_fingerprint() {
   local service="$1"
   local fingerprint="$2"
 
-  ssh "${LAB_TARGET}" "mkdir -p '${LAB_ROOT}/state/fingerprints/images' && printf '%s\n' '${fingerprint}' > '${LAB_ROOT}/state/fingerprints/images/${service}.fingerprint'"
+  controller "mkdir -p '${LAB_ROOT}/state/fingerprints/images' && printf '%s\n' '${fingerprint}' > '${LAB_ROOT}/state/fingerprints/images/${service}.fingerprint'"
   if [[ -n "${LAB_APPLICATION_TARGET:-}" ]]; then
     ssh "${LAB_APPLICATION_TARGET}" "mkdir -p '${LAB_ROOT}/state/fingerprints/images' && printf '%s\n' '${fingerprint}' > '${LAB_ROOT}/state/fingerprints/images/${service}.fingerprint'"
   fi
@@ -239,22 +232,36 @@ sync_internal_lab_assets() {
 
   mkdir -p "$(dirname -- "${repository_env}")"
   printf 'CKC_REPOSITORY_ROOT=%q\n' "${REPORT_REPOSITORY_ROOT}" > "${repository_env}"
+  if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+    local assets="${REPO_ROOT}/demo/infra/internal-lab/assets" path
+    mkdir -p "${LAB_ROOT}/docker" "${LAB_ROOT}/grafana" "${LAB_ROOT}/helpers"
+    for path in bin libexec k8s notify systemd; do
+      link_checkout_asset "${assets}/${path}" "${LAB_ROOT}/${path}"
+    done
+    link_checkout_asset "${assets}/compose" "${LAB_ROOT}/docker/compose"
+    link_checkout_asset "${assets}/grafana" "${LAB_ROOT}/grafana/templates"
+    for path in "${assets}/helpers/"*.py; do
+      link_checkout_asset "${path}" "${LAB_ROOT}/helpers/${path##*/}"
+    done
+    sync_file "${repository_env}" "${LAB_ROOT}/config/repository.env"
+    return
+  fi
   sync_path "${REPO_ROOT}/demo/infra/internal-lab/assets/bin" "${LAB_ROOT}/bin"
   sync_path "${REPO_ROOT}/demo/infra/internal-lab/assets/libexec" "${LAB_ROOT}/libexec"
-  ssh "${LAB_TARGET}" "mkdir -p '${LAB_ROOT}/helpers'"
+  controller "mkdir -p '${LAB_ROOT}/helpers'"
   for helper in "${REPO_ROOT}/demo/infra/internal-lab/assets/helpers/"*.py; do
     sync_file "${helper}" "${LAB_ROOT}/helpers/$(basename "${helper}")"
   done
   sync_path "${REPO_ROOT}/demo/infra/internal-lab/assets/compose" "${LAB_ROOT}/docker/compose"
   sync_path "${REPO_ROOT}/demo/infra/internal-lab/assets/k8s" "${LAB_ROOT}/k8s"
   sync_path "${REPO_ROOT}/demo/infra/internal-lab/assets/systemd" "${LAB_ROOT}/systemd"
-  ssh "${LAB_TARGET}" "mkdir -p '${LAB_ROOT}/notify'"
+  controller "mkdir -p '${LAB_ROOT}/notify'"
   sync_file "${REPO_ROOT}/demo/infra/internal-lab/assets/notify/README.md" "${LAB_ROOT}/notify/README.md"
   sync_file "${REPO_ROOT}/demo/infra/internal-lab/assets/notify/notify-telegram.py" "${LAB_ROOT}/notify/notify-telegram.py"
   sync_file "${REPO_ROOT}/demo/infra/internal-lab/assets/notify/notify.sh" "${LAB_ROOT}/notify/notify.sh"
   sync_file "${repository_env}" "${LAB_ROOT}/config/repository.env"
   sync_path "${REPO_ROOT}/demo/infra/internal-lab/assets/grafana" "${LAB_ROOT}/grafana/templates"
-  ssh "${LAB_TARGET}" "chmod +x '${LAB_ROOT}/bin/'*.sh '${LAB_ROOT}/libexec/'*.sh '${LAB_ROOT}/libexec/'*.py '${LAB_ROOT}/helpers/result_bundle/restore/'*.sh '${LAB_ROOT}/helpers/result_bundle/restore/'*.py '${LAB_ROOT}/notify/'*.sh '${LAB_ROOT}/notify/'*.py 2>/dev/null || true"
+  controller "chmod +x '${LAB_ROOT}/bin/'*.sh '${LAB_ROOT}/libexec/'*.sh '${LAB_ROOT}/libexec/'*.py '${LAB_ROOT}/helpers/result_bundle/restore/'*.sh '${LAB_ROOT}/helpers/result_bundle/restore/'*.py '${LAB_ROOT}/notify/'*.sh '${LAB_ROOT}/notify/'*.py 2>/dev/null || true"
 }
 
 sync_runtime_test_assets() {
@@ -266,6 +273,18 @@ sync_runtime_test_assets() {
     "${materialized_dashboard}" \
     --environment internal-lab \
     --kafka-mode kubernetes
+  if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+    local shared="${REPO_ROOT}/demo/infra/shared" path
+    for path in audit audit_windows.py pcap experiment_orchestration experiment_notifications kafka_warmup experiment_report result_bundle; do
+      link_checkout_asset "${shared}/${path}" "${LAB_ROOT}/helpers/${path}"
+    done
+    link_checkout_asset "${shared}/network_counters" "${LAB_ROOT}/helpers/network-counters"
+    link_checkout_asset "${REPO_ROOT}/demo/infra/experiments" "${LAB_ROOT}/experiments"
+    mkdir -p "${LAB_ROOT}/grafana/provisioning"
+    link_checkout_asset "${shared}/grafana/provisioning/dashboards" "${LAB_ROOT}/grafana/provisioning/dashboards"
+    sync_file "${materialized_dashboard}" "${LAB_ROOT}/grafana/dashboards/ckc-overview.json"
+    return
+  fi
   sync_path "${REPO_ROOT}/demo/infra/shared/audit" "${LAB_ROOT}/helpers/audit"
   sync_file "${REPO_ROOT}/demo/infra/shared/audit_windows.py" "${LAB_ROOT}/helpers/audit_windows.py"
   sync_path "${REPO_ROOT}/demo/infra/shared/pcap" "${LAB_ROOT}/helpers/pcap"
@@ -275,12 +294,12 @@ sync_runtime_test_assets() {
   sync_path "${REPO_ROOT}/demo/infra/shared/kafka_warmup" "${LAB_ROOT}/helpers/kafka_warmup"
   sync_path "${REPO_ROOT}/demo/infra/shared/experiment_report" "${LAB_ROOT}/helpers/experiment_report"
   sync_path "${REPO_ROOT}/demo/infra/shared/result_bundle" "${LAB_ROOT}/helpers/result_bundle"
-  ssh "${LAB_TARGET}" "find '${LAB_ROOT}/helpers/experiment_report' '${LAB_ROOT}/helpers/result_bundle' -type f -name '*.pyc' -delete"
+  controller "find '${LAB_ROOT}/helpers/experiment_report' '${LAB_ROOT}/helpers/result_bundle' -type f -name '*.pyc' -delete"
   sync_path "${REPO_ROOT}/demo/infra/experiments" "${LAB_ROOT}/experiments"
-  ssh "${LAB_TARGET}" "mkdir -p '${LAB_ROOT}/grafana/dashboards'"
+  controller "mkdir -p '${LAB_ROOT}/grafana/dashboards'"
   sync_file "${materialized_dashboard}" "${LAB_ROOT}/grafana/dashboards/ckc-overview.json"
   sync_path "${REPO_ROOT}/demo/infra/shared/grafana/provisioning/dashboards" "${LAB_ROOT}/grafana/provisioning/dashboards"
-  ssh "${LAB_TARGET}" "rm -rf '${LAB_ROOT}/test-definitions' '${LAB_ROOT}/variants' '${LAB_ROOT}/test-bundles'"
+  controller "rm -rf '${LAB_ROOT}/test-definitions' '${LAB_ROOT}/variants' '${LAB_ROOT}/test-bundles'"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -301,7 +320,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-LAB_ENV_PATH="${CKC_LAB_ENV:-${STATE_DIR}/lab.env}"
+LAB_ENV_PATH="${CKC_LAB_ENV:-${DEFAULT_STATE_DIR}/lab.env}"
+STATE_DIR="$(dirname -- "${LAB_ENV_PATH}")"
 if [[ ! -f "${LAB_ENV_PATH}" ]]; then
   echo "Lab state was not found: ${LAB_ENV_PATH}. Run demo/infra/internal-lab/scripts/lab.sh init first." >&2
   exit 1
@@ -311,6 +331,20 @@ fi
 source "${LAB_ENV_PATH}"
 
 LAB_ROOT="${LAB_ROOT:-${DEFAULT_LAB_ROOT}}"
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+  export KUBECONFIG="${LAB_ROOT}/config/kubeconfig"
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  if [[ ! -r "${KUBECONFIG}" ]]; then
+    echo "Checkout lab is not bootstrapped. Run lab setup." >&2
+    exit 1
+  fi
+  mkdir -p "${LAB_ROOT}/state/experiment"
+  exec 9>"${LAB_ROOT}/state/experiment/runner.lock"
+  if ! flock --nonblock 9; then
+    echo "An experiment is running; stop it before updating the lab." >&2
+    exit 1
+  fi
+fi
 if [[ "${LAB_ROOT}" = "${LEGACY_LAB_ROOT}" ]]; then
   LAB_ROOT="${DEFAULT_LAB_ROOT}"
 fi
@@ -322,6 +356,9 @@ fi
 LAB_SSH_HOST="${LAB_SSH_HOST:-${LAB_HOST}}"
 LAB_USER="${LAB_USER:-ckc-lab}"
 LAB_TARGET="${LAB_USER}@${LAB_SSH_HOST}"
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+  LAB_TARGET=local
+fi
 LAB_NODE_IP="${LAB_NODE_IP:-$(resolve_host_ip "${LAB_HOST}")}"
 LAB_REDIS_ADDRESS="${LAB_REDIS_ADDRESS:-${LAB_NODE_IP}}"
 LAB_TOPOLOGY="${LAB_TOPOLOGY:-single-host}"
@@ -351,21 +388,6 @@ if [[ -z "${THREAD_STATS_AGENT_JAR_PATH}" || ! -f "${THREAD_STATS_AGENT_JAR_PATH
   exit 1
 fi
 THREAD_STATS_AGENT_FINGERPRINT="$(sha256sum "${THREAD_STATS_AGENT_JAR_PATH}" | awk '{ print $1 }')"
-THREAD_STATS_VERSION="$(sed -n 's/^threadStatsVersion=//p' "${REPO_ROOT}/gradle.properties" | tail -n 1)"
-THREAD_STATS_LOCAL_RUNTIME_FINGERPRINT="$({
-  found=0
-  for module in thread-stats-core thread-stats-micrometer thread-stats-spring-boot-starter; do
-    artifact="${MAVEN_REPO_LOCAL:-${HOME}/.m2/repository}/dev/avh/threadstats/${module}/${THREAD_STATS_VERSION}/${module}-${THREAD_STATS_VERSION}.jar"
-    if [[ -f "${artifact}" ]]; then
-      sha256sum "${artifact}"
-      found=1
-    fi
-  done
-  if [[ "${found}" -eq 0 ]]; then
-    printf '%s\n' "release:${THREAD_STATS_VERSION}"
-  fi
-} | sha256sum | awk '{ print $1 }')"
-DEMO_FINGERPRINT="$(printf '%s\n%s\n' "${DEMO_FINGERPRINT}" "${THREAD_STATS_LOCAL_RUNTIME_FINGERPRINT}" | sha256sum | awk '{ print $1 }')"
 ASSETS_SYNC_FINGERPRINT="$({
   fingerprint_paths "assets-sync" demo/infra/internal-lab/assets
   printf '%s\n' "${REPORT_REPOSITORY_ROOT}"
@@ -378,6 +400,7 @@ RUNTIME_TEST_ASSETS_FINGERPRINT="$(fingerprint_paths "runtime-test-assets" \
   demo/infra/shared/kafka_warmup \
   demo/infra/shared/experiment_report \
   demo/infra/shared/pcap \
+  demo/infra/shared/network_counters \
   demo/infra/shared/result_bundle \
   demo/infra/shared/grafana \
   demo/infra/experiments)"
@@ -396,7 +419,6 @@ UPDATE_FINGERPRINT="$({
 LEGACY_DEMO_FINGERPRINT="$(image_fingerprint demo legacy_fingerprint_paths)"
 LEGACY_DEMO_STUBS_FINGERPRINT="$(image_fingerprint demo-stubs legacy_fingerprint_paths)"
 LEGACY_LOAD_TEST_FINGERPRINT="$(image_fingerprint load-test legacy_fingerprint_paths)"
-LEGACY_DEMO_FINGERPRINT="$(printf '%s\n%s\n' "${LEGACY_DEMO_FINGERPRINT}" "${THREAD_STATS_LOCAL_RUNTIME_FINGERPRINT}" | sha256sum | awk '{ print $1 }')"
 LEGACY_ASSETS_SYNC_FINGERPRINT="$(legacy_fingerprint_paths "assets-sync" demo/infra/internal-lab/assets)"
 LEGACY_RUNTIME_TEST_ASSETS_FINGERPRINT="$(legacy_fingerprint_paths "runtime-test-assets" \
   demo/infra/shared/audit \
@@ -418,8 +440,13 @@ LEGACY_UPDATE_FINGERPRINT="$({
   printf '%s\n' "${LAB_APPLICATION_HOST}" "${LAB_APPLICATION_TARGET}" "${LAB_APPLICATION_NODE_SELECTOR}" "${LAB_CONTROLLER_NODE_SELECTOR}"
 } | sha256sum | awk '{ print $1 }')"
 
-REMOTE_PROBE="$(ssh "${LAB_TARGET}" "
-  if systemctl --user is-active --quiet ckc-experiment.service; then printf 'active'; else printf 'inactive'; fi
+REMOTE_PROBE="$(controller "
+  if systemctl --user is-active --quiet ckc-experiment.service ||
+     test \"\$(systemctl --user show --property=ActiveState --value ckc-experiment.service)\" = deactivating; then
+    printf 'active'
+  else
+    printf 'inactive'
+  fi
   printf '|'
   if test -f '${LAB_ROOT}/state/fingerprints/update.fingerprint'; then tr -d '\\n' < '${LAB_ROOT}/state/fingerprints/update.fingerprint'; fi
   printf '|'
@@ -434,13 +461,13 @@ if [[ "${REMOTE_PROBE}" == active\|* ]]; then
   echo "A managed experiment is active on ${LAB_TARGET}; stop it before updating the lab." >&2
   exit 1
 fi
-REMOTE_REDIS_ADDRESS="$(ssh "${LAB_TARGET}" \
+REMOTE_REDIS_ADDRESS="$(controller \
   'KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/config}" kubectl -n ckc-perf get endpoints ckc-external-redis -o jsonpath="{.subsets[*].addresses[*].ip}" 2>/dev/null || true')"
 if [[ "${FORCE_REBUILD}" -eq 0 && "${K3S_IMAGE_CACHE_CURRENT}" -eq 1 && "${REMOTE_REDIS_ADDRESS}" == "${LAB_REDIS_ADDRESS}" && "${REMOTE_PROBE}" == "inactive|${UPDATE_FINGERPRINT}|complete" ]]; then
   echo "Internal lab is already current (${UPDATE_FINGERPRINT:0:12}); no files transferred."
   exit 0
 fi
-if [[ "${FORCE_REBUILD}" -eq 0 && "${K3S_IMAGE_CACHE_CURRENT}" -eq 1 && "${REMOTE_REDIS_ADDRESS}" == "${LAB_REDIS_ADDRESS}" && "${UPDATE_FINGERPRINT}" != "${LEGACY_UPDATE_FINGERPRINT}" && "${REMOTE_PROBE}" == "inactive|${LEGACY_UPDATE_FINGERPRINT}|complete" ]] && \
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 && "${FORCE_REBUILD}" -eq 0 && "${K3S_IMAGE_CACHE_CURRENT}" -eq 1 && "${REMOTE_REDIS_ADDRESS}" == "${LAB_REDIS_ADDRESS}" && "${UPDATE_FINGERPRINT}" != "${LEGACY_UPDATE_FINGERPRINT}" && "${REMOTE_PROBE}" == "inactive|${LEGACY_UPDATE_FINGERPRINT}|complete" ]] && \
   remote_image_is_current warmup-kafka "${WARMUP_KAFKA_FINGERPRINT}" && worker_image_is_current warmup-kafka "${WARMUP_KAFKA_FINGERPRINT}"; then
   record_remote_image_fingerprint demo "${DEMO_FINGERPRINT}"
   record_remote_image_fingerprint demo-stubs "${DEMO_STUBS_FINGERPRINT}"
@@ -460,11 +487,25 @@ if [[ -n "${LAB_APPLICATION_TARGET}" ]]; then
     exit 1
   fi
 fi
+link_checkout_asset() {
+  local source_path="$1" target_path="$2"
+  if [[ -L "${target_path}" ]]; then
+    ln -sfnT -- "${source_path}" "${target_path}"
+  else
+    ln -sT -- "${source_path}" "${target_path}"
+  fi
+}
+
 sync_path() {
   local source_path="$1"
   local target_path="$2"
 
-  ssh "${LAB_TARGET}" "mkdir -p '$(printf "%q" "${target_path}")'"
+  if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+    mkdir -p "${target_path}"
+    rsync -a --delete --exclude '__pycache__/' --exclude '*.pyc' "${source_path%/}/" "${target_path%/}/"
+    return
+  fi
+  controller "mkdir -p '$(printf "%q" "${target_path}")'"
 
   if command -v rsync >/dev/null 2>&1; then
     rsync -az --delete --no-owner --no-group --exclude '__pycache__/' --exclude '*.pyc' "${source_path%/}/" "${LAB_TARGET}:${target_path%/}/"
@@ -472,8 +513,8 @@ sync_path() {
   fi
 
   echo "rsync was not found; using tar over ssh for ${source_path}."
-  ssh "${LAB_TARGET}" "rm -rf '$(printf "%q" "${target_path}")' && mkdir -p '$(printf "%q" "${target_path}")'"
-  tar --exclude='__pycache__' --exclude='*.pyc' -C "${source_path}" -cf - . | ssh "${LAB_TARGET}" "tar --no-same-owner -C '${target_path}' -xf -"
+  controller "rm -rf '$(printf "%q" "${target_path}")' && mkdir -p '$(printf "%q" "${target_path}")'"
+  tar --exclude='__pycache__' --exclude='*.pyc' -C "${source_path}" -cf - . | controller "tar --no-same-owner -C '${target_path}' -xf -"
 }
 
 sync_file() {
@@ -482,7 +523,12 @@ sync_file() {
   local target_dir
 
   target_dir="$(dirname "${target_path}")"
-  ssh "${LAB_TARGET}" "mkdir -p '$(printf "%q" "${target_dir}")'"
+  if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+    mkdir -p "${target_dir}"
+    cp -- "${source_path}" "${target_path}"
+    return
+  fi
+  controller "mkdir -p '$(printf "%q" "${target_dir}")'"
   if command -v rsync >/dev/null 2>&1; then
     rsync -az --no-owner --no-group "${source_path}" "${LAB_TARGET}:${target_path}"
   else
@@ -490,18 +536,22 @@ sync_file() {
   fi
 }
 
-ssh "${LAB_TARGET}" "
-  if [ -f '${LEGACY_LAB_ROOT}/docker/compose/docker-compose.host-services.yml' ]; then
-    LAB_ROOT='${LEGACY_LAB_ROOT}' LAB_NODE_IP='${LAB_NODE_IP}' LAB_HOST='${LAB_HOST}' docker compose -p ckc-internal-lab -f '${LEGACY_LAB_ROOT}/docker/compose/docker-compose.host-services.yml' down --remove-orphans >/dev/null 2>&1 || true
-  fi
-  if [ -f '${LEGACY_LAB_ROOT}/compose/docker-compose.host-services.yml' ]; then
-    LAB_ROOT='${LEGACY_LAB_ROOT}' LAB_NODE_IP='${LAB_NODE_IP}' LAB_HOST='${LAB_HOST}' docker compose -p ckc-internal-lab -f '${LEGACY_LAB_ROOT}/compose/docker-compose.host-services.yml' down --remove-orphans >/dev/null 2>&1 || true
-  fi
-  rm -rf '${LEGACY_LAB_ROOT}'
-  rm -rf '${LAB_ROOT}/assets' '${LAB_ROOT}/workspace' '${LAB_ROOT}/shared' '${LAB_ROOT}/build-context' '${LAB_ROOT}/build' '${LAB_ROOT}/compose' '${LAB_ROOT}/runtime' '${LAB_ROOT}/images' '${LAB_ROOT}/fingerprints' '${LAB_ROOT}/generated' '${LAB_ROOT}/pids' '${LAB_ROOT}/audit' '${LAB_ROOT}/audit-tools' '${LAB_ROOT}/docker-compose.host-services.yml' '${LAB_ROOT}/process-exporter.yml' '${LAB_ROOT}/fluent-bit.yaml'
-  mkdir -p '${LAB_ROOT}/config' '${LAB_ROOT}/docker/build/demo/build/install' '${LAB_ROOT}/docker/build/demo-stubs/build/install' '${LAB_ROOT}/docker/build/load-test/build/install' '${LAB_ROOT}/docker/build/kafka-network-exporter' '${LAB_ROOT}/docker/build/warmup-kafka' '${LAB_ROOT}/state/images' '${LAB_ROOT}/state/fingerprints/images' '${LAB_ROOT}/state/pids' '${LAB_ROOT}/state/generated'
-"
-ssh "${LAB_TARGET}" "cat > '${LAB_ROOT}/config/lab.env'" <<EOF
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
+  mkdir -p "${LAB_ROOT}"/{config,state/images,state/fingerprints/images,state/pids,state/generated}
+else
+  controller "
+    if [ -f '${LEGACY_LAB_ROOT}/docker/compose/docker-compose.host-services.yml' ]; then
+      LAB_ROOT='${LEGACY_LAB_ROOT}' LAB_NODE_IP='${LAB_NODE_IP}' LAB_HOST='${LAB_HOST}' docker compose -p ckc-internal-lab -f '${LEGACY_LAB_ROOT}/docker/compose/docker-compose.host-services.yml' down --remove-orphans >/dev/null 2>&1 || true
+    fi
+    if [ -f '${LEGACY_LAB_ROOT}/compose/docker-compose.host-services.yml' ]; then
+      LAB_ROOT='${LEGACY_LAB_ROOT}' LAB_NODE_IP='${LAB_NODE_IP}' LAB_HOST='${LAB_HOST}' docker compose -p ckc-internal-lab -f '${LEGACY_LAB_ROOT}/compose/docker-compose.host-services.yml' down --remove-orphans >/dev/null 2>&1 || true
+    fi
+    rm -rf '${LEGACY_LAB_ROOT}'
+    rm -rf '${LAB_ROOT}/assets' '${LAB_ROOT}/workspace' '${LAB_ROOT}/shared' '${LAB_ROOT}/build-context' '${LAB_ROOT}/build' '${LAB_ROOT}/compose' '${LAB_ROOT}/runtime' '${LAB_ROOT}/images' '${LAB_ROOT}/fingerprints' '${LAB_ROOT}/generated' '${LAB_ROOT}/pids' '${LAB_ROOT}/audit' '${LAB_ROOT}/audit-tools' '${LAB_ROOT}/docker-compose.host-services.yml' '${LAB_ROOT}/process-exporter.yml' '${LAB_ROOT}/fluent-bit.yaml'
+    mkdir -p '${LAB_ROOT}/config' '${LAB_ROOT}/docker/build/demo/build/install' '${LAB_ROOT}/docker/build/demo-stubs/build/install' '${LAB_ROOT}/docker/build/load-test/build/install' '${LAB_ROOT}/docker/build/kafka-network-exporter' '${LAB_ROOT}/docker/build/warmup-kafka' '${LAB_ROOT}/state/images' '${LAB_ROOT}/state/fingerprints/images' '${LAB_ROOT}/state/pids' '${LAB_ROOT}/state/generated'
+  "
+fi
+controller "cat > '${LAB_ROOT}/config/lab.env'" <<EOF
 LAB_HOST=${LAB_HOST}
 LAB_NODE_IP=${LAB_NODE_IP}
 LAB_REDIS_ADDRESS=${LAB_REDIS_ADDRESS}
@@ -513,7 +563,7 @@ LAB_APPLICATION_TARGET=${LAB_APPLICATION_TARGET}
 LAB_APPLICATION_NODE_SELECTOR=${LAB_APPLICATION_NODE_SELECTOR}
 LAB_CONTROLLER_NODE_SELECTOR=${LAB_CONTROLLER_NODE_SELECTOR}
 EOF
-if ! ssh "${LAB_TARGET}" "python3 -c 'import yaml' >/dev/null 2>&1 && command -v tcpdump >/dev/null 2>&1 && command -v tshark >/dev/null 2>&1"; then
+if ! controller "python3 -c 'import yaml' >/dev/null 2>&1 && command -v tcpdump >/dev/null 2>&1 && command -v tshark >/dev/null 2>&1"; then
   echo "Lab prerequisites are missing on ${LAB_TARGET}; run lab.sh bootstrap before lab.sh up." >&2
   exit 1
 fi
@@ -561,7 +611,8 @@ if [[ "${FORCE_REBUILD}" -eq 1 ]] ||
     "${LAB_ROOT}/helpers/pcap/analyze-pcap.py" \
     "${LAB_ROOT}/experiments/telemetry-fairness-profile-comparison.yaml" \
     "${LAB_ROOT}/experiments/spring-kafka-thread-stats-progression.yaml" \
-    "${LAB_ROOT}/grafana/dashboards/ckc-overview.json"; then
+    "${LAB_ROOT}/grafana/dashboards/ckc-overview.json" \
+    "${LAB_ROOT}/grafana/provisioning/dashboards/ckc.yml"; then
   RUNTIME_TEST_ASSETS_CHANGED=1
 fi
 if [[ "${FORCE_REBUILD}" -eq 1 || "${REMOTE_REDIS_ADDRESS}" != "${LAB_REDIS_ADDRESS}" ]] ||
@@ -595,12 +646,12 @@ if [[ "${WARMUP_KAFKA_IMAGE_CHANGED}" -eq 1 ]]; then
   sync_path "${REPO_ROOT}/ckc-warmup/build/warmup-broker-cli" "${LAB_ROOT}/docker/build/warmup-kafka/cli"
 fi
 
-if [[ "${ASSETS_SYNC_CHANGED}" -eq 1 ]]; then
+if [[ "${ASSETS_SYNC_CHANGED}" -eq 1 ]] || [[ "${CKC_CHECKOUT_LAB:-0}" == 1 && ! -L "${LAB_ROOT}/bin" ]]; then
   sync_internal_lab_assets
   record_remote_fingerprint "assets-sync" "${ASSETS_SYNC_FINGERPRINT}"
 fi
 
-ssh "${LAB_TARGET}" "LAB_ROOT='${LAB_ROOT}' '${LAB_ROOT}/libexec/install-user-service.sh'"
+controller "LAB_ROOT='${LAB_ROOT}' '${LAB_ROOT}/libexec/install-user-service.sh'"
 
 if [[ "${RUNTIME_TEST_ASSETS_CHANGED}" -eq 1 ]]; then
   sync_runtime_test_assets
@@ -625,25 +676,20 @@ if [[ "${THREAD_STATS_AGENT_CHANGED}" -eq 1 ]]; then
 fi
 
 if [[ "${DEMO_IMAGE_CHANGED}" -eq 1 ]]; then
-  ssh "${LAB_TARGET}" "chmod +x '${LAB_ROOT}/docker/build/demo/build/install/ckc-demo/bin/'*"
+  controller "chmod +x '${LAB_ROOT}/docker/build/demo/build/install/ckc-demo/bin/'*"
 fi
 if [[ "${DEMO_STUBS_IMAGE_CHANGED}" -eq 1 ]]; then
-  ssh "${LAB_TARGET}" "chmod +x '${LAB_ROOT}/docker/build/demo-stubs/build/install/ckc-demo-stubs/bin/'*"
+  controller "chmod +x '${LAB_ROOT}/docker/build/demo-stubs/build/install/ckc-demo-stubs/bin/'*"
 fi
 if [[ "${LOAD_TEST_IMAGE_CHANGED}" -eq 1 ]]; then
-  ssh "${LAB_TARGET}" "chmod +x '${LAB_ROOT}/docker/build/load-test/build/install/ckc-demo-load-test/bin/'*"
+  controller "chmod +x '${LAB_ROOT}/docker/build/load-test/build/install/ckc-demo-load-test/bin/'*"
 fi
 if [[ "${BASE_DEPLOY_CHANGED}" -eq 1 ]]; then
-  ssh "${LAB_TARGET}" "LAB_NODE_IP='${LAB_NODE_IP}' LAB_REDIS_ADDRESS='${LAB_REDIS_ADDRESS}' LAB_HOST='${LAB_HOST}' LAB_ROOT='${LAB_ROOT}' '${LAB_ROOT}/libexec/deploy-base.sh'"
+  controller "LAB_NODE_IP='${LAB_NODE_IP}' LAB_REDIS_ADDRESS='${LAB_REDIS_ADDRESS}' LAB_HOST='${LAB_HOST}' LAB_ROOT='${LAB_ROOT}' '${LAB_ROOT}/libexec/deploy-base.sh'"
   record_remote_fingerprint "base-deploy" "${BASE_DEPLOY_FINGERPRINT}"
 fi
 
 REBUILD_ARGS=()
-if [[ "${K3S_IMAGE_CACHE_CURRENT}" -eq 0 ]]; then
-  # rebuild-images saves and imports the complete image set. Rebuilding one
-  # lightweight image is enough to restore a garbage-collected K3s cache.
-  REBUILD_ARGS+=("demo=${DEMO_FINGERPRINT}")
-fi
 if [[ "${DEMO_IMAGE_CHANGED}" -eq 1 ]]; then
   REBUILD_ARGS+=("demo=${DEMO_FINGERPRINT}")
 fi
@@ -659,21 +705,25 @@ fi
 if [[ "${WARMUP_KAFKA_IMAGE_CHANGED}" -eq 1 ]]; then
   REBUILD_ARGS+=("warmup-kafka=${WARMUP_KAFKA_FINGERPRINT}")
 fi
+if [[ "${K3S_IMAGE_CACHE_CURRENT}" -eq 0 && "${#REBUILD_ARGS[@]}" -eq 0 ]]; then
+  # Rebuilding one image triggers reimport of the complete Docker image set.
+  REBUILD_ARGS+=("demo=${DEMO_FINGERPRINT}")
+fi
 if [[ "${#REBUILD_ARGS[@]}" -gt 0 ]]; then
-  ssh "${LAB_TARGET}" "LAB_ROOT='${LAB_ROOT}' LAB_APPLICATION_TARGET='${LAB_APPLICATION_TARGET}' '${LAB_ROOT}/libexec/rebuild-images.sh' ${REBUILD_ARGS[*]}"
+  controller "LAB_ROOT='${LAB_ROOT}' LAB_APPLICATION_TARGET='${LAB_APPLICATION_TARGET}' '${LAB_ROOT}/libexec/rebuild-images.sh' ${REBUILD_ARGS[*]}"
   if ! k3s_image_cache_is_current; then
     echo "K3s image cache is incomplete after import." >&2
     exit 1
   fi
 fi
 if [[ "${DEMO_IMAGE_CHANGED}" -eq 1 ]]; then
-  if ssh "${LAB_TARGET}" "KUBECONFIG=\"\$HOME/.kube/config\" kubectl -n ckc-perf get deploy -l ckc.dev/component=application -o name | grep -q ."; then
-    ssh "${LAB_TARGET}" 'export KUBECONFIG="$HOME/.kube/config"; for deployment in $(kubectl -n ckc-perf get deploy -l ckc.dev/component=application -o name); do kubectl -n ckc-perf rollout restart "$deployment" && kubectl -n ckc-perf rollout status "$deployment" --timeout=240s || exit; done'
+  if controller "kubectl -n ckc-perf get deploy -l ckc.dev/component=application -o name | grep -q ."; then
+    controller 'export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"; for deployment in $(kubectl -n ckc-perf get deploy -l ckc.dev/component=application -o name); do kubectl -n ckc-perf rollout restart "$deployment" && kubectl -n ckc-perf rollout status "$deployment" --timeout=240s || exit; done'
     DEMO_DEPLOY_RESTARTED=1
   fi
 fi
-if [[ "${DEMO_STUBS_IMAGE_CHANGED}" -eq 1 ]] && ssh "${LAB_TARGET}" "KUBECONFIG=\"\$HOME/.kube/config\" kubectl -n ckc-perf get deploy ckc-demo-stubs >/dev/null 2>&1"; then
-  ssh "${LAB_TARGET}" "export KUBECONFIG=\"\$HOME/.kube/config\"; kubectl -n ckc-perf rollout restart deploy/ckc-demo-stubs && kubectl -n ckc-perf rollout status deploy/ckc-demo-stubs --timeout=240s"
+if [[ "${DEMO_STUBS_IMAGE_CHANGED}" -eq 1 ]] && controller "kubectl -n ckc-perf get deploy ckc-demo-stubs >/dev/null 2>&1"; then
+  controller 'export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"; kubectl -n ckc-perf rollout restart deploy/ckc-demo-stubs && kubectl -n ckc-perf rollout status deploy/ckc-demo-stubs --timeout=240s'
 fi
 
 record_remote_fingerprint "update" "${UPDATE_FINGERPRINT}"

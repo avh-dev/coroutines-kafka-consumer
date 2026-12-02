@@ -92,6 +92,8 @@ sed -e "s/__LAB_NODE_IP__/${LAB_NODE_IP}/g" \
   -e "s/__LAB_REDIS_ADDRESS__/${LAB_REDIS_ADDRESS}/g" \
   "${K8S_DIR}/external-services.yaml.tpl" \
   > "${GENERATED_DIR}/external-services.yaml"
+sed "s#path: /opt/ckc-lab/prometheus#path: ${LAB_ROOT}/prometheus#" \
+  "${K8S_DIR}/prometheus.yaml" > "${GENERATED_DIR}/prometheus.yaml"
 
 kubectl apply -f "${K8S_DIR}/namespace.yaml"
 kubectl apply -f "${K8S_DIR}/metrics-server.yaml"
@@ -100,7 +102,7 @@ kubectl -n ckc-perf delete service,endpoints ckc-external-demo-stubs --ignore-no
 kubectl -n ckc-perf delete service,endpoints ckc-external-load-test --ignore-not-found=true
 kubectl apply -f "${K8S_DIR}/node-exporter.yaml"
 kubectl apply -f "${K8S_DIR}/warmup-kafka-state.yaml"
-kubectl apply -f "${K8S_DIR}/prometheus.yaml"
+kubectl apply -f "${GENERATED_DIR}/prometheus.yaml"
 
 helm repo add kedacore https://kedacore.github.io/charts --force-update >/dev/null
 helm repo update kedacore >/dev/null

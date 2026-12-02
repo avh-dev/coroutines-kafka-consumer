@@ -13,8 +13,8 @@ fi
 source "${TELEGRAM_ENV}"
 
 if [[ "${1:-}" == "--drain" ]]; then
-  exec "${LAB_ROOT}/notify/notify-telegram.py" drain
+  exec python3 "${LAB_ROOT}/notify/notify-telegram.py" drain
 fi
 
-"${LAB_ROOT}/notify/notify-telegram.py" enqueue "$@"
+python3 "${LAB_ROOT}/notify/notify-telegram.py" enqueue "$@"
 systemctl --user start --no-block ckc-telegram-dispatch.service >/dev/null 2>&1 || true

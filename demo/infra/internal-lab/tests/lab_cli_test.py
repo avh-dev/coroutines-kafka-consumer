@@ -76,6 +76,53 @@ nodes:
         self.assertEqual("alexey", config.infra.admin_user)
         self.assertEqual(0, config.performance_cpu_khz)
 
+    def checkout_config(self) -> Path:
+        config_path = self.root / "checkout-state/lab.yaml"
+        args = LAB.parser().parse_args([
+            "--config", str(config_path), "init", "--checkout", "--non-interactive",
+            "--lab-address", "192.0.2.10",
+        ])
+        with redirect_stdout(io.StringIO()):
+            args.handler(args)
+        return config_path
+
+    @mock.patch.object(LAB, "run")
+    def test_checkout_bootstrap_uses_current_user_and_local_state_without_a_key(self, run: mock.Mock) -> None:
+        path = self.checkout_config()
+        config = LAB.load_config(path)
+        self.assertTrue(config.checkout)
+        self.assertEqual(LAB.getpass.getuser(), config.runtime_user)
+        self.assertEqual(path.parent, config.lab_root)
+        self.assertIsNone(config.public_key)
+
+        args = LAB.parser().parse_args(["--config", str(path), "bootstrap"])
+        args.handler(args)
+
+        command = run.call_args.args[0]
+        self.assertEqual(["sudo", str(BOOTSTRAP_SCRIPT)], command[:2])
+        self.assertIn("--checkout-controller", command)
+        self.assertNotIn("--authorized-key-file", command)
+        self.assertEqual(str(path.parent), command[command.index("--lab-root") + 1])
+
+    @mock.patch.object(LAB, "print_managed_status", return_value=0)
+    @mock.patch.object(LAB.subprocess, "run")
+    def test_checkout_start_and_logs_use_local_entrypoints(self, run: mock.Mock, _status: mock.Mock) -> None:
+        path = self.checkout_config()
+        args = LAB.parser().parse_args([
+            "--config", str(path), "experiment", "start", "smoke.yaml", "--no-update",
+        ])
+        args.handler(args)
+        command = run.call_args.args[0]
+        self.assertEqual(
+            ["env", f"LAB_ROOT={path.parent}", str(path.parent / "libexec/experiment-service.py"), "start"],
+            command,
+        )
+        self.assertEqual(["smoke.yaml"], json.loads(run.call_args.kwargs["input"])["experiments"])
+
+        args = LAB.parser().parse_args(["--config", str(path), "experiment", "logs", "--follow"])
+        args.handler(args)
+        self.assertEqual(["tail", "-f", "-n", "100", str(path.parent / "logs/managed-experiment.log")], run.call_args.args[0])
+
     def test_loads_split_application_topology(self) -> None:
         config = LAB.load_config(self.write_config(topology="split-application"))
 
@@ -162,6 +209,7 @@ nodes:
     def test_bootstrap_imports_images_into_the_cri_namespace(self) -> None:
         script = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
 
+        self.assertIn("apt-get install -y acl openjdk-21-jdk-headless", script)
         self.assertIn('k3s ctr --namespace k8s.io images import "${archive}"', script)
         self.assertNotIn("cpupower frequency-set", script)
         self.assertNotIn("intel_pstate/no_turbo", script)

@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/update-lab.sh"
@@ -11,6 +18,51 @@ QUIESCE_APPLICATION = Path(__file__).resolve().parents[1] / "assets/libexec/quie
 
 
 class UpdateLabSyncTest(unittest.TestCase):
+    def test_checkout_helpers_run_via_state_links_without_pythonpath(self) -> None:
+        assets = SCRIPT.parents[1] / "assets"
+        shared = SCRIPT.parents[2] / "shared"
+        environment = os.environ.copy()
+        environment.pop("PYTHONPATH", None)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            helpers = root / "helpers"
+            helpers.mkdir()
+            for name in ("experiment_notifications", "experiment_orchestration", "experiment_report", "result_bundle"):
+                (helpers / name).symlink_to(shared / name, target_is_directory=True)
+            for name in ("publish-run-start", "export-result", "wait-consumer-drain", "generate-experiment-report"):
+                path = helpers / f"{name}.py"
+                path.symlink_to(assets / "helpers" / path.name)
+                with self.subTest(helper=name):
+                    result = subprocess.run(
+                        [sys.executable, str(path), "--help"], cwd=root, env=environment, capture_output=True, text=True,
+                    )
+                    self.assertEqual(0, result.returncode, result.stderr)
+
+            metadata = root / "run-metadata.json"
+            metadata.write_text('{"run_id":"checkout-run"}', encoding="utf-8")
+            events = root / "events.jsonl"
+            result = subprocess.run(
+                [sys.executable, str(helpers / "publish-run-start.py"), "--metadata", str(metadata)],
+                cwd=root,
+                env={
+                    **environment,
+                    "EXPERIMENT_EVENTS_FILE": str(events),
+                    "EXPERIMENT_GRAFANA_RUN_ANNOTATIONS_ENABLED": "false",
+                    "CKC_NOTIFY_HOOK": "",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            event = json.loads(events.read_text(encoding="utf-8"))
+            self.assertEqual("run_started", event["type"])
+            self.assertEqual("checkout-run", event["runId"])
+
+    def test_grafana_mounts_dashboard_provider_directory_directly(self) -> None:
+        compose = SCRIPT.parents[1] / "assets/compose/docker-compose.host-services.yml"
+        mounts = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]["grafana"]["volumes"]
+        self.assertIn("${LAB_ROOT}/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro", mounts)
+
     def test_per_topic_groups_are_comma_separated_and_cleanup_accepts_qualified_resources(self) -> None:
         prepare = PREPARE_TEST.read_text(encoding="utf-8")
         quiesce = QUIESCE_APPLICATION.read_text(encoding="utf-8")
@@ -67,7 +119,10 @@ class UpdateLabSyncTest(unittest.TestCase):
         demo_build = (SCRIPT.parents[4] / "demo/ckc-demo/build.gradle.kts").read_text(encoding="utf-8")
 
         self.assertIn("resolve_thread_stats_agent", script)
-        self.assertIn(".m2/repository", script)
+        self.assertNotIn(".m2/repository", script)
+        self.assertNotIn("mavenLocal()", root_build)
+        self.assertIn("mavenCentral()", root_build)
+        self.assertIn("./gradlew --quiet stageThreadStatsAgent", script)
         self.assertNotIn("mvnw", script)
         self.assertNotIn("../thread-stats", script)
         self.assertIn('tasks.register<Sync>("stageThreadStatsAgent")', root_build)
