@@ -6,6 +6,7 @@ REGION="${1:?region is required}"
 BUCKET="${2:?bucket is required}"
 PREFIX="${3:?S3 prefix is required}"
 RUN_ID="${4:?run id is required}"
+SESSION_STARTED_AT="${5:?session start timestamp is required}"
 RUNNER_HOME="${CKC_RUNNER_HOME:-/opt/ckc-runner}"
 STATE_DIR="${RUNNER_HOME}/telemetry/${RUN_ID}"
 SCRIPT="${RUNNER_HOME}/assets/repo/demo/infra/aws/runner-assets/bin/stream-telemetry.py"
@@ -31,6 +32,7 @@ nohup python3 "${SCRIPT}" \
   --run-id "${RUN_ID}" \
   --state-dir "${STATE_DIR}" \
   --loki-selector "{run_id=\"${RUN_ID}\"}" \
+  --session-start "${SESSION_STARTED_AT}" \
   > "${STATE_DIR}/stream.log" 2>&1 &
 echo "$!" > "${STATE_DIR}/pid"
 

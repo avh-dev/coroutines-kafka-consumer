@@ -20,6 +20,7 @@ from typing import Any
 WINDOW_SECONDS = 60
 CLOSE_LAG_SECONDS = 20
 LOKI_LIMIT = 5000
+SHARED_STUBS_SELECTOR = '{run_id="shared",application="ckc-demo-stubs"}'
 CHUNK_WINDOW = re.compile(r"^(?:loki|victoriametrics)-(\d+)-(\d+)\.(?:jsonl\.gz|bin)$")
 
 
@@ -51,27 +52,27 @@ def query_loki(url: str, selector: str, start_ns: int, end_ns: int) -> list[dict
     return payload.get("data", {}).get("result", [])
 
 
-def export_loki(path: Path, url: str, selector: str, start_seconds: int, end_seconds: int) -> int:
-    cursor = start_seconds * 1_000_000_000
+def export_loki(path: Path, url: str, selector_starts: dict[str, int], end_seconds: int) -> int:
     end_ns = end_seconds * 1_000_000_000 - 1
     records: dict[tuple[str, str, str], dict[str, Any]] = {}
-    while cursor <= end_ns:
-        streams = query_loki(url, selector, cursor, end_ns)
-        page: list[tuple[int, dict[str, str], str]] = []
-        for stream in streams:
-            labels = {str(key): str(value) for key, value in stream.get("stream", {}).items()}
-            for timestamp, line in stream.get("values", []):
-                page.append((int(timestamp), labels, str(line)))
-        if not page:
-            break
-        for timestamp, labels, line in page:
-            labels_json = json.dumps(labels, sort_keys=True, separators=(",", ":"))
-            records[(str(timestamp), labels_json, line)] = {
-                "ts": str(timestamp), "labels": labels, "line": line,
-            }
-        if len(page) < LOKI_LIMIT:
-            break
-        cursor = max(item[0] for item in page) + 1
+    for selector, start_seconds in selector_starts.items():
+        cursor = start_seconds * 1_000_000_000
+        while cursor <= end_ns:
+            streams = query_loki(url, selector, cursor, end_ns)
+            page_size = 0
+            latest = cursor
+            for stream in streams:
+                labels = {str(key): str(value) for key, value in stream.get("stream", {}).items()}
+                labels_json = json.dumps(labels, sort_keys=True, separators=(",", ":"))
+                for timestamp, line in stream.get("values", []):
+                    page_size += 1
+                    latest = max(latest, int(timestamp))
+                    ts = str(timestamp)
+                    line = str(line)
+                    records[(ts, labels_json, line)] = {"ts": ts, "labels": labels, "line": line}
+            if page_size < LOKI_LIMIT:
+                break
+            cursor = latest + 1
     ordered = sorted(records.values(), key=lambda item: (int(item["ts"]), json.dumps(item["labels"], sort_keys=True)))
     with gzip.open(path, "wt", encoding="utf-8") as target:
         for record in ordered:
@@ -119,13 +120,23 @@ def entries_through(entries: list[dict[str, Any]], end_seconds: int) -> list[dic
     return result
 
 
-def upload_window(args: argparse.Namespace, state_dir: Path, start_seconds: int, end_seconds: int) -> list[dict[str, Any]]:
+def upload_window(
+    args: argparse.Namespace,
+    state_dir: Path,
+    start_seconds: int,
+    end_seconds: int,
+    *,
+    shared_start_seconds: int,
+) -> list[dict[str, Any]]:
     chunks = state_dir / "chunks"
     chunks.mkdir(parents=True, exist_ok=True)
     stamp = f"{start_seconds}-{end_seconds}"
     loki = chunks / f"loki-{stamp}.jsonl.gz"
     metrics = chunks / f"victoriametrics-{stamp}.bin"
-    loki_records = export_loki(loki, args.loki_url, args.loki_selector, start_seconds, end_seconds)
+    loki_records = export_loki(loki, args.loki_url, {
+        args.loki_selector: start_seconds,
+        SHARED_STUBS_SELECTOR: shared_start_seconds,
+    }, end_seconds)
     export_metrics(metrics, args.metrics_url, start_seconds, end_seconds)
     entries = [file_entry("loki", loki, loki_records), file_entry("metrics", metrics)]
     aws_upload(loki, args.bucket, f"{args.prefix}/loki/{loki.name}", args.region)
@@ -159,7 +170,11 @@ def run(args: argparse.Namespace) -> None:
             window_end = min(closed_until, cursor + WINDOW_SECONDS)
             for attempt in range(1, 6):
                 try:
-                    entries.extend(upload_window(args, state_dir, cursor, window_end))
+                    # The stubs may have started during a previous target and log nothing during this one.
+                    shared_start = cursor if entries else min(args.session_start, cursor)
+                    entries.extend(upload_window(
+                        args, state_dir, cursor, window_end, shared_start_seconds=shared_start,
+                    ))
                     write_json(entries_path, entries)
                     cursor = window_end
                     cursor_path.write_text(f"{cursor}\n", encoding="utf-8")
@@ -202,6 +217,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--loki-url", default="http://127.0.0.1:3100")
     parser.add_argument("--metrics-url", default="http://127.0.0.1:8428")
     parser.add_argument("--loki-selector", required=True)
+    parser.add_argument("--session-start", type=int, required=True)
     return parser.parse_args()
 
 

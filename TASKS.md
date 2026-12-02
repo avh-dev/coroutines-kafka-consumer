@@ -600,6 +600,7 @@
 | [INFRA-390](#infra-390) | Compare Spring on M7g and CKC with traffic warm-up on T3 in one hourly AWS 50k experiment. | DONE |
 | [INFRA-391](#infra-391) | Split the AWS Spring baseline load generator across two pods. | DONE |
 | [INFRA-392](#infra-392) | Scale AWS CKC by Thread Stats CPU excluding native JIT. | DONE |
+| [INFRA-393](#infra-393) | Include shared stub logs in AWS telemetry evidence. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7547,3 +7548,12 @@ Use one KEDA Prometheus AverageValue trigger on deployment-wide Thread Stats CPU
 Average the summed 30-second CPU rates over one minute. Show the Thread Stats strategy in the comparison report.
 Keep the five-minute scale-down stabilization window.
 The archived AWS scrape has the `native-jit` group. The autoscaling change passed 481 unit tests, and experiment validation and 99 tests passed after lowering the replica cap. No workload was launched.
+
+<a id="infra-393"></a>
+### INFRA-393 - Export shared AWS stub logs
+
+_Date: 2026-12-02_
+
+Query the shared `ckc-demo-stubs` stream alongside the target's Loki stream and retain the original labels and timestamps.
+Include stub startup history from the session start in the first chunk, so later targets can reuse quiet stub pods and still preserve their logs.
+Keep the required Loki application check. Passed 98 AWS tests, Bash syntax, and Python compilation. No workload was launched.

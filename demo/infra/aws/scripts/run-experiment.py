@@ -1019,6 +1019,7 @@ class SessionController:
     def execute_test(self) -> None:
         config = self.config
         results: list[dict[str, Any]] = []
+        session_started_at = int((parse_utc(self.state.get("created_at")) or utc_now()).timestamp())
         targets = config.get("targets") or [{
             "id": "legacy",
             "name": "legacy",
@@ -1058,7 +1059,7 @@ class SessionController:
             self.ssm(
                 "/opt/ckc-runner/assets/repo/demo/infra/aws/runner-assets/bin/configure-telemetry-stream.sh "
                 f"{shlex.quote(config['region'])} {shlex.quote(self.state['artifact_bucket'])} "
-                f"{shlex.quote(telemetry_prefix)} {shlex.quote(run_id)}",
+                f"{shlex.quote(telemetry_prefix)} {shlex.quote(run_id)} {session_started_at}",
                 f"configure incremental telemetry stream for {target['name']}",
                 300,
             )
