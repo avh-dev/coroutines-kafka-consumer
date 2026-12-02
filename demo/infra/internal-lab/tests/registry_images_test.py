@@ -1,3 +1,5 @@
+import hashlib
+import json
 import subprocess
 import tempfile
 import unittest
@@ -5,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from checkout_git import clean_head
-from registry_images import SERVICES, bindings, package_arguments, publish, read_ledger
+from registry_images import SERVICES, bindings, context_fingerprint, package_arguments, publish, read_ledger
 
 
 class RegistryImagesTest(unittest.TestCase):
@@ -18,7 +20,7 @@ class RegistryImagesTest(unittest.TestCase):
         self.address = "192.0.2.10:5000"
         self.manifests = {}
         self.builds = []
-        self.fail_push = False
+        self.fail_push = None
         self.git("init", "--quiet")
         for service, (module, paths, _) in SERVICES.items():
             path = self.repo / module
@@ -55,15 +57,15 @@ class RegistryImagesTest(unittest.TestCase):
         if args[0] == "build":
             self.builds.append(args[-2].split("/")[-1].split(":")[0])
         elif args[0] == "push":
-            if self.fail_push:
-                raise subprocess.CalledProcessError(1, args)
             service, tag = args[1].split("/")[-1].split(":")
-            digest = "sha256:" + "b" * 64
+            if service == self.fail_push:
+                raise subprocess.CalledProcessError(1, args)
+            digest = "sha256:" + hashlib.sha256(args[1].encode()).hexdigest()
             self.manifests[(service, tag)] = digest
             self.manifests[(service, digest)] = digest
 
-    def publish(self, changed: str = "") -> None:
-        sources = {service: ("changed" if service == changed else service) for service in SERVICES}
+    def publish(self, *changed: str) -> None:
+        sources = {service: ("changed" if service in changed else service) for service in SERVICES}
         publish(self.lab, self.address, self.repo, clean_head(self.repo), sources, force=False)
 
     def test_yaml_reuses_images_and_dependency_change_only_builds_affected_image(self) -> None:
@@ -93,16 +95,40 @@ class RegistryImagesTest(unittest.TestCase):
             bindings(self.lab, self.address)["LAB_IMAGE_LOAD_TEST"],
         )
 
-    def test_failed_push_keeps_previous_build_record(self) -> None:
+    def test_second_failed_push_keeps_active_images_and_reuses_published_history(self) -> None:
         self.publish()
         first = read_ledger(self.lab)
-        self.fail_push = True
+        first_bindings = bindings(self.lab, self.address)
+        self.fail_push = "load-test"
         with self.assertRaises(subprocess.CalledProcessError):
-            self.publish("load-test")
-        self.assertEqual(first, read_ledger(self.lab))
-        self.fail_push = False
-        self.publish("load-test")
-        self.assertNotEqual(first["current"]["load-test"], read_ledger(self.lab)["current"]["load-test"])
+            self.publish("demo", "load-test")
+        interrupted = read_ledger(self.lab)
+        self.assertEqual(first["current"], interrupted["current"])
+        self.assertEqual(first_bindings, bindings(self.lab, self.address))
+        published_tag, = interrupted["builds"].keys() - first["builds"].keys()
+        self.assertIn("/ckc-perf/demo:", published_tag)
+
+        self.fail_push = None
+        self.builds.clear()
+        self.publish("demo", "load-test")
+        retried = read_ledger(self.lab)
+        self.assertEqual(["load-test"], self.builds)
+        self.assertEqual(interrupted["builds"][published_tag], retried["current"]["demo"])
+        self.assertNotEqual(first["current"]["load-test"], retried["current"]["load-test"])
+
+    def test_context_hash_matches_the_original_format_across_read_blocks(self) -> None:
+        artifact = self.lab / "runtime.jar"
+        artifact.parent.mkdir()
+        contents = b"abc" * 450_000
+        artifact.write_bytes(contents)
+        expected = hashlib.sha256(json.dumps(["checkout-build-v1", "source", "linux/amd64", "FROM scratch", []]).encode())
+        expected.update(json.dumps([
+            "runtime.jar", ".", artifact.stat().st_mode & 0o777, hashlib.sha256(contents).hexdigest(),
+        ]).encode())
+        self.assertEqual(
+            expected.hexdigest(),
+            context_fingerprint("source", "FROM scratch", {"runtime.jar": artifact}, "linux/amd64", []),
+        )
 
     def test_git_guard_reports_staged_and_untracked_paths_from_any_subdirectory(self) -> None:
         (self.repo / "smoke.yaml").write_text("name: changed\n")

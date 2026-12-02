@@ -7419,3 +7419,6 @@ Reuse per-image source inputs and fingerprint the packed files, pinned base imag
 Reject staged, unstaged, and untracked checkout changes before building or starting an experiment, including when reusing published images.
 Record image provenance only after a successful push and registry digest lookup. Keep prior records for unchanged images and safe retries.
 Passed 270 internal-lab and 167 shared tests. Verified Docker build, push, restart, digest pull, an injected push failure, and apt and apk version pinning in isolated containers. Live k3s pull and smoke acceptance remain pending.
+After review, preserve successful pushes in build history and atomically activate the full image set. Reuse verified publications when retrying a failed update.
+Persist Docker and k3s restart markers before configuration writes. Hash build inputs in blocks so Ubuntu 22.04 keeps the same fingerprints.
+Passed 272 internal-lab tests. Verified the fingerprint on Ubuntu 22.04 with Python 3.10 and confirmed the requested manifest digest in an isolated k3s node's CRI after retrying interrupted registry configuration.

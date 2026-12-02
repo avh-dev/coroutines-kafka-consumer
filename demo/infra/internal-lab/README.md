@@ -50,7 +50,9 @@ data under `.demo-infra/internal-lab/registry/`.
 `lab up` compares source inputs, packed distributions, resolved base images,
 and system package versions for each workload. Kubernetes manifests use the published digest.
 Build records, including the full source SHA, tag, and digest, are in
-`.demo-infra/internal-lab/state/images/builds.json`. Use `lab up --force-rebuild`
+`.demo-infra/internal-lab/state/images/builds.json`. An update activates its
+image set after all required images are available. If a push fails, the next
+update reuses the images it already published. Use `lab up --force-rebuild`
 to rebuild every workload image.
 
 ### Existing installed labs

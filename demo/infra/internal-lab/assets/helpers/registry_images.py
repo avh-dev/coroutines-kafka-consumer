@@ -211,9 +211,11 @@ def context_fingerprint(source: str, dockerfile: str, inputs: dict[str, Path], p
         for file in files:
             if file.is_file():
                 relative = file.relative_to(path)
+                file_digest = hashlib.sha256()
                 with file.open("rb") as stream:
-                    content = hashlib.file_digest(stream, "sha256").hexdigest()
-                record = [destination, str(relative), file.stat().st_mode & 0o777, content]
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        file_digest.update(block)
+                record = [destination, str(relative), file.stat().st_mode & 0o777, file_digest.hexdigest()]
                 digest.update(json.dumps(record).encode())
     return digest.hexdigest()
 
@@ -228,6 +230,7 @@ def publish(root: Path, address: str, repo: Path, sha: str, sources: dict[str, s
     ensure_registry(root, address)
     ledger_path(root).parent.mkdir(parents=True, exist_ok=True)
     ledger = read_ledger(root)
+    next_current = ledger["current"].copy()
     bases: dict[str, str] = {}
     resolved_packages: dict = {}
     platform = docker_output("version", "--format", "{{.Server.Os}}/{{.Server.Arch}}")
@@ -240,6 +243,17 @@ def publish(root: Path, address: str, repo: Path, sha: str, sources: dict[str, s
         if (not force and previous.get("fingerprint") == fingerprint and previous.get("registry") == address
                 and manifest_digest(address, service, previous["digest"]) == previous["digest"]):
             continue
+        prefix = f"{address}/ckc-perf/{service}:{sha[:12]}-"
+        if not force:
+            published = next(
+                (record for tag, record in ledger["builds"].items() if tag.startswith(prefix)
+                 and record["sha"] == sha and record["fingerprint"] == fingerprint
+                 and manifest_digest(address, service, record["digest"]) == record["digest"]),
+                None,
+            )
+            if published is not None:
+                next_current[service] = published
+                continue
         require_head(repo, sha)
         staging_tag = f"ckc-lab-build/{service}:{fingerprint}"
         with tempfile.TemporaryDirectory(prefix="image-", dir=ledger_path(root).parent) as directory:
@@ -268,7 +282,6 @@ def publish(root: Path, address: str, repo: Path, sha: str, sources: dict[str, s
         digest = manifest_digest(address, service, tag)
         if digest is None:
             raise ValueError(f"Published manifest is missing for {tagged}")
-        require_head(repo, sha)
         record = {
             "registry": address,
             "tag": tag,
@@ -281,11 +294,15 @@ def publish(root: Path, address: str, repo: Path, sha: str, sources: dict[str, s
             "digest": digest,
             "image_id": image_id,
         }
-        ledger["current"][service] = record
+        next_current[service] = record
         ledger["builds"][tagged] = record
         save_ledger(root, ledger)
         print(f"Published {tagged}@{digest}", flush=True)
+        require_head(repo, sha)
     require_head(repo, sha)
+    if next_current != ledger["current"]:
+        ledger["current"] = next_current
+        save_ledger(root, ledger)
 
 
 def bindings(root: Path, address: str) -> dict[str, str]:

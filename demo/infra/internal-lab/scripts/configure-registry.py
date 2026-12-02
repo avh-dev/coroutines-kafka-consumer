@@ -10,6 +10,10 @@ from pathlib import Path
 import yaml
 
 
+def pending_restart(path: Path) -> Path:
+    return path.with_name(f".{path.name}.ckc-restart-pending")
+
+
 def write_config(path: Path, contents: str, validate: tuple[str, ...] = ()) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
@@ -19,16 +23,16 @@ def write_config(path: Path, contents: str, validate: tuple[str, ...] = ()) -> N
             stream.close()
             if validate:
                 subprocess.run([*validate, str(temporary)], check=True)
+            pending_restart(path).touch()
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
 
 
-def configure(address: str, docker_path: Path, k3s_path: Path) -> tuple[bool, bool]:
+def configure(address: str, docker_path: Path, k3s_path: Path) -> None:
     docker = json.loads(docker_path.read_text()) if docker_path.is_file() else {}
     insecure = docker.setdefault("insecure-registries", [])
-    docker_changed = address not in insecure
-    if docker_changed:
+    if address not in insecure:
         insecure.append(address)
         write_config(docker_path, json.dumps(docker, indent=2) + "\n", ("dockerd", "--validate", "--config-file"))
 
@@ -36,22 +40,34 @@ def configure(address: str, docker_path: Path, k3s_path: Path) -> tuple[bool, bo
     mirror = k3s.setdefault("mirrors", {}).setdefault(address, {})
     endpoints = mirror.setdefault("endpoint", [])
     endpoint = f"http://{address}"
-    k3s_changed = endpoint not in endpoints
-    if k3s_changed:
+    if endpoint not in endpoints:
         endpoints.insert(0, endpoint)
         write_config(k3s_path, yaml.safe_dump(k3s, sort_keys=False))
-    return docker_changed, k3s_changed
+
+
+def restart_if_pending(path: Path, service: str, *, optional: bool = False) -> None:
+    marker = pending_restart(path)
+    if not marker.exists():
+        return
+    if optional and subprocess.run(
+        ["systemctl", "cat", f"{service}.service"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode != 0:
+        return
+    subprocess.run(["systemctl", "restart", service], check=True)
+    marker.unlink()
+
+
+def configure_and_apply(address: str, docker_path: Path, k3s_path: Path) -> None:
+    configure(address, docker_path, k3s_path)
+    restart_if_pending(docker_path, "docker")
+    restart_if_pending(k3s_path, "k3s", optional=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("address")
     args = parser.parse_args()
-    docker_changed, k3s_changed = configure(
+    configure_and_apply(
         args.address, Path("/etc/docker/daemon.json"), Path("/etc/rancher/k3s/registries.yaml"),
     )
-    if docker_changed:
-        subprocess.run(["systemctl", "restart", "docker"], check=True)
-    if k3s_changed and subprocess.run(["systemctl", "cat", "k3s.service"], stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL).returncode == 0:
-        subprocess.run(["systemctl", "restart", "k3s"], check=True)
