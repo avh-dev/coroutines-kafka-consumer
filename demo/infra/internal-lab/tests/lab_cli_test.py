@@ -115,7 +115,7 @@ nodes:
         args.handler(args)
         command = run.call_args.args[0]
         self.assertEqual(
-            ["env", f"LAB_ROOT={path.parent}", str(path.parent / "libexec/experiment-service.py"), "start"],
+            ["env", f"LAB_ROOT={path.parent}", str(path.parent / "state/experiment/experiment-service.py"), "start"],
             command,
         )
         self.assertEqual(["smoke.yaml"], json.loads(run.call_args.kwargs["input"])["experiments"])

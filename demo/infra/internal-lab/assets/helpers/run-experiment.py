@@ -44,7 +44,8 @@ from result_bundle import collect as collect_evidence
 from result_bundle import finalize as finalize_artifacts
 from result_bundle import prepare as prepare_evidence
 from registry_images import check_checkout_launch, read_ledger
-from run_provenance import accept_checkout, record_run_provenance, resolved_definitions, verify_revision
+from checkout_git import verify_revision
+from run_provenance import accept_checkout, record_run_provenance, resolved_definitions
 
 try:
     import yaml

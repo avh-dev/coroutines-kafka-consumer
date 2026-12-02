@@ -58,6 +58,8 @@ to rebuild every workload image.
 Submitting a checkout experiment records the Git revision, branch when present,
 and resolved definitions. Queued experiments fail before starting if the
 checkout revision changes. Submit them again from the desired commit.
+The installed queue service lives under `state/experiment/` and checks the
+accepted revision even if a branch switch replaces the checkout scripts.
 
 The report shows the experiment commit and each workload image's build commit.
 Full SHAs, published tags and digests, and Kubernetes container image IDs are

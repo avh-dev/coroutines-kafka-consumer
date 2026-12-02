@@ -119,6 +119,10 @@ class ManagedExperiment:
             with self.lock("launch"):
                 accepted = accept_checkout(self.lab_root, paths)
                 if accepted is not None:
+                    launch = systemctl("show", "--property=ExecStart", "--value", UNIT, capture=True)
+                    installed = self.state_dir / "experiment-service.py"
+                    if f"path={installed} ;" not in launch:
+                        raise ValueError("The installed systemd service needs an update. Run 'lab up' before submitting a checkout experiment.")
                     request["accepted_checkout"] = accepted
                 else:
                     request.pop("accepted_checkout", None)
@@ -182,8 +186,9 @@ class ManagedExperiment:
             accepted = request.get("accepted_checkout")
             checkout = (self.lab_root / "config/kubeconfig").is_file()
             if checkout or accepted:
-                sys.path.insert(0, str(self.lab_root / "helpers"))
-                from run_provenance import verify_revision
+                # The installed modules beside this script must take precedence.
+                sys.path.append(str(self.lab_root / "helpers"))
+                from checkout_git import verify_revision
 
                 try:
                     if not accepted:
@@ -259,6 +264,12 @@ class ManagedExperiment:
                 details = progress.get("details") or {}
                 if exit_code and progress.get("status") == "failed" and details.get("error"):
                     queue["error"] = details["error"]
+                if exit_code and not progress and accepted:
+                    try:
+                        verify_revision(self.lab_root, accepted["revision"])
+                    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                        queue["current_index"] = None
+                        return self.reject_checkout(request, error, entry)
                 cpu_restoration = details.get("cpu_restoration")
                 if cpu_restoration:
                     queue["cpu_restoration"] = cpu_restoration
@@ -295,6 +306,14 @@ class ManagedExperiment:
         if entry is not None:
             entry.update(status="failed", exit_code=1)
         request["queue"]["error"] = message
+        sys.path.append(str(self.lab_root / "helpers"))
+        from experiment_progress import ProgressWriter
+
+        experiment = entry["experiment"] if entry is not None else request.get("experiment", "")
+        # Older checkout CLIs still display the progress label after a branch switch.
+        ProgressWriter(self.progress_path, experiment).update(
+            "failed", message, status="failed", target=None, details={"error": message},
+        )
         print(message, file=sys.stderr, flush=True)
         self.end_queue(request, "failed", 1)
         return 1

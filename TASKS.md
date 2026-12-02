@@ -7435,3 +7435,5 @@ Observe Kubernetes image IDs throughout each target and associate the recorded w
 Passed 274 internal-lab and 167 shared tests. On an isolated k3s node, verified that the observer recorded the same digest from a running pod that the registry published. OptiLab smoke acceptance remains pending.
 After review, include already-running shared stubs in Kubernetes image provenance. Preserve the runner's early checkout rejection in queue status with the expected and actual SHA.
 Passed 276 internal-lab and 167 shared tests. On an isolated k3s node, verified that initial collection captured the image ID of a pod already running with the shared stubs labels.
+After the second review, install the queue service and its Git checks outside the mutable checkout. Require systemd to use that entry point before accepting a request and preserve rejection details for older status commands.
+Passed 277 internal-lab and 167 shared tests. After accepting a request in a temporary checkout, switched all tracked files to a1fcc282 and ran the installed entry point through user systemd. The queue rejected the request before the runner and both status formats showed the two full SHAs.

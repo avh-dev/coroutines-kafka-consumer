@@ -452,7 +452,17 @@ REMOTE_PROBE="$(controller "
   printf '|'
   if test -f '${LAB_ROOT}/state/fingerprints/update.fingerprint'; then tr -d '\\n' < '${LAB_ROOT}/state/fingerprints/update.fingerprint'; fi
   printf '|'
-  if test -x '${LAB_ROOT}/bin/run-experiment.sh' && test -f '${LAB_ROOT}/thread-stats/thread-stats-agent.jar'; then printf 'complete'; else printf 'incomplete'; fi
+  if test -x '${LAB_ROOT}/bin/run-experiment.sh' && test -f '${LAB_ROOT}/thread-stats/thread-stats-agent.jar' &&
+     { test '${CKC_CHECKOUT_LAB:-0}' != 1 ||
+       { test -x '${LAB_ROOT}/state/experiment/experiment-service.py' &&
+         test -f '${LAB_ROOT}/state/experiment/checkout_git.py' &&
+         test -f '${LAB_ROOT}/state/experiment/experiment_progress.py' &&
+         systemctl --user show --property=ExecStart --value ckc-experiment.service |
+           grep -Fq 'path=${LAB_ROOT}/state/experiment/experiment-service.py ;'; }; }; then
+    printf 'complete'
+  else
+    printf 'incomplete'
+  fi
 ")"
 K3S_IMAGE_CACHE_CURRENT=1
 if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 ]] && ! k3s_image_cache_is_current; then

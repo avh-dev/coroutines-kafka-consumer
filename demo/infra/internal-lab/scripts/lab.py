@@ -610,6 +610,7 @@ def resolve_repository_experiment(value: Path) -> Path:
 def managed_command(config: LabConfig, action: str) -> list[str]:
     entrypoint = config.lab_root / "libexec/experiment-service.py"
     if config.checkout:
+        entrypoint = config.lab_root / "state/experiment/experiment-service.py"
         return ["env", f"LAB_ROOT={config.lab_root}", str(entrypoint), action]
     path = shlex.quote(str(entrypoint))
     missing = shlex.quote("The installed lab needs an update. Run 'lab up' before managing experiments.")
