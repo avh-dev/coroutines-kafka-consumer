@@ -1232,8 +1232,10 @@ class AwsSessionTest(unittest.TestCase):
         self.assertEqual("kafka.m7g.xlarge", spring["lab"]["kafka"]["msk_instance_type"])
         self.assertEqual("kafka.t3.small", ckc["lab"]["kafka"]["msk_instance_type"])
         spring_load, ckc_load = [target.test.definition["load_test"] for target in resolved.targets]
-        self.assertEqual(5000, spring_load["producer_capacity_tps"]["telemetry"])
-        self.assertEqual(10000, ckc_load["producer_capacity_tps"]["telemetry"])
+        self.assertEqual((2, 1), (spring_load["shards"], ckc_load["shards"]))
+        self.assertEqual((2, 4), (spring_load["dispatcher_threads"], ckc_load["dispatcher_threads"]))
+        self.assertEqual(10000, spring_load["producer_capacity_tps"]["telemetry"])
+        self.assertEqual(spring_load["producer_capacity_tps"], ckc_load["producer_capacity_tps"])
         self.assertTrue(all(target["duration_seconds"] == 3600 for target in config["targets"]))
         self.assertTrue(all(target["start_alignment"] == "utc_hour" for target in config["targets"]))
 

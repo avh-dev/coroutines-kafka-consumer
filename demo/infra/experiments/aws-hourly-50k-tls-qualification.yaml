@@ -63,8 +63,11 @@ targets:
   lab: {kafka: {msk_instance_type: kafka.m7g.xlarge}}
   workload:
     load:
-      # Two producers for the 10k telemetry TPS segment of the Spring baseline.
-      producer_capacity_tps: {telemetry: 5000}
+      # Each JVM handles 25k TPS and half the fleet. Keeping 100 workers per
+      # shard halves the rate and simulated state growth per worker.
+      shards: 2
+      dispatcher_threads: 2
+      cpu_request: 1000m
   scheduling: {alignment: utc_hour, minimum_lead_time: 5m}
   application:
     deployment_mode: per_topic
@@ -182,8 +185,8 @@ environments:
         private_subnets: [10.42.0.0/20, 10.42.16.0/20, 10.42.32.0/20]
         public_subnets: [10.42.128.0/20, 10.42.144.0/20, 10.42.160.0/20]
       node_groups:
-        # Workload CPU requests: 1.5 generator + 2 x 0.3 stubs = 2.1 vCPU,
-        # before observability and system pods. Verify actual 50k/s headroom.
+        # Spring requests 2 x 1 generator + 2 x 0.3 stub vCPU.
+        # CKC uses one 1.5 vCPU generator on the same support node.
         support: {instance_types: [m7i.xlarge], desired_size: 1, min_size: 1, max_size: 1, disk_size_gib: 100}
         application: {instance_types: [m7i.large], desired_size: 1, min_size: 1, max_size: 8, disk_size_gib: 100}
       kafka:

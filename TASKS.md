@@ -598,6 +598,7 @@
 | [INFRA-388](#infra-388) | Wait for Linux CPU policy changes during lab setup and runs. | DONE |
 | [INFRA-389](#infra-389) | Use registry image bindings during checkout target preparation. | DONE |
 | [INFRA-390](#infra-390) | Compare Spring on M7g and CKC with traffic warm-up on T3 in one hourly AWS 50k experiment. | DONE |
+| [INFRA-391](#infra-391) | Split the AWS Spring baseline load generator across two pods. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7526,3 +7527,12 @@ The 23 October archive recorded 48,040 msg/s for Spring and 49,999 msg/s for CKC
 Increase the telemetry producer pool from one to two for Spring only. Verify the CKC workload matches the archived resolved test and keep all CKC target settings outside warm-up.
 Show the observed MSK broker type in each target column of the shared report. Cost Explorer evidence remains scoped to the AWS session.
 The definition, 97 AWS tests, 96 shared orchestration tests, and 288 internal-lab tests passed. No workload was launched.
+
+<a id="infra-391"></a>
+### INFRA-391 - Split the AWS Spring baseline load generator
+
+_Date: 2026-12-02_
+
+The 2 December Spring baseline averaged about 44.8k acknowledged messages/s on the plateau. Fleet telemetry dropped from 9.0k to 2.7k/s even with two producers. Kafka reported no producer buffer waits, throttling, retries, or send failures.
+Spring now runs two indexed load-generator pods at 25k TPS each with two dispatcher threads per pod. Keep 100 workers per shard to halve the planned rate and simulated state growth per worker. The two pods still generate one fleet of 10,000 keys and run on the existing support node.
+Keep CKC and the MSK configurations as before. Both the 97 AWS tests and 96 shared orchestration tests passed. The new publication rate still needs a live run.

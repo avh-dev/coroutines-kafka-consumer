@@ -101,6 +101,27 @@ class MaterializeTest(unittest.TestCase):
             terraform_inputs = yaml.safe_load(
                 (Path(directory) / "environment" / "terraform-lab-inputs.json").read_text(encoding="utf-8")
             )
+            spring_plan = yaml.safe_load(targets[0].deployment_plan_path.read_text(encoding="utf-8"))
+            spring_manifests = render_project_manifests(spring_plan, DeploymentBindings(
+                run_id="hourly-spring",
+                application_image="demo:latest",
+                stubs_image="stubs:latest",
+                load_test_image="load-test:latest",
+                kafka_bootstrap="msk:9094",
+                kafka_security_protocol="SSL",
+                redis_host="redis",
+                audit_host="audit",
+            ))
+
+        spring_job = next(item for item in spring_manifests if item["kind"] == "Job")["spec"]
+        self.assertEqual(("Indexed", 2, 2), (
+            spring_job["completionMode"], spring_job["parallelism"], spring_job["completions"]
+        ))
+        generator = spring_job["template"]["spec"]["containers"][0]
+        self.assertEqual("1000m", generator["resources"]["requests"]["cpu"])
+        generator_env = {entry["name"]: entry["value"] for entry in generator["env"] if "value" in entry}
+        self.assertEqual("50000", generator_env["BASE_TPS"])
+        self.assertEqual("2", generator_env["TOTAL_SHARDS"])
 
         self.assertEqual(["tls", "tls"], [spring["kafka_transport"], ckc["kafka_transport"]])
         self.assertFalse(spring["traffic_warmup_enabled"])
