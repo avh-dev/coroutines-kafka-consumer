@@ -346,6 +346,10 @@ if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
     echo "An experiment is running; stop it before updating the lab." >&2
     exit 1
   fi
+  if [[ -f "${LAB_ROOT}/worker-setup.yaml" ]]; then
+    echo "Worker setup is pending. Run lab setup to finish before updating the lab." >&2
+    exit 1
+  fi
 fi
 if [[ "${LAB_ROOT}" = "${LEGACY_LAB_ROOT}" ]]; then
   LAB_ROOT="${DEFAULT_LAB_ROOT}"
@@ -506,7 +510,7 @@ if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 && "${FORCE_REBUILD}" -eq 0 && "${K3S_IMAGE_
   echo "Migrated locale-dependent lab fingerprints (${UPDATE_FINGERPRINT:0:12}); no files transferred."
   exit 0
 fi
-if [[ -n "${LAB_APPLICATION_TARGET}" ]]; then
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 && -n "${LAB_APPLICATION_TARGET}" ]]; then
   if ! ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "${LAB_APPLICATION_TARGET}" \
     "systemctl is-active --quiet k3s-agent && test -x /usr/local/libexec/ckc-lab/import-k3s-images"; then
     echo "Application worker is not ready at ${LAB_APPLICATION_TARGET}; run lab.sh bootstrap first." >&2

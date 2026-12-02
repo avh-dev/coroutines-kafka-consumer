@@ -590,6 +590,7 @@
 | [INFRA-380](#infra-380) | Run the single-host internal lab from a repository checkout. | DONE |
 | [INFRA-381](#infra-381) | Build and publish changed internal-lab images to the local registry. | DONE |
 | [INFRA-382](#infra-382) | Record experiment and image provenance in internal-lab results. | DONE |
+| [INFRA-383](#infra-383) | Add a worker to an existing checkout lab through setup. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7438,3 +7439,13 @@ Passed 276 internal-lab and 167 shared tests. On an isolated k3s node, verified 
 After the second review, install the queue service and its Git checks outside the mutable checkout. Require systemd to use that entry point before accepting a request and preserve rejection details for older status commands.
 Passed 277 internal-lab and 167 shared tests. After accepting a request in a temporary checkout, switched all tracked files to a1fcc282 and ran the installed entry point through user systemd. The queue rejected the request before the runner and both status formats showed the two full SHAs.
 After the third review, allow status and stop through the previous checkout entry point while an existing queue is active. Require lab up before starting a new queue if the installed service is missing. Passed 278 internal-lab tests.
+
+<a id="infra-383"></a>
+### INFRA-383 - Add a worker to an existing checkout lab
+
+_Date: 2026-12-02_
+
+Extend the checkout setup wizard to join a worker to the existing cluster and publish the topology after registry pull verification.
+Prepare the worker over SSH with an HTTP registry mirror, controller-sourced chrony, and an independent boot-time CPU policy. Apply only peer-related changes on the existing controller.
+Keep pending worker setup resumable, prevent experiment starts during the transition, and preserve earlier results. Verify the added node and a pinned registry image on that node before switching topology.
+Passed 280 internal-lab and 167 shared tests. On an isolated two-node k3s cluster, verified worker readiness, probe placement, and the registry digest in CRI. Checked retry of the Flannel restart with stubbed systemd. Full Ubuntu bootstrap and OptiLab smoke remain pending.

@@ -320,6 +320,8 @@ def bindings(root: Path, address: str) -> dict[str, str]:
 def check_checkout_launch(root: Path) -> None:
     if not (root / "config/kubeconfig").is_file():
         return
+    if (root / "worker-setup.yaml").is_file():
+        raise ValueError("Worker setup is pending. Run 'lab setup' to finish before starting an experiment.")
     clean_head(root / "experiments")
     from experiment_notifications import load_environment_file
 

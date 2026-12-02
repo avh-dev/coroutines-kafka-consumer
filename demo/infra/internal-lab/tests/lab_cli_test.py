@@ -105,6 +105,64 @@ nodes:
         self.assertNotIn("--authorized-key-file", command)
         self.assertEqual(str(path.parent), command[command.index("--lab-root") + 1])
 
+    def test_setup_resumes_worker_join_and_activates_topology_only_after_registry_check(self) -> None:
+        path = self.checkout_config()
+        root = path.parent
+        token = root / "config/k3s-join-token"
+        token.parent.mkdir()
+        token.touch()
+        old_result = root / "results/existing/summary.json"
+        old_result.parent.mkdir(parents=True)
+        old_result.write_text('{"status":"complete"}', encoding="utf-8")
+        digest = "sha256:" + "1" * 64
+        image = f"192.0.2.10:5000/ckc-perf/demo-stubs@{digest}"
+        command = ["--config", str(path), "setup", "--add-worker"]
+        with (
+            mock.patch.object(LAB, "clean_head"),
+            mock.patch.object(LAB, "bindings", return_value={"LAB_IMAGE_STUBS": image}),
+            mock.patch.object(LAB, "manifest_digest", return_value=digest),
+            mock.patch.object(LAB.subprocess, "check_output", return_value="inactive\n"),
+            mock.patch.object(LAB, "prompt", side_effect=["worker-ssh", "operator", "192.0.2.11", "worker-node", "direct", "2000000"]) as prompt,
+            mock.patch.object(LAB, "run") as run,
+            mock.patch.object(LAB, "bootstrap_node") as bootstrap,
+            mock.patch.object(LAB, "verify_worker_registry", side_effect=[ValueError("pull failed"), None]) as verify,
+            mock.patch.object(LAB, "up_command") as up,
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            start = LAB.parser().parse_args(command)
+            with self.assertRaisesRegex(ValueError, "pull failed"):
+                start.handler(start)
+            self.assertFalse(LAB.load_config(path).split)
+            self.assertTrue(path.with_name(LAB.PENDING_WORKER_CONFIG).is_file())
+            self.assertFalse((root / "config/lab.env").exists())
+
+            resume = LAB.parser().parse_args(["--config", str(path), "setup"])
+            self.assertEqual(0, resume.handler(resume))
+            self.assertEqual(6, prompt.call_count)
+            self.assertEqual(2, verify.call_count)
+            self.assertEqual(image, verify.call_args.args[1])
+            self.assertEqual("agent", bootstrap.call_args.kwargs["node_role"])
+            self.assertEqual(token, bootstrap.call_args.kwargs["token_file"])
+            self.assertEqual(2, bootstrap.call_count)
+            up.assert_not_called()
+            self.assertTrue(all(call.args[0][2].endswith("configure-controller-peer.sh") for call in run.call_args_list))
+        config = LAB.load_config(path)
+        self.assertTrue(config.split)
+        self.assertEqual(0, config.performance_cpu_khz)
+        self.assertEqual(2_000_000, config.worker_cpu_khz)
+        self.assertFalse(path.with_name(LAB.PENDING_WORKER_CONFIG).exists())
+        self.assertIn("will restart k3s.service", output.getvalue())
+        self.assertIn("LAB_TOPOLOGY=split-application", (root / "config/lab.env").read_text())
+        self.assertIn("LAB_APPLICATION_TARGET=operator@worker-ssh", (root / "config/lab.env").read_text())
+        self.assertEqual('{"status":"complete"}', old_result.read_text())
+
+    def test_worker_setup_lock_rejects_an_active_queue(self) -> None:
+        config = LAB.load_config(self.checkout_config())
+        with mock.patch.object(LAB.subprocess, "check_output", return_value="active\n"):
+            with self.assertRaisesRegex(ValueError, "Stop the active experiment queue"):
+                with LAB.worker_setup_lock(config):
+                    self.fail("worker setup must wait until the queue stops")
+
     @mock.patch.object(LAB, "print_managed_status", return_value=0)
     @mock.patch.object(LAB.subprocess, "run")
     @mock.patch.object(LAB, "clean_head")
