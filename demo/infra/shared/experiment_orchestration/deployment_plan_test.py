@@ -910,6 +910,22 @@ class DeploymentPlanTest(unittest.TestCase):
             audit_host="audit",
             autoscaling_metrics_url="http://10.0.0.10:8428",
         ))
+        self.assertFalse(any(item["metadata"]["name"] == "ckc-warmup-kafka" for item in manifests))
+        application = next(item for item in manifests if item["metadata"]["name"] == "ckc-demo" and item["kind"] == "Deployment")
+        application_env = {entry["name"]: entry["value"] for entry in
+                           application["spec"]["template"]["spec"]["containers"][0]["env"] if "value" in entry}
+        self.assertEqual("true", application_env["TRAFFIC_WARMUP_ENABLED"])
+        self.assertEqual("hourly-ckc", application_env["TRAFFIC_WARMUP_NAMESPACE"])
+        self.assertEqual("ckc.traffic-warmup.v6.control", application_env["TRAFFIC_WARMUP_CONTROL_TOPIC"])
+        for connection in ("CONTROL", "DESTINATION"):
+            self.assertEqual("msk:9094", application_env[f"TRAFFIC_WARMUP_{connection}_KAFKA_BOOTSTRAP_SERVERS"])
+            self.assertEqual("SSL", application_env[f"TRAFFIC_WARMUP_{connection}_KAFKA_SECURITY_PROTOCOL"])
+            self.assertEqual("https", application_env[f"TRAFFIC_WARMUP_{connection}_KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM"])
+        job = next(item for item in manifests if item["kind"] == "Job")
+        load_env = {entry["name"]: entry["value"] for entry in
+                    job["spec"]["template"]["spec"]["containers"][0]["env"] if "value" in entry}
+        self.assertEqual("50000", load_env["BASE_TPS"])
+        self.assertEqual("5000", load_env["CAULDRON_TELEMETRY_TPS_PER_PRODUCER"])
         scaler = next(item for item in manifests if item["kind"] == "ScaledObject")
         self.assertEqual(1, scaler["spec"]["minReplicaCount"])
         self.assertEqual(12, scaler["spec"]["maxReplicaCount"])

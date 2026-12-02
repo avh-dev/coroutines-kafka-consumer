@@ -1,6 +1,6 @@
 schema_version: 2
 name: aws-hourly-50k-tls-qualification
-description: Hour-aligned TLS qualification at 50k TPS; Spring runs first, then CKC uses a recreated smaller MSK cluster.
+description: Hour-aligned TLS qualification at 50k TPS comparing Spring Kafka and CKC with traffic warm-up on shared MSK.
 workload:
   stubs:
     error_rate_percent: 0
@@ -18,7 +18,8 @@ workload:
     workers: 100
     dispatcher_threads: 4
     base_tps: 50000
-    producer_capacity_tps: {order: 10000, batch: 10000, telemetry: 10000}
+    # 10k telemetry TPS uses two producers, with business-topic pools unchanged.
+    producer_capacity_tps: {order: 10000, batch: 10000, telemetry: 5000}
     # Half a normal curve from -4σ to its peak, sampled every five minutes and
     # normalized to 50k/s, then mirrored after the steady plateau.
     load_profile: 0 -> (5m, normal-ramp-1) -> 1 -> (5m, normal-ramp-2) -> 6 -> (5m, normal-ramp-3) -> 28 -> (5m, normal-ramp-4) -> 73 -> (5m, normal-ramp-5) -> 100 -> (10m, steady) -> 100 -> (5m, normal-cool-down-1) -> 73 -> (5m, normal-cool-down-2) -> 28 -> (5m, normal-cool-down-3) -> 6 -> (5m, normal-cool-down-4) -> 1 -> (5m, normal-cool-down-5) -> 0
@@ -60,7 +61,6 @@ targets:
 - name: spring-kafka.per-topic-keda-1-5
   annotation_label: Spring Kafka · native per-topic Kafka lag autoscaling · AWS TLS
   implementation: spring-kafka
-  lab: {kafka: {msk_instance_type: kafka.m7g.xlarge}}
   scheduling: {alignment: utc_hour, minimum_lead_time: 5m}
   application:
     deployment_mode: per_topic
@@ -112,9 +112,8 @@ targets:
       batch: {partitions: 195, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
       telemetry: {partitions: 285, processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED}
 - name: ckc.hpa-1-12
-  annotation_label: CKC · fixed one worker · HPA · AWS TLS
+  annotation_label: CKC · fixed one worker · HPA with traffic warm-up · AWS TLS
   implementation: ckc
-  lab: {kafka: {msk_instance_type: kafka.t3.small}}
   scheduling: {alignment: utc_hour, minimum_lead_time: 5m}
   application:
     replicas: 1
@@ -144,6 +143,18 @@ targets:
       SPRING_KAFKA_LISTENER_METRICS_ENABLED: false
       PROCESSING_DISPATCHER_TYPE: FIXED
       WORKER_DISPATCHER_THREADS: 1
+      TRAFFIC_WARMUP_ENABLED: true
+      TRAFFIC_WARMUP_ORDER_QUOTA_PROFILE: &warmup_quota 1 -> (60s, first linear) -> 100 -> (90s, second linear) -> 300
+      TRAFFIC_WARMUP_BATCH_QUOTA_PROFILE: *warmup_quota
+      TRAFFIC_WARMUP_CAULDRON_QUOTA_PROFILE: *warmup_quota
+      TRAFFIC_WARMUP_DURATION_SECONDS: 150
+      TRAFFIC_WARMUP_MAX_INFLIGHT_DELEGATIONS: 300
+      TRAFFIC_WARMUP_PARTICIPANT_START_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_PREPARATION_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_COMPLETION_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_DELEGATION_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_PRODUCER_LINGER_MS: 15
+      TRAFFIC_WARMUP_PRODUCER_BATCH_SIZE: 32768
       KAFKA_CONSUMER_FETCH_MIN_BYTES: 65536
       KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 350
       KAFKA_CONSUMER_MAX_POLL_RECORDS: 2000
@@ -173,8 +184,6 @@ environments:
       kafka:
         mode: msk
         transport: tls
-        # The smaller broker is intentionally used for CKC; validate this
-        # version/type combination before the paid qualification run.
         msk_version: 3.9.x
         msk_brokers: 3
         msk_instance_type: kafka.m7g.xlarge

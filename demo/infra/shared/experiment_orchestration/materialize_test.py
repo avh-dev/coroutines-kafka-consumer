@@ -84,7 +84,7 @@ class MaterializeTest(unittest.TestCase):
             for container in exporters
         ))
 
-    def test_environment_tls_transport_is_materialized_for_targets_with_only_msk_size_overrides(self) -> None:
+    def test_hourly_qualification_materializes_warmup_topics_on_primary_kafka_for_ckc(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-hourly-50k-tls-qualification.yaml"
         resolved = resolve_experiment_definition(source, environment="aws")
 
@@ -94,15 +94,31 @@ class MaterializeTest(unittest.TestCase):
                 output_dir=Path(directory),
                 repo_dir=REPO_ROOT,
             )
-            transports = [
-                yaml.safe_load(target.definition_path.read_text(encoding="utf-8"))["deployment"]["kafka_transport"]
+            spring, ckc = [
+                yaml.safe_load(target.definition_path.read_text(encoding="utf-8"))["deployment"]
                 for target in targets
             ]
             terraform_inputs = yaml.safe_load(
                 (Path(directory) / "environment" / "terraform-lab-inputs.json").read_text(encoding="utf-8")
             )
 
-        self.assertEqual(["tls", "tls"], transports)
+        self.assertEqual(["tls", "tls"], [spring["kafka_transport"], ckc["kafka_transport"]])
+        self.assertFalse(spring["traffic_warmup_enabled"])
+        self.assertTrue(ckc["traffic_warmup_enabled"])
+        self.assertNotIn("warmup_kafka", ckc)
+        expected = {
+            "ckc.traffic-warmup.v6.control": 1,
+            "ckc.traffic-warmup.v6.order.events": 1,
+            "ckc.traffic-warmup.v6.batch.events": 1,
+            "ckc.traffic-warmup.v6.cauldron.events": 1,
+        }
+        self.assertEqual(
+            expected,
+            {topic["name"]: topic["partitions"] for topic in ckc["kafka_topics"]
+             if topic["name"].startswith("ckc.traffic-warmup.")},
+        )
+        self.assertEqual(3, len(spring["kafka_topics"]))
+        self.assertEqual(7, len(ckc["kafka_topics"]))
         self.assertEqual(["m7i.xlarge"], terraform_inputs["support_node_instance_types"])
         self.assertEqual((1, 1, 1), (
             terraform_inputs["support_node_desired_size"],

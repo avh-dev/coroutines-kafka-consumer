@@ -597,6 +597,7 @@
 | [INFRA-387](#infra-387) | Configure kubectl for the checkout lab operator. | DONE |
 | [INFRA-388](#infra-388) | Wait for Linux CPU policy changes during lab setup and runs. | DONE |
 | [INFRA-389](#infra-389) | Use registry image bindings during checkout target preparation. | DONE |
+| [INFRA-390](#infra-390) | Prepare the hourly AWS 50k qualification with CKC traffic warm-up and telemetry producer headroom. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7513,3 +7514,13 @@ _Date: 2026-12-02_
 
 Use published image bindings on the checkout path and keep the import fingerprint check for installed v1 labs.
 Verified all five published digests in the OptiLab registry. Passed 288 internal-lab tests, including target preparation in checkout and v1 layouts.
+
+<a id="infra-390"></a>
+### INFRA-390 - Prepare the hourly AWS 50k warm-up qualification
+
+_Date: 2026-12-02_
+
+Use one fixed MSK cluster for both targets and create four single-partition CKC traffic warm-up topics through the existing Kafka reset.
+The 23 October archive recorded 48,040 msg/s for Spring and 49,999 msg/s for CKC during the plateau. The Spring shortfall was concentrated in fleet telemetry, and the producer logs reported no send failures.
+Increase the telemetry producer pool from one to two for both targets at the same 50k aggregate TPS and one-second fleet interval.
+The experiment definition, 97 AWS tests, 96 shared orchestration tests, and 288 internal-lab tests passed. No workload was launched.

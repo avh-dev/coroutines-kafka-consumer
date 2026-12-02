@@ -1228,10 +1228,7 @@ class AwsSessionTest(unittest.TestCase):
             ["spring-kafka.per-topic-keda-1-5", "ckc.hpa-1-12"],
             [target["name"] for target in config["targets"]],
         )
-        self.assertEqual(
-            ["kafka.m7g.xlarge", "kafka.t3.small"],
-            [target["lab"]["kafka"]["msk_instance_type"] for target in config["targets"]],
-        )
+        self.assertTrue(all(not target["lab"].get("kafka") for target in config["targets"]))
         self.assertTrue(all(target["duration_seconds"] == 3600 for target in config["targets"]))
         self.assertTrue(all(target["start_alignment"] == "utc_hour" for target in config["targets"]))
 
