@@ -24,7 +24,9 @@ spec:
             - --path.sysfs=/host/sys
             - --collector.disable-defaults
             - --collector.cpu
+            - --collector.cpufreq
             - --collector.softnet
+            - --collector.timex
             - --web.listen-address=:9100
           ports:
             - name: metrics

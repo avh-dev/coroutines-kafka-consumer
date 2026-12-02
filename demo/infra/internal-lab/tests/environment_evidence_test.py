@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import yaml
+
+import hardware_snapshot
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "assets/helpers/capture-environment-evidence.py"
@@ -93,159 +97,188 @@ class EnvironmentEvidenceTest(unittest.TestCase):
             self.assertEqual("", MODULE.command_text(["probe"]))
             self.assertIsNone(MODULE.java_version(["probe"]))
 
-    def test_inter_host_link_combines_declared_type_and_measured_endpoints(self) -> None:
+    def test_snapshot_validates_direct_link_and_worker_cpu_at_capture(self) -> None:
         controller = {
-            "interface": "eno1", "speed_mbps": 1000, "duplex": "full", "on_link": True,
+            "interface": "eno1", "speed_mbps": 1000, "duplex": "full", "on_link": True, "link_detected": True,
         }
         worker = {
-            "interface": "enp1s0", "speed_mbps": 1000, "duplex": "full", "on_link": True,
+            "interface": "enp1s0", "speed_mbps": 1000, "duplex": "full", "on_link": True, "link_detected": True,
         }
-        environment = {
-            "LAB_NODE_IP": "10.10.20.2",
-            "LAB_APPLICATION_HOST": "10.10.20.3",
-            "LAB_APPLICATION_TARGET": "ckc-lab@10.10.20.3",
-            "LAB_APPLICATION_LINK": "direct",
-        }
-
-        with patch.dict(MODULE.os.environ, environment, clear=False), patch.object(
-            MODULE, "link_endpoint", side_effect=[controller, worker]
-        ) as endpoint:
-            link = MODULE.inter_host_link_evidence()
-
-        self.assertEqual("direct", link["type"])
-        self.assertEqual(1000, link["speed_mbps"])
-        self.assertEqual("full", link["duplex"])
-        self.assertTrue(link["on_link"])
-        self.assertEqual([controller, worker], link["endpoints"])
-        self.assertEqual(2, endpoint.call_count)
-
-    def test_resolved_hosts_separates_controller_and_application_worker(self) -> None:
-        nodes = [
-            {"name": "optilab", "cpu": "6", "memory": "16Gi"},
-            {"name": "optilab2", "cpu": "6", "memory": "8Gi"},
-        ]
-        workloads = {
-            "application": ["optilab2"],
-            "stubs": ["optilab"],
-            "producer": ["optilab"],
-        }
-        controller_hardware = {"cpu_model": "Controller CPU", "logical_cpus": "6"}
-        worker_hardware = {"cpu_model": "Worker CPU", "logical_cpus": "6"}
-
-        with patch.dict(MODULE.os.environ, {"LAB_APPLICATION_TARGET": "ckc-lab@10.10.20.3"}), patch.object(
-            MODULE, "hardware_evidence", return_value=worker_hardware
-        ) as remote_hardware:
-            hosts = MODULE.resolved_hosts("optilab", nodes, workloads, controller_hardware)
-
-        self.assertEqual(["optilab", "optilab2"], [host["name"] for host in hosts])
-        self.assertEqual("controller", hosts[0]["role"])
-        self.assertEqual(controller_hardware, hosts[0]["hardware"])
-        self.assertEqual("application-worker", hosts[1]["role"])
-        self.assertEqual(worker_hardware, hosts[1]["hardware"])
-        remote_hardware.assert_called_once_with("ckc-lab@10.10.20.3")
-
-    def test_resolved_hosts_keeps_single_host_without_remote_probe(self) -> None:
-        nodes = [{"name": "laptop", "cpu": "8", "memory": "16Gi"}]
-        controller_hardware = {"cpu_model": "Laptop CPU", "logical_cpus": "8"}
-
-        with patch.dict(MODULE.os.environ, {"LAB_APPLICATION_TARGET": ""}), patch.object(
-            MODULE, "hardware_evidence"
-        ) as remote_hardware:
-            hosts = MODULE.resolved_hosts(
-                "laptop",
-                nodes,
-                {"application": ["laptop"], "producer": ["laptop"]},
-                controller_hardware,
-            )
-
-        self.assertEqual(1, len(hosts))
-        self.assertEqual("controller", hosts[0]["role"])
-        remote_hardware.assert_not_called()
-
-    def test_resolved_hosts_discovers_configured_worker_without_an_application_pod(self) -> None:
-        nodes = [
-            {"name": "optilab", "cpu": "6"},
-            {"name": "optilab2", "cpu": "6"},
-        ]
-        workloads = {"producer": ["optilab"]}
-        worker_hardware = {"cpu_model": "Worker CPU", "logical_cpus": "6"}
-
-        with patch.dict(MODULE.os.environ, {"LAB_APPLICATION_TARGET": "ckc-lab@10.10.20.3"}), patch.object(
-            MODULE, "command_text", return_value="optilab2\n"
-        ) as remote_hostname, patch.object(
-            MODULE, "hardware_evidence", return_value=worker_hardware
-        ) as remote_hardware:
-            hosts = MODULE.resolved_hosts("optilab", nodes, workloads, {"cpu_model": "Controller CPU"})
-
-        self.assertEqual(["optilab", "optilab2"], [host["name"] for host in hosts])
-        self.assertEqual(["optilab2"], workloads["application"])
-        remote_hostname.assert_called_once()
-        remote_hardware.assert_called_once_with("ckc-lab@10.10.20.3")
-
-    def test_resolved_hosts_keeps_application_on_controller_in_split_lab(self) -> None:
-        nodes = [
-            {"name": "optilab", "cpu": "6"},
-            {"name": "optilab2", "cpu": "6"},
-        ]
-        workloads = {"application": ["optilab"], "producer": ["optilab"]}
-
-        with patch.dict(MODULE.os.environ, {"LAB_APPLICATION_TARGET": "ckc-lab@10.10.20.3"}), patch.object(
-            MODULE, "command_text", return_value="optilab2\n"
-        ) as remote_hostname, patch.object(MODULE, "hardware_evidence") as remote_hardware:
-            hosts = MODULE.resolved_hosts(
-                "optilab", nodes, workloads, {"cpu_model": "Controller CPU"}
-            )
-
-        self.assertEqual(["optilab", "optilab2"], [host["name"] for host in hosts])
-        self.assertEqual(["optilab"], workloads["application"])
-        remote_hostname.assert_called_once()
-        remote_hardware.assert_called_once_with("ckc-lab@10.10.20.3")
-
-    def test_split_host_validation_requires_worker_hardware_frequency_and_link(self) -> None:
-        hosts = [
-            {
-                "name": "optilab",
-                "role": "controller",
-                "hardware": {"frequency": {"configured_max_mhz": 2000}},
-            },
-            {"name": "optilab2", "role": "application-worker", "hardware": {}},
-        ]
-
-        with self.assertRaisesRegex(
-            RuntimeError,
-            "optilab2 CPU model is missing.*configured CPU frequency is missing.*link endpoints are incomplete",
+        hardware = {"logical_cpus": "6", "memory_bytes": 6 * 1024**3}
+        network = {"interfaces": [{"ifname": "eth0"}], "routes": [{"dst": "default"}]}
+        args = (("optilab", "10.10.20.2"), ("optilab2", "10.10.20.3"))
+        options = {"worker_target": "operator@worker", "link_type": "direct", "worker_cpu_khz": 2_000_000}
+        with (
+            patch.object(hardware_snapshot, "hardware_evidence", return_value=hardware),
+            patch.object(hardware_snapshot, "network_inventory", return_value=network),
+            patch.object(hardware_snapshot, "command_text", return_value="policy0 2000000 2000000\npolicy1 2000000 2000000\n") as cpu,
+            patch.object(hardware_snapshot, "link_endpoint", side_effect=[controller, worker, controller, dict(worker, on_link=False)]),
         ):
-            MODULE.validate_split_host_evidence(hosts, {})
+            snapshot = hardware_snapshot.collect_hardware_snapshot(*args, **options)
+            self.assertTrue(snapshot["captured_at"].endswith("Z"))
+            self.assertEqual(["optilab", "optilab2"], [host["name"] for host in snapshot["hosts"]])
+            self.assertEqual(network, snapshot["hosts"][1]["network"])
+            self.assertEqual(1000, snapshot["inter_host_link"]["speed_mbps"])
+            self.assertEqual("full", snapshot["inter_host_link"]["duplex"])
+            self.assertEqual([controller, worker], snapshot["inter_host_link"]["endpoints"])
+            self.assertIn("scaling_min_freq", cpu.call_args.args[0][-1])
+            self.assertIn("scaling_max_freq", cpu.call_args.args[0][-1])
+            with self.assertRaisesRegex(ValueError, "direct lab link must be on-link"):
+                hardware_snapshot.collect_hardware_snapshot(*args, **options)
+            cpu.return_value = "policy0 2000000 2000000\npolicy1 800000 2000000\n"
+            with self.assertRaisesRegex(ValueError, "policy1 CPU limits 800000–2000000 kHz"):
+                hardware_snapshot.collect_hardware_snapshot(*args, **options)
 
-    def test_split_host_validation_rejects_a_missing_configured_worker(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "application worker is missing"):
-            MODULE.validate_split_host_evidence([], {}, split_expected=True)
-
-    def test_split_host_validation_accepts_complete_direct_link_evidence(self) -> None:
-        hosts = [
-            {
-                "name": "optilab",
-                "role": "controller",
-                "hardware": {"frequency": {"configured_max_mhz": 2000}},
-            },
-            {
-                "name": "optilab2",
-                "role": "application-worker",
-                "hardware": {
-                    "cpu_model": "Intel CPU",
-                    "frequency": {"configured_max_mhz": 2000},
-                },
-            },
-        ]
-        link = {
-            "type": "direct",
-            "speed_mbps": 1000,
-            "duplex": "full",
-            "on_link": True,
-            "endpoints": [{"interface": "eno1"}, {"interface": "enp1s0"}],
+    def test_run_metadata_uses_snapshot_and_live_placement_without_worker_ssh(self) -> None:
+        snapshot = {
+            "version": 1,
+            "captured_at": "2026-12-01T10:00:00Z",
+            "hosts": [
+                {"name": "controller", "role": "controller", "hardware": {"cpu_model": "Controller CPU"}},
+                {"name": "worker", "role": "application-worker", "hardware": {"cpu_model": "Worker CPU"}},
+            ],
+            "inter_host_link": {"type": "direct", "speed_mbps": 1000, "duplex": "full"},
         }
+        nodes = [
+            {"name": "controller", "lab_role": "controller"},
+            {"name": "worker", "lab_role": "application"},
+        ]
+        runtime = {"worker": {"configured_max_mhz": 2000, "synchronized": False, "offset_seconds": 0.001}}
+        workloads = {"application": ["controller"], "stubs": ["worker"]}
+        with tempfile.TemporaryDirectory() as directory:
+            metadata_file = Path(directory) / "run-metadata.json"
+            metadata_file.write_text('{"run_id":"run-a"}', encoding="utf-8")
+            snapshot_file = Path(directory) / "hardware-snapshot.json"
+            snapshot_file.write_text(json.dumps(snapshot), encoding="utf-8")
+            with (
+                patch("sys.argv", [str(SCRIPT), "--metadata", str(metadata_file), "--hardware-snapshot", str(snapshot_file)]),
+                patch.dict("os.environ", {"LAB_APPLICATION_TARGET": "unreachable-worker"}),
+                patch.object(MODULE, "kubernetes_evidence", return_value=({}, nodes, workloads)) as kubernetes,
+                patch.object(MODULE, "node_runtime_metrics", return_value=runtime),
+                patch.object(MODULE, "frequency_values", return_value=[2_000_000]) as frequency,
+                patch.object(MODULE, "command_json", return_value={}),
+                patch.object(MODULE, "java_version", return_value=None),
+                patch.object(MODULE.subprocess, "run", side_effect=AssertionError("unexpected command or SSH")),
+            ):
+                self.assertEqual(0, MODULE.main())
+                kubernetes.assert_called_once_with("run-a")
+                frequency.assert_called_once_with("scaling_max_freq")
 
-        MODULE.validate_split_host_evidence(hosts, link)
+            with (
+                patch("sys.argv", [str(SCRIPT), "--metadata", str(metadata_file), "--load-job", "ckc-load-test-run-a"]),
+                patch.object(MODULE, "pod_nodes", return_value=["worker"]) as pods,
+            ):
+                self.assertEqual(0, MODULE.main())
+                pods.assert_called_once_with("job-name=ckc-load-test-run-a", minimum_pods=1)
+            environment = json.loads(metadata_file.read_text())["environment_evidence"]
+
+        self.assertEqual("2026-12-01T10:00:00Z", environment["hardware_snapshot_at"])
+        self.assertEqual(["controller"], environment["workloads"]["application"])
+        self.assertEqual(["worker"], environment["workloads"]["producer"])
+        self.assertEqual("Worker CPU", environment["hosts"][1]["hardware"]["cpu_model"])
+        self.assertEqual(2000, environment["hosts"][1]["hardware"]["frequency"]["configured_max_mhz"])
+        self.assertEqual({"synchronized": False, "offset_seconds": 0.001}, environment["hosts"][1]["clock"])
+
+    def test_load_job_retries_timed_out_and_incomplete_placement(self) -> None:
+        pod = {"metadata": {"name": "generator-0"}, "spec": {"nodeName": "worker"}}
+        second_pod = {"metadata": {"name": "generator-1"}, "spec": {"nodeName": "worker"}}
+        attempts = [
+            subprocess.TimeoutExpired(["kubectl"], 5),
+            subprocess.CompletedProcess("kubectl", 0, stdout=json.dumps({"items": [pod, {"spec": {}}]})),
+            subprocess.CompletedProcess("kubectl", 0, stdout=json.dumps({"items": [pod, second_pod]})),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            metadata = Path(directory) / "run-metadata.json"
+            original = '{"environment_evidence":{"workloads":{"application":["controller"]}}}'
+            metadata.write_text(original, encoding="utf-8")
+            args = [str(SCRIPT), "--metadata", str(metadata), "--load-job", "generator", "--load-job-pods", "2"]
+            with (
+                patch("sys.argv", args),
+                patch.object(MODULE.time, "sleep"),
+                patch.object(MODULE.subprocess, "run", side_effect=attempts) as get_pods,
+            ):
+                self.assertEqual(0, MODULE.main())
+            self.assertEqual(3, get_pods.call_count)
+            self.assertEqual(["worker"], json.loads(metadata.read_text())["environment_evidence"]["workloads"]["producer"])
+
+            metadata.write_text(original, encoding="utf-8")
+            with (
+                patch("sys.argv", args),
+                patch.object(MODULE.time, "sleep"),
+                patch.object(MODULE.subprocess, "run", side_effect=subprocess.TimeoutExpired(["kubectl"], 5)) as get_pods,
+                patch.object(MODULE.sys, "stderr") as stderr,
+            ):
+                self.assertEqual(1, MODULE.main())
+            self.assertEqual(3, get_pods.call_count)
+            self.assertIn("expected 2 scheduled pod(s)", stderr.write.call_args_list[0].args[0])
+            self.assertEqual(original, metadata.read_text())
+
+    def test_installed_lab_preserves_hardware_and_link_without_a_snapshot(self) -> None:
+        nodes = [{"name": "controller", "lab_role": "controller"}, {"name": "worker", "lab_role": "application"}]
+        environment = {
+            "LAB_NODE_IP": "10.10.20.2", "LAB_APPLICATION_HOST": "10.10.20.3",
+            "LAB_APPLICATION_LINK": "direct", "LAB_APPLICATION_TARGET": "ckc-lab@10.10.20.3",
+        }
+        link = {"type": "direct", "speed_mbps": 1000, "duplex": "full"}
+
+        def host_text(command: list[str]) -> str:
+            worker = command[0] == "ssh"
+            if command[-1].endswith("/proc/meminfo"):
+                return f"MemTotal: {(8 if worker else 6) * 1024**2} kB\n"
+            if command[-1].endswith("cpuinfo_max_freq"):
+                return "3000000\n"
+            if command[-1].endswith("scaling_governor"):
+                if worker:
+                    self.assertIn("ckc-lab@10.10.20.3", command)
+                    return "performance\nperformance\n"
+                return "powersave\nperformance\npowersave\n"
+            self.fail(f"Unexpected hardware probe {command}")
+
+        with tempfile.TemporaryDirectory() as directory:
+            metadata_file = Path(directory) / "run-metadata.json"
+            metadata_file.write_text('{"run_id":"run-a"}', encoding="utf-8")
+            with (
+                patch("sys.argv", [str(SCRIPT), "--metadata", str(metadata_file), "--legacy-hardware"]),
+                patch.dict("os.environ", environment),
+                patch.object(MODULE, "kubernetes_evidence", return_value=({}, nodes, {"application": ["worker"]})),
+                patch.object(hardware_snapshot, "command_json", side_effect=lambda command: {
+                    "lscpu": [{"field": "Model name:", "data": "Worker CPU" if command[0] == "ssh" else "Controller CPU"}],
+                }),
+                patch.object(hardware_snapshot, "command_text", side_effect=host_text),
+                patch.object(MODULE, "inter_host_link", return_value=link) as inter_host_link,
+                patch.object(MODULE, "frequency_values", return_value=[2_000_000]),
+                patch.object(MODULE, "node_runtime_metrics", return_value={}),
+                patch.object(MODULE, "command_json", return_value={}),
+                patch.object(MODULE, "java_version", return_value=None),
+            ):
+                self.assertEqual(0, MODULE.main())
+            inter_host_link.assert_called_once_with(
+                "10.10.20.2", "10.10.20.3", "ckc-lab@10.10.20.3", "direct", require_carrier=False,
+            )
+            evidence = json.loads(metadata_file.read_text())["environment_evidence"]
+        self.assertEqual("Controller CPU", evidence["hardware"]["cpu_model"])
+        self.assertEqual(["performance", "powersave"], evidence["hardware"]["frequency"]["governors"])
+        self.assertEqual(["performance", "powersave"], evidence["hosts"][0]["hardware"]["frequency"]["governors"])
+        self.assertEqual(8 * 1024**3, evidence["hosts"][1]["hardware"]["memory_bytes"])
+        self.assertEqual(2000, evidence["hosts"][1]["hardware"]["frequency"]["configured_max_mhz"])
+        self.assertEqual(["performance"], evidence["hosts"][1]["hardware"]["frequency"]["governors"])
+        self.assertEqual(link, evidence["inter_host_link"])
+
+    def test_runtime_clock_telemetry_filters_clock_state_by_node(self) -> None:
+        def series(node, metric, value):
+            return {"metric": {"node": node, "__name__": metric}, "value": [1_000_000, value]}
+
+        with patch.object(MODULE.PrometheusClient, "query_vector", return_value=[
+            series("controller", "node_timex_sync_status", "1"),
+            series("worker", "node_timex_sync_status", "0"),
+            series("worker", "node_timex_offset_seconds", "-0.001"),
+            series("worker", "node_cpu_scaling_frequency_max_hertz", "2000000000"),
+            series("worker", "node_timex_offset_seconds", "NaN"),
+        ]) as query:
+            runtime = MODULE.node_runtime_metrics()
+        self.assertIn("last_over_time(", query.call_args.args[0])
+        self.assertEqual({"synchronized": True}, runtime["controller"])
+        self.assertEqual({"synchronized": False, "offset_seconds": -0.001, "configured_max_mhz": 2000}, runtime["worker"])
 
 
 if __name__ == "__main__":

@@ -4,37 +4,32 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
-import shlex
 import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from checkout_imports import add_shared_import_path
 
-COMMAND_TIMEOUT_SECONDS = 5
+add_shared_import_path()
 
-
-def command_json(arguments: list[str]) -> dict[str, Any]:
-    try:
-        result = subprocess.run(
-            arguments,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=COMMAND_TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired:
-        return {}
-    if result.returncode:
-        return {}
-    try:
-        value = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return {}
-    return value if isinstance(value, dict) else {}
+from experiment_report.prometheus import PrometheusClient
+from hardware_snapshot import (
+    COMMAND_TIMEOUT_SECONDS,
+    command_json,
+    command_text,
+    frequency_values,
+    hardware_evidence,
+    inter_host_link,
+    on_host,
+    read_hardware_snapshot,
+)
 
 
 def docker_resource_limits(
@@ -71,20 +66,6 @@ def docker_resource_limits(
     }
 
 
-def command_text(arguments: list[str]) -> str:
-    try:
-        result = subprocess.run(
-            arguments,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=COMMAND_TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired:
-        return ""
-    return result.stdout if result.returncode == 0 else ""
-
-
 def java_version(arguments: list[str]) -> str | None:
     try:
         result = subprocess.run(
@@ -119,7 +100,17 @@ def memory_gib(value: str) -> float:
     return amount if match.group(2) == "Gi" else amount / 1024
 
 
-def kubernetes_evidence() -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, list[str]]]:
+def pod_nodes(selector: str, *, minimum_pods: int = 1) -> list[str]:
+    pods = command_json(["kubectl", "-n", "ckc-perf", "get", "pods", "-l", selector, "-o", "json"])
+    locations = [
+        item["spec"]["nodeName"]
+        for item in pods.get("items", [])
+        if isinstance(item, dict) and item.get("spec", {}).get("nodeName") and not item.get("metadata", {}).get("deletionTimestamp")
+    ]
+    return sorted(set(locations)) if len(locations) >= minimum_pods else []
+
+
+def kubernetes_evidence(run_id: str) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, list[str]]]:
     version = command_json(["kubectl", "version", "--output=json"])
     server = version.get("serverVersion") if isinstance(version.get("serverVersion"), dict) else {}
     node_document = command_json(["kubectl", "get", "nodes", "-o", "json"])
@@ -136,6 +127,7 @@ def kubernetes_evidence() -> tuple[dict[str, Any], list[dict[str, Any]], dict[st
         nodes.append(
             {
                 "name": metadata.get("name"),
+                "lab_role": labels.get("ckc.dev/role"),
                 "instance_type": labels.get("node.kubernetes.io/instance-type"),
                 "cpu": capacity.get("cpu"),
                 "memory": capacity.get("memory"),
@@ -149,18 +141,13 @@ def kubernetes_evidence() -> tuple[dict[str, Any], list[dict[str, Any]], dict[st
         )
     workloads: dict[str, list[str]] = {}
     for role, selector in {
-        "application": "ckc.dev/component=application",
+        "application": f"ckc.dev/component=application,ckc.dev/test-run-id={run_id}",
         "stubs": "app.kubernetes.io/name=ckc-demo-stubs",
         "warmup_kafka": "ckc.dev/component=warmup-kafka",
     }.items():
-        pods = command_json(["kubectl", "-n", "ckc-perf", "get", "pods", "-l", selector, "-o", "json"])
-        locations = {
-            str(item.get("spec", {}).get("nodeName"))
-            for item in pods.get("items", [])
-            if isinstance(item, dict) and item.get("spec", {}).get("nodeName")
-        }
+        locations = pod_nodes(selector)
         if locations:
-            workloads[role] = sorted(locations)
+            workloads[role] = locations
     return {"platform": "k3s", "version": server.get("gitVersion")}, nodes, workloads
 
 
@@ -207,225 +194,116 @@ def warmup_kafka_evidence(
     }
 
 
-def hardware_evidence(target: str | None = None) -> dict[str, Any]:
-    ssh = (
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", target]
-        if target else []
-    )
-    lscpu = command_json([*ssh, "lscpu --json"] if target else ["lscpu", "--json"])
-    fields = {
-        str(item.get("field") or "").rstrip(":"): str(item.get("data") or "").strip()
-        for item in lscpu.get("lscpu", [])
-        if isinstance(item, dict)
-    }
-    memory_bytes = None
+def node_runtime_metrics() -> dict[str, dict[str, Any]]:
+    selector = ('{job="ckc-node-exporter",__name__=~"node_timex_sync_status|node_timex_offset_seconds|'
+                'node_cpu_scaling_frequency_max_hertz"}')
     try:
-        meminfo = command_text([*ssh, "cat /proc/meminfo"]) if target else Path("/proc/meminfo").read_text(encoding="utf-8")
-        line = next(line for line in meminfo.splitlines() if line.startswith("MemTotal:"))
-        memory_bytes = int(line.split()[1]) * 1024
-    except (FileNotFoundError, StopIteration, IndexError, ValueError):
-        pass
-    frequency: dict[str, Any] = {}
-    if target:
-        configured_output = command_text([*ssh, "cat /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq 2>/dev/null"])
-        hardware_output = command_text([*ssh, "cat /sys/devices/system/cpu/cpufreq/policy*/cpuinfo_max_freq 2>/dev/null"])
-        governor_output = command_text([*ssh, "cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 2>/dev/null"])
-        configured_max = [round(int(value) / 1000) for value in configured_output.split() if value.isdigit()]
-        hardware_max = [round(int(value) / 1000) for value in hardware_output.split() if value.isdigit()]
-        governors = sorted(set(governor_output.split()))
-    else:
-        policy_paths = sorted(Path("/sys/devices/system/cpu/cpufreq").glob("policy*"))
-
-        def frequency_values(name: str) -> list[int]:
-            values = []
-            for policy in policy_paths:
-                try:
-                    values.append(round(int((policy / name).read_text(encoding="utf-8").strip()) / 1000))
-                except (FileNotFoundError, ValueError):
-                    continue
-            return values
-
-        configured_max = frequency_values("scaling_max_freq")
-        hardware_max = frequency_values("cpuinfo_max_freq")
-        governors = sorted({
-            value
-            for policy in policy_paths
-            if (value := ((policy / "scaling_governor").read_text(encoding="utf-8").strip() if (policy / "scaling_governor").is_file() else ""))
-        })
-    if configured_max:
-        frequency["configured_max_mhz"] = max(configured_max)
-    if hardware_max:
-        frequency["hardware_max_mhz"] = max(hardware_max)
-    if governors:
-        frequency["governors"] = governors
-
-    return {
-        "cpu_model": fields.get("Model name"),
-        "logical_cpus": fields.get("CPU(s)"),
-        "sockets": fields.get("Socket(s)"),
-        "cores_per_socket": fields.get("Core(s) per socket"),
-        "max_mhz": fields.get("CPU max MHz"),
-        "frequency": frequency,
-        "memory_bytes": memory_bytes,
-    }
+        series = PrometheusClient("http://127.0.0.1:30090", timeout_seconds=5).query_vector(
+            f"last_over_time({selector}[30s])", datetime.now(timezone.utc),
+        )
+    except (OSError, ValueError):
+        return {}
+    observations: dict[str, dict[str, Any]] = {}
+    for sample in series:
+        labels = sample.get("metric", {})
+        node = labels.get("node")
+        try:
+            value = float(sample["value"][1])
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        if not node or not math.isfinite(value):
+            continue
+        observation = observations.setdefault(node, {})
+        metric = labels.get("__name__")
+        if metric == "node_timex_sync_status":
+            observation["synchronized"] = value == 1
+        elif metric == "node_timex_offset_seconds":
+            observation["offset_seconds"] = value
+        elif metric == "node_cpu_scaling_frequency_max_hertz":
+            observation["configured_max_mhz"] = max(observation.get("configured_max_mhz", 0), round(value / 1_000_000))
+    return observations
 
 
 def resolved_hosts(
-    controller: str,
-    nodes: list[dict[str, Any]],
-    workloads: dict[str, list[str]],
-    controller_hardware: dict[str, Any],
+    controller: str, nodes: list[dict[str, Any]], snapshot: dict[str, Any], runtime: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    nodes_by_name = {str(node.get("name")): node for node in nodes if node.get("name")}
-    hosts = [{
-        "name": controller,
-        "role": "controller",
-        "node": nodes_by_name.get(controller, {}),
-        "hardware": controller_hardware,
-    }]
-    worker_target = os.environ.get("LAB_APPLICATION_TARGET")
-    worker_names = sorted(set(workloads.get("application", [])) - {controller})
-    if not worker_names and worker_target:
-        remote_name = command_text([
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=5",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            worker_target,
-            "hostname",
-        ]).strip()
-        if remote_name and re.fullmatch(r"[A-Za-z0-9._-]+", remote_name) and remote_name != controller:
-            worker_names = [remote_name]
-            if "application" not in workloads:
-                workloads["application"] = [remote_name]
-    for worker in worker_names:
+    by_name = {node["name"]: node for node in nodes if node.get("name")}
+    inventory = {host["name"]: host for host in snapshot.get("hosts", [])}
+    workers = {name for name, host in inventory.items() if host["role"] == "application-worker"}
+    workers.update(name for name, node in by_name.items() if node.get("lab_role") == "application")
+    local_limits = frequency_values("scaling_max_freq")
+    hosts = []
+    for name in [controller, *sorted(workers - {controller})]:
+        hardware = dict(inventory.get(name, {}).get("hardware", {}))
+        frequency = dict(hardware.get("frequency", {}))
+        live = runtime.get(name, {})
+        cap = round(max(local_limits) / 1000) if name == controller and local_limits else live.get("configured_max_mhz")
+        if cap is not None:
+            frequency["configured_max_mhz"] = cap
+        if frequency:
+            hardware["frequency"] = frequency
         hosts.append({
-            "name": worker,
-            "role": "application-worker",
-            "node": nodes_by_name.get(worker, {}),
-            "hardware": hardware_evidence(worker_target) if worker_target and len(worker_names) == 1 else {},
+            "name": name,
+            "role": "controller" if name == controller else "application-worker",
+            "node": by_name.get(name, {}),
+            "hardware": hardware,
+            "clock": {key: live[key] for key in ("synchronized", "offset_seconds") if key in live},
         })
     return hosts
 
 
-def link_endpoint(destination: str, target: str | None = None) -> dict[str, Any]:
-    if not re.fullmatch(r"[A-Za-z0-9._:-]+", destination):
-        return {}
-    ssh = (
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", target]
-        if target else []
-    )
-    route_command = f"ip -json route get {shlex.quote(destination)}"
-    route_output = command_text([*ssh, route_command] if target else ["ip", "-json", "route", "get", destination])
-    try:
-        route_document = json.loads(route_output)
-    except json.JSONDecodeError:
-        route_document = []
-    routes = route_document if isinstance(route_document, list) else []
-    route = routes[0] if routes and isinstance(routes[0], dict) else {}
-    interface = str(route.get("dev") or "")
-    if not interface or not re.fullmatch(r"[A-Za-z0-9_.:-]+", interface):
-        return {}
-    ethtool_command = f"ethtool {shlex.quote(interface)}"
-    ethtool = command_text([*ssh, ethtool_command] if target else ["ethtool", interface])
-    speed_match = re.search(r"^\s*Speed:\s*(\d+)Mb/s\s*$", ethtool, re.MULTILINE)
-    duplex_match = re.search(r"^\s*Duplex:\s*(\S+)\s*$", ethtool, re.MULTILINE)
-    link_match = re.search(r"^\s*Link detected:\s*(yes|no)\s*$", ethtool, re.MULTILINE | re.IGNORECASE)
-    return {
-        "interface": interface,
-        "source_address": route.get("prefsrc"),
-        "destination_address": destination,
-        "gateway": route.get("gateway"),
-        "on_link": not bool(route.get("gateway")),
-        "speed_mbps": int(speed_match.group(1)) if speed_match else None,
-        "duplex": duplex_match.group(1).lower() if duplex_match else None,
-        "link_detected": link_match.group(1).lower() == "yes" if link_match else None,
-    }
-
-
-def inter_host_link_evidence() -> dict[str, Any]:
-    controller_address = os.environ.get("LAB_NODE_IP", "")
-    worker_address = os.environ.get("LAB_APPLICATION_HOST", "")
-    worker_target = os.environ.get("LAB_APPLICATION_TARGET", "")
-    if not controller_address or not worker_address or not worker_target:
-        return {}
-    endpoints = [
-        link_endpoint(worker_address),
-        link_endpoint(controller_address, worker_target),
-    ]
-    speeds = [int(endpoint["speed_mbps"]) for endpoint in endpoints if endpoint.get("speed_mbps")]
-    duplexes = {str(endpoint["duplex"]) for endpoint in endpoints if endpoint.get("duplex")}
-    return {
-        "type": os.environ.get("LAB_APPLICATION_LINK", "lan"),
-        "medium": "ethernet",
-        "speed_mbps": min(speeds) if speeds else None,
-        "duplex": next(iter(duplexes)) if len(duplexes) == 1 else None,
-        "on_link": bool(endpoints) and all(endpoint.get("on_link") for endpoint in endpoints),
-        "endpoints": endpoints,
-    }
-
-
-def validate_split_host_evidence(
-    hosts: list[dict[str, Any]],
-    link: dict[str, Any],
-    *,
-    split_expected: bool = False,
-) -> None:
-    workers = [host for host in hosts if host.get("role") == "application-worker"]
-    if not workers:
-        if split_expected:
-            raise RuntimeError("Incomplete split-host environment evidence: application worker is missing")
-        return
-
-    problems: list[str] = []
-    controller = next((host for host in hosts if host.get("role") == "controller"), {})
-    controller_hardware = controller.get("hardware") if isinstance(controller.get("hardware"), dict) else {}
-    controller_frequency = (
-        controller_hardware.get("frequency")
-        if isinstance(controller_hardware.get("frequency"), dict)
-        else {}
-    )
-    expect_cpu_cap = controller_frequency.get("configured_max_mhz") is not None
-    for worker in workers:
-        name = str(worker.get("name") or "application worker")
-        hardware = worker.get("hardware") if isinstance(worker.get("hardware"), dict) else {}
-        frequency = hardware.get("frequency") if isinstance(hardware.get("frequency"), dict) else {}
+def legacy_hardware_evidence(controller: str, nodes: list[dict[str, Any]]) -> dict[str, Any]:
+    hosts = [{"name": controller, "role": "controller", "hardware": hardware_evidence(include_governors=True)}]
+    target = os.environ.get("LAB_APPLICATION_TARGET")
+    link = {}
+    if target:
+        worker = next((node["name"] for node in nodes if node.get("name") and node.get("lab_role") == "application"), "")
+        if not worker:
+            worker = command_text(on_host(target, "hostname")).strip()
+        if not worker or worker == controller:
+            raise ValueError(f"Could not identify the legacy application worker at {target}.")
+        hardware = hardware_evidence(target, include_governors=True)
         if not hardware.get("cpu_model"):
-            problems.append(f"{name} CPU model is missing")
-        if expect_cpu_cap and frequency.get("configured_max_mhz") is None:
-            problems.append(f"{name} configured CPU frequency is missing")
-
-    endpoints = link.get("endpoints") if isinstance(link.get("endpoints"), list) else []
-    if len(endpoints) != 2 or any(
-        not isinstance(endpoint, dict) or not endpoint.get("interface")
-        for endpoint in endpoints
-    ):
-        problems.append("inter-host link endpoints are incomplete")
-    if link.get("type") == "direct":
-        if not link.get("speed_mbps"):
-            problems.append("direct inter-host link speed is missing")
-        if not link.get("duplex"):
-            problems.append("direct inter-host link duplex is missing")
-        if link.get("on_link") is not True:
-            problems.append("direct inter-host route is not on-link")
-
-    if problems:
-        raise RuntimeError("Incomplete split-host environment evidence: " + "; ".join(problems))
+            raise ValueError(f"Could not collect hardware from the legacy application worker at {target}.")
+        limits = frequency_values("scaling_max_freq", target)
+        if limits:
+            hardware["frequency"]["configured_max_mhz"] = round(max(limits) / 1000)
+        hosts.append({"name": worker, "role": "application-worker", "hardware": hardware})
+        link = inter_host_link(os.environ["LAB_NODE_IP"], os.environ["LAB_APPLICATION_HOST"],
+                               target, os.environ.get("LAB_APPLICATION_LINK", "lan"), require_carrier=False)
+    return {"hosts": hosts, "inter_host_link": link}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Add resolved internal-lab environment evidence to run metadata")
     parser.add_argument("--metadata", type=Path, required=True)
+    hardware = parser.add_mutually_exclusive_group()
+    hardware.add_argument("--hardware-snapshot", type=Path)
+    hardware.add_argument("--legacy-hardware", action="store_true")
+    parser.add_argument("--load-job")
+    parser.add_argument("--load-job-pods", type=int, default=1)
     args = parser.parse_args()
 
     metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
-    kubernetes, nodes, workloads = kubernetes_evidence()
-    host = platform.node()
-    workloads.update({"producer": [host], "kafka": [host], "redis": [host]})
-    controller_hardware = hardware_evidence()
+    if args.load_job:
+        for attempt in range(3):
+            if attempt:
+                time.sleep(1)
+            nodes = pod_nodes(f"job-name={args.load_job}", minimum_pods=args.load_job_pods)
+            if nodes:
+                metadata["environment_evidence"]["workloads"]["producer"] = nodes
+                args.metadata.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+                return 0
+        print(f"Could not determine placement for {args.load_job}: expected {args.load_job_pods} scheduled pod(s).", file=sys.stderr)
+        return 1
+
+    snapshot = read_hardware_snapshot(args.hardware_snapshot) if args.hardware_snapshot else {}
+    kubernetes, nodes, workloads = kubernetes_evidence(metadata["run_id"])
+    host = next((entry["name"] for entry in snapshot.get("hosts", []) if entry["role"] == "controller"),
+                next((node["name"] for node in nodes if node.get("lab_role") == "controller"), platform.node()))
+    if args.legacy_hardware:
+        snapshot = legacy_hardware_evidence(host, nodes)
+    workloads.update({"kafka": [host], "redis": [host]})
     implementation = str((metadata.get("kafka") or {}).get("implementation") or "apache-kafka")
     topology = str((metadata.get("kafka") or {}).get("topology") or "single")
     kafka_metadata = metadata.get("kafka") or {}
@@ -447,13 +325,7 @@ def main() -> int:
             if implementation == "apache-kafka" else None
         ),
     }
-    hosts = resolved_hosts(host, nodes, workloads, controller_hardware)
-    inter_host_link = inter_host_link_evidence()
-    validate_split_host_evidence(
-        hosts,
-        inter_host_link,
-        split_expected=bool(os.environ.get("LAB_APPLICATION_TARGET")),
-    )
+    hosts = resolved_hosts(host, nodes, snapshot, node_runtime_metrics())
     redis_resources = docker_resource_limits(
         "ckc-perf-redis",
         fallback_cpu=1,
@@ -466,9 +338,9 @@ def main() -> int:
         "cluster_name": host,
         "kubernetes": kubernetes,
         "nodes": nodes,
-        "hardware": controller_hardware,
+        "hardware": hosts[0]["hardware"],
         "hosts": hosts,
-        "inter_host_link": inter_host_link,
+        "inter_host_link": snapshot.get("inter_host_link", {}),
         "java": {key: value for key, value in java.items() if value},
         "workloads": workloads,
         "kafka": {
@@ -511,6 +383,8 @@ def main() -> int:
             ],
         },
     }
+    if "captured_at" in snapshot:
+        metadata["environment_evidence"]["hardware_snapshot_at"] = snapshot["captured_at"]
     args.metadata.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return 0
 

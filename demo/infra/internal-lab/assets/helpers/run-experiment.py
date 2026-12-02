@@ -10,6 +10,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -44,6 +45,7 @@ from result_bundle import collect as collect_evidence
 from result_bundle import finalize as finalize_artifacts
 from result_bundle import prepare as prepare_evidence
 from registry_images import check_checkout_launch, read_ledger
+from hardware_snapshot import SNAPSHOT_PATH, read_hardware_snapshot
 from checkout_git import verify_revision
 from run_provenance import accept_checkout, record_run_provenance, resolved_definitions
 
@@ -832,7 +834,10 @@ def run_one(
     revision = FAILURE_NOTIFICATION_CONTEXT.get("revision")
     if expected_seconds is not None:
         env["EXPERIMENT_TARGET_EXPECTED_SECONDS"] = str(expected_seconds)
-    process = start_target_process(command, {**os.environ, **env, "LAB_ROOT": str(lab_root)})
+    process = start_target_process(command, {
+        **os.environ, **env, "LAB_ROOT": str(lab_root),
+        "CKC_HARDWARE_SNAPSHOT": str(FAILURE_NOTIFICATION_CONTEXT.get("hardware_snapshot") or ""),
+    })
     output: queue.Queue[str] = queue.Queue()
     stop_queue: queue.Queue[str] = queue.Queue()
     reader = threading.Thread(target=stdout_reader, args=(process, output), daemon=True)
@@ -1526,6 +1531,12 @@ def run_main() -> int:
     if accepted_path is None:
         accepted = accept_checkout(lab_root, selected)
 
+    hardware_source = lab_root / SNAPSHOT_PATH
+    has_hardware_snapshot = hardware_source.is_file()
+    if accepted and not has_hardware_snapshot:
+        raise ValueError("Hardware snapshot is missing. Run 'lab hardware refresh' before starting an experiment.")
+    if has_hardware_snapshot:
+        read_hardware_snapshot(hardware_source)
     cli_env = env_overrides(args.env)
     selected_env = selected_experiment_env(selected)
     global_env = {**interactive_global_env({**selected_env, **cli_env}), **cli_env}
@@ -1555,6 +1566,10 @@ def run_main() -> int:
         "experiment_set_id": experiment_set_id,
         "summaries": summaries,
     })
+    if has_hardware_snapshot:
+        snapshot_copy = log_dir / SNAPSHOT_PATH.name
+        shutil.copyfile(hardware_source, snapshot_copy)
+        FAILURE_NOTIFICATION_CONTEXT["hardware_snapshot"] = snapshot_copy
     if accepted:
         FAILURE_NOTIFICATION_CONTEXT.update(
             revision=accepted["revision"], accepted_checkout=accepted,

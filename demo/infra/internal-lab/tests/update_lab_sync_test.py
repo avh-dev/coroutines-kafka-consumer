@@ -29,7 +29,8 @@ class UpdateLabSyncTest(unittest.TestCase):
             helpers.mkdir()
             for name in ("experiment_notifications", "experiment_orchestration", "experiment_report", "result_bundle"):
                 (helpers / name).symlink_to(shared / name, target_is_directory=True)
-            for name in ("publish-run-start", "export-result", "wait-consumer-drain", "generate-experiment-report"):
+            for name in ("publish-run-start", "export-result", "wait-consumer-drain", "generate-experiment-report",
+                         "capture-environment-evidence"):
                 path = helpers / f"{name}.py"
                 path.symlink_to(assets / "helpers" / path.name)
                 with self.subTest(helper=name):

@@ -451,7 +451,31 @@ def environment_topology_svg(
 
     application_runtime = [java_label("application")] if java.get("application") else []
 
-    if kafka_mode != "docker":
+    displaced_workloads = environment.get("hardware_snapshot_at") and (
+        len(application_nodes) > 1
+        or any(node != controller_name for role in ("producer", "stubs") for node in workloads.get(role, []))
+        or (not worker_names and any(node != controller_name for node in workloads.get("warmup_kafka", [])))
+    )
+    if kafka_mode == "docker" and displaced_workloads:
+        names = [controller_name, *sorted(set(hosts) - {controller_name})]
+        width, height = 1000, 360
+        body = ['<text class="title" x="30" y="34">Resolved environment topology</text>']
+        for index, name in enumerate(names):
+            x = 30 + index * 480
+            model, detail = host_summary(name)
+            body.extend([
+                f'<rect x="{x}" y="55" width="460" height="270" rx="12" fill="#eff6ff" stroke="#326ce5"/>',
+                f'<text class="card-title" x="{x + 20}" y="90">{esc(name)}</text>',
+                *text_block("detail", x + 20, 118, wrap_words(model, 50) + wrap_detail_parts(detail, 50)),
+                *text_block("detail", x + 20, 205, [
+                    label for role, label in (
+                        ("application", "Measured application"), ("producer", "Load generator"),
+                        ("stubs", "HTTP downstream stubs"), ("warmup_kafka", "Warm-up Kafka"),
+                        ("kafka", "Kafka host containers"), ("redis", "Redis host container"),
+                    ) if name in workloads.get(role, [])
+                ]),
+            ])
+    elif kafka_mode != "docker":
         # AWS keeps measured workloads in EKS, stateful dependencies in managed
         # services, and durable experiment telemetry on the runner instance.
         width, height = 1280, 945

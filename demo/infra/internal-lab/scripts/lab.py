@@ -33,6 +33,7 @@ sys.path.insert(0, str(SCRIPT_DIR.parent / "assets/helpers"))
 
 from experiment_test import validate_internal_lab_experiments
 from checkout_git import clean_head
+from hardware_snapshot import SNAPSHOT_PATH, collect_hardware_snapshot
 from registry_images import bindings, manifest_digest, registry_address
 
 DEFAULT_CONFIG = REPO_ROOT / ".demo-infra/internal-lab/lab.yaml"
@@ -950,6 +951,33 @@ def verify_worker_registry(config: LabConfig, image: str) -> None:
         subprocess.run([*kube, "delete", resource, "--ignore-not-found", "--wait=false"], check=False)
 
 
+def save_hardware_snapshot(config: LabConfig) -> None:
+    controller = config.infra
+    worker = config.application
+    snapshot = collect_hardware_snapshot(
+        (controller.k3s_name, controller.lab_address),
+        (worker.k3s_name, worker.lab_address) if config.split else None,
+        worker_target=f"{worker.admin_user}@{worker.ssh_host}" if config.split else None,
+        link_type=config.application_link,
+        worker_cpu_khz=config.worker_cpu_khz if config.split else 0,
+    )
+    path = config.lab_root / SNAPSHOT_PATH
+    write_atomic(path, json.dumps(snapshot, indent=2) + "\n")
+    print(f"Hardware snapshot from {snapshot['captured_at']} saved to {path}")
+
+
+def hardware_refresh_command(args: argparse.Namespace) -> int:
+    config = load_config(args.config.resolve())
+    if not config.checkout:
+        raise ValueError("Hardware refresh requires a checkout lab.")
+    with worker_setup_lock(config):
+        config = load_config(config.path)
+        if config.path.with_name(PENDING_WORKER_CONFIG).is_file():
+            raise ValueError("Worker setup is pending. Run 'lab setup' to finish and capture the hardware snapshot.")
+        save_hardware_snapshot(config)
+    return 0
+
+
 def add_checkout_worker(config: LabConfig, *, dry_run: bool) -> int:
     pending = config.path.with_name(PENDING_WORKER_CONFIG)
     if dry_run:
@@ -987,6 +1015,7 @@ def add_checkout_worker(config: LabConfig, *, dry_run: bool) -> int:
             raise ValueError(f"Could not determine the controller's exact k3s release: {version!r}")
         bootstrap_node(proposed, worker, None, node_role="agent", token_file=token, dry_run=False, k3s_version=version)
         verify_worker_registry(proposed, image)
+        save_hardware_snapshot(proposed)
         environment = environment_text(proposed)
         write_atomic(config.lab_root / "lab.env", environment)
         write_atomic(config.lab_root / "config/lab.env", environment)
@@ -1015,8 +1044,12 @@ def setup_command(args: argparse.Namespace) -> int:
             return add_checkout_worker(config, dry_run=args.dry_run)
     if config.checkout and config.split:
         print_plan(config)
+        if not args.dry_run:
+            hardware_refresh_command(args)
         return up_command(argparse.Namespace(config=args.config, dry_run=args.dry_run, force_rebuild=False))
     bootstrap_command(argparse.Namespace(config=args.config, dry_run=args.dry_run))
+    if config.checkout and not args.dry_run:
+        hardware_refresh_command(args)
     result = up_command(argparse.Namespace(config=args.config, dry_run=args.dry_run, force_rebuild=False))
     if result == 0 and add_worker and config.checkout:
         return add_checkout_worker(config, dry_run=args.dry_run)
@@ -1057,6 +1090,10 @@ def parser() -> argparse.ArgumentParser:
     setup.add_argument("--dry-run", action="store_true")
     setup.add_argument("--add-worker", action="store_true", help="Add a worker to the checkout lab.")
     setup.set_defaults(handler=setup_command)
+    hardware = commands.add_parser("hardware", help="Manage the checkout lab hardware snapshot.")
+    hardware_commands = hardware.add_subparsers(dest="hardware_command", required=True)
+    refresh = hardware_commands.add_parser("refresh", help="Capture hardware and network information from the configured hosts.")
+    refresh.set_defaults(handler=hardware_refresh_command)
     experiment = commands.add_parser("experiment", help="Manage the detached internal-lab experiment service.")
     experiment_commands = experiment.add_subparsers(dest="experiment_command", required=True)
     start = experiment_commands.add_parser("start", help="Start detached experiments in the given order.")

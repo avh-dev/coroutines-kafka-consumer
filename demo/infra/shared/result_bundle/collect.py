@@ -38,6 +38,11 @@ TARGET_RESOURCE_METRICS = {
     "kube_pod_container_status_restarts_total",
     "up",
 }
+NODE_RUNTIME_METRICS = {
+    "node_timex_sync_status",
+    "node_timex_offset_seconds",
+    "node_cpu_scaling_frequency_max_hertz",
+}
 PROMETHEUS_IMAGE = "prom/prometheus:v3.3.1"
 
 
@@ -229,7 +234,7 @@ def export_prometheus(
     if not start or not end:
         raise ValueError("Prometheus export requires a known experiment window")
     metric_windows = warmup_metric_windows(run_dirs, start, end)
-    metric_names = sorted(set(metric_names_from_dashboard(dashboard_dir)) | metric_windows.keys())
+    metric_names = sorted(set(metric_names_from_dashboard(dashboard_dir)) | metric_windows.keys() | NODE_RUNTIME_METRICS)
     output_dir = result_root / "metrics/prometheus"
     with tempfile.TemporaryDirectory(prefix="ckc-prometheus-export-") as temporary:
         openmetrics = Path(temporary) / "metrics.openmetrics"
