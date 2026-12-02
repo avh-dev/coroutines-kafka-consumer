@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import getpass
 import hashlib
 import ipaddress
@@ -14,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,9 +33,11 @@ sys.path.insert(0, str(SCRIPT_DIR.parent / "assets/helpers"))
 
 from experiment_test import validate_internal_lab_experiments
 from checkout_git import clean_head
+from registry_images import bindings, manifest_digest, registry_address
 
 DEFAULT_CONFIG = REPO_ROOT / ".demo-infra/internal-lab/lab.yaml"
 INSTALLED_EXPERIMENT_SERVICE = Path("state/experiment/experiment-service.py")
+PENDING_WORKER_CONFIG = "worker-setup.yaml"
 BOOTSTRAP_SCRIPT = SCRIPT_DIR / "bootstrap-host.sh"
 UPDATE_SCRIPT = SCRIPT_DIR / "update-lab.sh"
 USER_PATTERN = re.compile(r"^[a-z_][a-z0-9_-]*[$]?$")
@@ -73,6 +77,7 @@ class LabConfig:
     redis_address: str
     nodes: tuple[Node, ...]
     checkout: bool = False
+    worker_cpu_khz: int | None = None
 
     @property
     def infra(self) -> Node:
@@ -115,8 +120,6 @@ def load_config(path: Path) -> LabConfig:
     topology = _non_empty(root.get("topology"), "topology")
     if topology not in {"single-host", "split-application"}:
         raise ValueError(f"topology must be single-host or split-application; got {topology!r}")
-    if checkout and topology != "single-host":
-        raise ValueError("checkout setup currently supports a single host")
     runtime = _mapping(root.get("runtime"), "runtime")
     runtime_user = getpass.getuser() if checkout else _non_empty(runtime.get("user"), "runtime.user")
     if not USER_PATTERN.fullmatch(runtime_user):
@@ -130,6 +133,9 @@ def load_config(path: Path) -> LabConfig:
     performance_cpu_khz = int(runtime.get("performance_cpu_khz", default_performance_cpu_khz(topology)))
     if performance_cpu_khz < 0:
         raise ValueError("runtime.performance_cpu_khz must be zero or a positive integer")
+    worker_cpu_khz = int(runtime.get("worker_cpu_khz", 2_000_000)) if checkout and topology == "split-application" else None
+    if worker_cpu_khz is not None and worker_cpu_khz < 0:
+        raise ValueError("runtime.worker_cpu_khz must be zero or a positive integer")
     network = root.get("network") or {}
     network = _mapping(network, "network")
     application_link = str(network.get("application_link") or ("lan" if topology == "split-application" else "local"))
@@ -172,6 +178,10 @@ def load_config(path: Path) -> LabConfig:
     application = applications[0]
     if checkout and not controller.local:
         raise ValueError("a checkout lab must run on the local controller")
+    if checkout and topology == "split-application":
+        if application.local:
+            raise ValueError("a checkout worker must have an SSH host")
+        ipaddress.IPv4Address(application.lab_address)
     redis_address = controller.lab_address
     if "redis_address" in network:
         value = _non_empty(network["redis_address"], "network.redis_address")
@@ -201,7 +211,7 @@ def load_config(path: Path) -> LabConfig:
             raise ValueError("split-application worker may only host the application k3s agent")
     return LabConfig(
         path, topology, runtime_user, lab_root, public_key, telegram_env,
-        performance_cpu_khz, application_link, redis_address, tuple(nodes), checkout,
+        performance_cpu_khz, application_link, redis_address, tuple(nodes), checkout, worker_cpu_khz,
     )
 
 
@@ -338,7 +348,7 @@ def init_checkout(args: argparse.Namespace, path: Path) -> int:
         address = prompt("IPv4 address used by lab services", address)
         worker = prompt("Use a separate worker? (yes/no)", "no").lower()
         if worker in {"y", "yes"}:
-            print("This setup prepares the controller. A worker can be added in a later checkout setup.")
+            args.add_worker = True
         elif worker not in {"n", "no"}:
             raise ValueError("worker choice must be yes or no")
     try:
@@ -380,7 +390,8 @@ def print_plan(config: LabConfig) -> None:
     frequency = "system policy" if config.performance_cpu_khz == 0 else f"{config.performance_cpu_khz} kHz"
     print(f"  controller CPU during measurements: {frequency}")
     if config.split:
-        print(f"  worker CPU at boot: {frequency}")
+        worker_frequency = config.worker_cpu_khz if config.checkout else config.performance_cpu_khz
+        print(f"  worker CPU at boot: {f'{worker_frequency} kHz' if worker_frequency else 'system policy'}")
         print(f"  application link: {config.application_link}")
 
 
@@ -406,26 +417,34 @@ def bootstrap_arguments(
     *,
     node_role: str,
     token_file: Path | None = None,
+    k3s_version: str | None = None,
 ) -> list[str]:
     arguments = [
         "--node-role", node_role,
         "--node-name", node.k3s_name,
         "--server-address", config.infra.lab_address,
     ]
-    if config.split:
+    if config.split and (not config.checkout or config.application_link == "direct"):
         peer = config.application if node.name == config.infra.name else config.infra
         arguments.extend(["--network-peer-address", peer.lab_address])
+    if config.split and node_role == "server":
+        arguments.extend(["--chrony-client-address", config.application.lab_address])
     if token_file is not None:
         arguments.extend(["--k3s-token-file", str(token_file)])
+    if k3s_version is not None:
+        arguments.extend(["--k3s-version", k3s_version])
+    checkout_worker = config.checkout and node_role == "agent"
     arguments.extend([
-        "--runtime-user", config.runtime_user,
+        "--runtime-user", node.admin_user if checkout_worker else config.runtime_user,
         "--lab-root", str(config.lab_root),
         "--node-ip", node.lab_address,
-        "--performance-cpu-khz", str(config.performance_cpu_khz),
+        "--performance-cpu-khz", str(config.worker_cpu_khz if checkout_worker else config.performance_cpu_khz),
     ])
     if public_key is not None:
         arguments.extend(["--authorized-key-file", str(public_key)])
-    if config.checkout:
+    if checkout_worker:
+        arguments.append("--checkout-worker")
+    elif config.checkout:
         arguments.append("--checkout-controller")
     return arguments
 
@@ -438,32 +457,47 @@ def bootstrap_node(
     node_role: str,
     token_file: Path | None,
     dry_run: bool,
+    k3s_version: str | None = None,
 ) -> None:
-    arguments = bootstrap_arguments(config, node, public_key, node_role=node_role, token_file=token_file)
+    arguments = bootstrap_arguments(
+        config, node, public_key, node_role=node_role, token_file=token_file, k3s_version=k3s_version,
+    )
     if node.local:
         run(["sudo", str(BOOTSTRAP_SCRIPT), *arguments], dry_run=dry_run)
         return
-    assert public_key is not None
     target = f"{node.admin_user}@{node.ssh_host}"
-    remote_dir = f"/tmp/ckc-lab-bootstrap-{os.getuid()}"
+    remote_dir = "/tmp/ckc-lab-bootstrap-dry-run"
+    if not dry_run:
+        remote_dir = capture(["ssh", "-o", "ConnectTimeout=5", target, "mktemp -d /tmp/ckc-lab-bootstrap.XXXXXXXX"]).stdout.strip()
+        if not re.fullmatch(r"/tmp/ckc-lab-bootstrap\.[A-Za-z0-9]+", remote_dir):
+            raise ValueError("Worker returned an invalid bootstrap directory")
     remote_script = f"{remote_dir}/bootstrap-host.sh"
     remote_key = f"{remote_dir}/operator.pub"
-    run(["ssh", target, "mkdir", "-p", remote_dir], dry_run=dry_run)
-    run(["scp", str(BOOTSTRAP_SCRIPT), f"{target}:{remote_script}"], dry_run=dry_run)
-    run(["scp", str(public_key), f"{target}:{remote_key}"], dry_run=dry_run)
-    remote_token: Path | None = None
-    if token_file is not None:
-        remote_token = Path(f"{remote_dir}/k3s-token")
-        run(["scp", str(token_file), f"{target}:{remote_token}"], dry_run=dry_run)
-    remote_arguments = bootstrap_arguments(
-        config, node, Path(remote_key), node_role=node_role, token_file=remote_token,
-    )
-    privileged_command = [remote_script, *remote_arguments] if node.admin_user == "root" else ["sudo", remote_script, *remote_arguments]
-    ssh_command = ["ssh", target, " ".join(shlex.quote(value) for value in privileged_command)]
-    if node.admin_user != "root":
-        ssh_command.insert(1, "-t")
-    run(ssh_command, dry_run=dry_run)
-    run(["ssh", target, "rm", "-r", "--", remote_dir], dry_run=dry_run)
+    remote_token = Path(f"{remote_dir}/k3s-token") if token_file is not None else None
+    try:
+        run(["scp", str(BOOTSTRAP_SCRIPT), f"{target}:{remote_script}"], dry_run=dry_run)
+        if config.checkout:
+            run(["scp", str(SCRIPT_DIR / "configure-registry.py"), f"{target}:{remote_dir}/"], dry_run=dry_run)
+        if public_key is not None:
+            run(["scp", str(public_key), f"{target}:{remote_key}"], dry_run=dry_run)
+        if token_file is not None:
+            run(["scp", str(token_file), f"{target}:{remote_token}"], dry_run=dry_run)
+        remote_arguments = bootstrap_arguments(
+            config, node, Path(remote_key) if public_key else None, node_role=node_role, token_file=remote_token,
+            k3s_version=k3s_version,
+        )
+        command = ["bash", remote_script, *remote_arguments]
+        ssh_command = ["ssh", target]
+        if node.admin_user != "root":
+            command.insert(0, "sudo")
+            ssh_command.insert(1, "-t")
+        run([*ssh_command, shlex.join(command)], dry_run=dry_run)
+    finally:
+        if not dry_run:
+            cleanup = capture(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", target,
+                               f"rm -r -- {shlex.quote(remote_dir)}"], check=False)
+            if cleanup.returncode:
+                print(f"Could not remove the private bootstrap directory {remote_dir} on {node.host}.", file=sys.stderr)
 
 
 def fetch_controller_bootstrap_material(config: LabConfig, directory: Path, *, dry_run: bool) -> tuple[Path, Path]:
@@ -500,7 +534,7 @@ def bootstrap_command(args: argparse.Namespace) -> int:
             raise FileNotFoundError(f"Operator public key was not found: {public_key}")
     print_plan(config)
     bootstrap_node(config, config.infra, public_key, node_role="server", token_file=None, dry_run=args.dry_run)
-    if config.split:
+    if config.split and not config.checkout:
         assert public_key is not None
         with tempfile.TemporaryDirectory(prefix="ckc-lab-bootstrap-") as temporary:
             directory = Path(temporary)
@@ -513,11 +547,9 @@ def bootstrap_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def write_compatibility_environment(config: LabConfig) -> Path:
+def lab_environment(config: LabConfig) -> dict[str, str]:
     node = config.infra
-    state_dir = config.path.parent
-    state_dir.mkdir(parents=True, exist_ok=True)
-    path = state_dir / "lab.env"
+    worker = config.application
     values = {
         "LAB_HOST": node.lab_address,
         "LAB_SSH_HOST": node.ssh_host,
@@ -529,13 +561,36 @@ def write_compatibility_environment(config: LabConfig) -> Path:
         "LAB_APPLICATION_LINK": config.application_link,
         "LAB_APPLICATION_HOST": config.application.lab_address,
         "LAB_APPLICATION_SSH_HOST": config.application.ssh_host,
-        "LAB_APPLICATION_TARGET": "" if not config.split else f"{config.runtime_user}@{config.application.lab_address}",
+        "LAB_APPLICATION_TARGET": "" if not config.split else (
+            f"{worker.admin_user}@{worker.ssh_host}" if config.checkout else f"{config.runtime_user}@{worker.lab_address}"
+        ),
         "LAB_APPLICATION_NODE_SELECTOR": "" if not config.split else "ckc.dev/role=application",
         "LAB_CONTROLLER_NODE_SELECTOR": "" if not config.split else "ckc.dev/role=controller",
     }
     if config.checkout:
         values["CKC_CHECKOUT_LAB"] = "1"
-    path.write_text("".join(f"{key}={shlex.quote(value)}\n" for key, value in values.items()), encoding="utf-8")
+    return values
+
+
+def write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(text)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def environment_text(config: LabConfig) -> str:
+    return "".join(f"{key}={shlex.quote(value)}\n" for key, value in lab_environment(config).items())
+
+
+def write_compatibility_environment(config: LabConfig) -> Path:
+    path = config.path.parent / "lab.env"
+    write_atomic(path, environment_text(config))
     return path
 
 
@@ -584,8 +639,11 @@ def up_command(args: argparse.Namespace) -> int:
     config = load_config(args.config.resolve())
     if config.checkout and not args.dry_run:
         clean_head(REPO_ROOT)
-    environment_path = write_compatibility_environment(config)
+    repair_images = config.checkout and (config.lab_root / PENDING_WORKER_CONFIG).is_file()
+    environment_path = config.lab_root / "lab.env" if repair_images else write_compatibility_environment(config)
     command = [str(UPDATE_SCRIPT)]
+    if repair_images:
+        command.append("--repair-images")
     if args.force_rebuild:
         command.append("--force-rebuild")
     if config.checkout:
@@ -594,7 +652,8 @@ def up_command(args: argparse.Namespace) -> int:
     print("+ " + shlex.join(command))
     if not args.dry_run:
         subprocess.run(command, check=True, env=environment)
-    install_telegram_environment(config, dry_run=args.dry_run)
+    if not repair_images:
+        install_telegram_environment(config, dry_run=args.dry_run)
     return 0
 
 
@@ -756,6 +815,7 @@ def experiment_start_command(args: argparse.Namespace) -> int:
     config = load_config(args.config.resolve())
     if config.checkout and not args.dry_run:
         clean_head(REPO_ROOT)
+        require_finished_worker_setup(config)
         if not (config.lab_root / INSTALLED_EXPERIMENT_SERVICE).is_file():
             raise ValueError("The installed systemd service needs an update. Run 'lab up' before submitting a checkout experiment.")
     experiments = [resolve_repository_experiment(value) for value in args.experiments]
@@ -806,18 +866,161 @@ def experiment_stop_command(args: argparse.Namespace) -> int:
     return print_managed_status(config)
 
 
+def require_finished_worker_setup(config: LabConfig) -> None:
+    if config.path.with_name(PENDING_WORKER_CONFIG).exists():
+        raise ValueError("Worker setup is pending. Run 'lab setup' to finish before starting an experiment.")
+
+
+@contextmanager
+def worker_setup_lock(config: LabConfig):
+    directory = config.lab_root / "state/experiment"
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "control.lock").open("a") as control, (directory / "runner.lock").open("a") as runner:
+        try:
+            for lock in (control, runner):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Wait for the current experiment or lab update to finish before adding a worker") from error
+        environment = {**os.environ, "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")}
+        active = subprocess.check_output(
+            ["systemctl", "--user", "show", "--property=ActiveState", "--value", "ckc-experiment.service"],
+            env=environment, text=True,
+        ).strip()
+        if active not in {"inactive", "failed"}:
+            raise ValueError("Stop the active experiment queue before adding a worker")
+        yield
+
+
+def worker_candidate(config: LabConfig) -> dict[str, Any]:
+    host = prompt("Worker SSH host", "")
+    admin_user = prompt("Worker SSH user", getpass.getuser())
+    address = prompt("Worker IPv4 address on the lab network", default_lab_address(host) if host else "")
+    node_name = prompt("Worker Kubernetes node name", host)
+    link = prompt("Worker link (direct/lan)", "lan").lower()
+    frequency = int(prompt("Worker CPU frequency in kHz (0 keeps the system policy)", "2000000"))
+    document = yaml.safe_load(config.path.read_text(encoding="utf-8"))
+    document["topology"] = "split-application"
+    document.setdefault("network", {})["application_link"] = link
+    document["runtime"]["worker_cpu_khz"] = frequency
+    document["nodes"][config.infra.name]["roles"].remove("application")
+    document["nodes"]["application"] = {
+        "host": host, "admin_user": admin_user, "lab_address": address, "k3s_name": node_name,
+        "roles": ["k3s-agent", "application"],
+    }
+    return document
+
+
+def verify_worker_registry(config: LabConfig, image: str) -> None:
+    node = config.application
+    kubectl = ["kubectl", "--kubeconfig", str(config.lab_root / "config/kubeconfig")]
+    resource = f"node/{node.k3s_name}"
+    run([*kubectl, "wait", "--for=create", resource, "--timeout=120s"])
+    run([*kubectl, "wait", "--for=condition=Ready", resource, "--timeout=180s"])
+    info = json.loads(capture([*kubectl, "get", "node", node.k3s_name, "-o", "json"]).stdout)
+    if not any(address["type"] == "InternalIP" and address["address"] == node.lab_address
+               for address in info["status"].get("addresses", [])):
+        raise ValueError(f"Node {node.k3s_name} has no InternalIP {node.lab_address}")
+    if info["metadata"].get("labels", {}).get("ckc.dev/role") != "application":
+        raise ValueError(f"Node {node.k3s_name} is missing the application role label")
+
+    pod = {
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {"name": "ckc-worker-registry-check", "labels": {"ckc.dev/component": "worker-registry-check"}},
+        "spec": {
+            "nodeSelector": {"kubernetes.io/hostname": node.k3s_name, "ckc.dev/role": "application"},
+            "restartPolicy": "Never", "activeDeadlineSeconds": 150,
+            "containers": [{
+                "name": "registry-check", "image": image, "imagePullPolicy": "Always", "command": ["/bin/true"],
+            }],
+        },
+    }
+    kube = [*kubectl, "-n", "ckc-perf"]
+    resource = "pod/ckc-worker-registry-check"
+    run([*kube, "delete", resource, "--ignore-not-found", "--timeout=60s"])
+    subprocess.run([*kube, "create", "-f", "-"], input=json.dumps(pod), text=True, check=True)
+    try:
+        run([*kube, "wait", "--for=jsonpath={.status.phase}=Succeeded", resource, "--timeout=150s"])
+        status = json.loads(capture([*kube, "get", resource, "-o", "json"]).stdout)
+        if status["spec"]["nodeName"] != node.k3s_name or not status["status"]["containerStatuses"][0].get("imageID"):
+            raise ValueError(f"Registry probe did not record an image on {node.k3s_name}")
+    except subprocess.CalledProcessError:
+        subprocess.run([*kube, "describe", resource], check=False)
+        raise
+    finally:
+        subprocess.run([*kube, "delete", resource, "--ignore-not-found", "--wait=false"], check=False)
+
+
+def add_checkout_worker(config: LabConfig, *, dry_run: bool) -> int:
+    pending = config.path.with_name(PENDING_WORKER_CONFIG)
+    if dry_run:
+        print("Would configure the controller peer, join the worker, and verify a registry pull before saving the topology.")
+        return 0
+    with worker_setup_lock(config):
+        address = registry_address(config.infra.lab_address)
+        image = bindings(config.lab_root, address)["LAB_IMAGE_STUBS"]
+        digest = image.rsplit("@", 1)[1]
+        if manifest_digest(address, "demo-stubs", digest) != digest:
+            raise ValueError("The published stubs image is missing. Run 'lab up' and then retry 'lab setup'.")
+        token = config.lab_root / "config/k3s-join-token"
+        if not token.is_file():
+            raise ValueError("The controller join token is missing. Finish the controller setup first.")
+        if pending.is_file():
+            print(f"Resuming worker setup from {pending}")
+        else:
+            with tempfile.TemporaryDirectory(dir=config.path.parent) as directory:
+                # Validate before saving a resumable request.
+                candidate = Path(directory) / "lab.yaml"
+                candidate.write_text(yaml.safe_dump(worker_candidate(config), sort_keys=False), encoding="utf-8")
+                load_config(candidate)
+                candidate.replace(pending)
+        proposed = load_config(pending)
+        print_plan(proposed)
+        worker = proposed.application
+        if proposed.application_link == "direct":
+            print("Changing the controller's Flannel interface will restart k3s.service.", flush=True)
+        run(["sudo", "bash", str(SCRIPT_DIR / "configure-controller-peer.sh"), str(config.lab_root),
+             worker.lab_address, proposed.application_link])
+        # A previous Flannel restart may have left the API down until the helper retries it.
+        result = capture(["kubectl", "--kubeconfig", str(config.lab_root / "config/kubeconfig"), "version", "-o", "json"])
+        version = json.loads(result.stdout).get("serverVersion", {}).get("gitVersion", "")
+        if not isinstance(version, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\+k3s[0-9]+", version):
+            raise ValueError(f"Could not determine the controller's exact k3s release: {version!r}")
+        bootstrap_node(proposed, worker, None, node_role="agent", token_file=token, dry_run=False, k3s_version=version)
+        verify_worker_registry(proposed, image)
+        environment = environment_text(proposed)
+        write_atomic(config.lab_root / "lab.env", environment)
+        write_atomic(config.lab_root / "config/lab.env", environment)
+        pending.replace(config.path)
+    print(f"Worker {worker.k3s_name} joined the lab and pulled the published image. Topology saved.")
+    return 0
+
+
 def setup_command(args: argparse.Namespace) -> int:
     if not args.dry_run and (not args.config.exists() or load_config(args.config.resolve()).checkout):
         clean_head(REPO_ROOT)
-    if not args.config.exists():
+    fresh = not args.config.exists()
+    add_worker = getattr(args, "add_worker", False)
+    if fresh:
         init_args = argparse.Namespace(
             config=args.config, force=False, non_interactive=False, checkout=True, lab_address="",
             telegram_env=str(Path.home() / ".config/ckc-lab/telegram.env"),
             performance_cpu_khz=None,
         )
         init_command(init_args)
+        add_worker = add_worker or getattr(init_args, "add_worker", False)
+    config = load_config(args.config.resolve())
+    if config.checkout and not config.split and not fresh:
+        pending = config.path.with_name(PENDING_WORKER_CONFIG).is_file()
+        if pending or add_worker or (sys.stdin.isatty() and prompt("Add a worker to this lab? (yes/no)", "no").lower() in {"y", "yes"}):
+            return add_checkout_worker(config, dry_run=args.dry_run)
+    if config.checkout and config.split:
+        print_plan(config)
+        return up_command(argparse.Namespace(config=args.config, dry_run=args.dry_run, force_rebuild=False))
     bootstrap_command(argparse.Namespace(config=args.config, dry_run=args.dry_run))
-    return up_command(argparse.Namespace(config=args.config, dry_run=args.dry_run, force_rebuild=False))
+    result = up_command(argparse.Namespace(config=args.config, dry_run=args.dry_run, force_rebuild=False))
+    if result == 0 and add_worker and config.checkout:
+        return add_checkout_worker(config, dry_run=args.dry_run)
+    return result
 
 
 def parser() -> argparse.ArgumentParser:
@@ -852,6 +1055,7 @@ def parser() -> argparse.ArgumentParser:
     up.set_defaults(handler=up_command)
     setup = commands.add_parser("setup", help="Run init when needed, then bootstrap and deploy.")
     setup.add_argument("--dry-run", action="store_true")
+    setup.add_argument("--add-worker", action="store_true", help="Add a worker to the checkout lab.")
     setup.set_defaults(handler=setup_command)
     experiment = commands.add_parser("experiment", help="Manage the detached internal-lab experiment service.")
     experiment_commands = experiment.add_subparsers(dest="experiment_command", required=True)

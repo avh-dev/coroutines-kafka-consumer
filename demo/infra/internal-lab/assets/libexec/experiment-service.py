@@ -117,6 +117,8 @@ class ManagedExperiment:
             if active_state not in {"inactive", "failed"}:
                 raise ValueError("a managed experiment is already active. See 'lab experiment status'")
             with self.lock("launch"):
+                if (self.lab_root / "worker-setup.yaml").is_file():
+                    raise ValueError("Worker setup is pending. Run 'lab setup' to finish before starting an experiment.")
                 accepted = accept_checkout(self.lab_root, paths)
                 if accepted is not None:
                     launch = systemctl("show", "--property=ExecStart", "--value", UNIT, capture=True)

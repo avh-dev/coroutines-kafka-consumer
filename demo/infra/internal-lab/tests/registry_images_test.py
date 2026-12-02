@@ -116,6 +116,20 @@ class RegistryImagesTest(unittest.TestCase):
         self.assertEqual(interrupted["builds"][published_tag], retried["current"]["demo"])
         self.assertNotEqual(first["current"]["load-test"], retried["current"]["load-test"])
 
+    def test_publish_restores_deleted_manifest_without_rebuilding_other_images(self) -> None:
+        self.publish()
+        original = read_ledger(self.lab)["current"]
+        stubs = original["demo-stubs"]
+        del self.manifests[("demo-stubs", stubs["tag"])]
+        del self.manifests[("demo-stubs", stubs["digest"])]
+        self.builds.clear()
+
+        self.publish()
+
+        self.assertEqual(["demo-stubs"], self.builds)
+        self.assertEqual(stubs["digest"], self.manifests[("demo-stubs", stubs["digest"])])
+        self.assertEqual(original, read_ledger(self.lab)["current"])
+
     def test_context_hash_matches_the_original_format_across_read_blocks(self) -> None:
         artifact = self.lab / "runtime.jar"
         artifact.parent.mkdir()

@@ -70,6 +70,29 @@ available in the report model and target `run-metadata.json`. The evidence
 archive also includes `deployment/accepted-checkout.json` with the definitions
 captured at submission.
 
+### Add a worker to a checkout lab
+
+When the lab has published images and the experiment queue is idle, run
+`lab setup` again and choose to add a worker. You can also use
+`lab setup --add-worker` to go straight to the worker prompts. Use an Ubuntu
+host with SSH key access and an account that can run the bootstrap as root.
+Enter its SSH host, lab IPv4 address, Kubernetes node name, link type, and
+worker CPU policy. The default worker policy is 2 GHz.
+
+The worker must be able to reach the controller's existing lab address for
+k3s, the registry, and NTP. For a direct link, both lab addresses should route
+over that link. Setup announces any `k3s.service` restart needed to apply the
+controller's Flannel interface.
+
+Setup joins the worker, waits for Kubernetes `Ready`, and runs a probe pod
+on the worker using a digest that is already in the registry. The agent
+uses the controller's exact k3s release. Setup saves the
+split topology after the probe succeeds. If setup is interrupted, run
+`lab setup` again to resume. If the registry lost the probe image, run `lab up`
+to restore the images, then retry `lab setup`. While worker setup is pending,
+`lab up` only publishes images and experiments cannot start. The controller's
+volumes and earlier results stay in place.
+
 ### Existing installed labs
 
 The existing version-1 configuration continues to use its installed root and

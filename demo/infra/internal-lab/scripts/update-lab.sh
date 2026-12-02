@@ -302,10 +302,15 @@ sync_runtime_test_assets() {
   controller "rm -rf '${LAB_ROOT}/test-definitions' '${LAB_ROOT}/variants' '${LAB_ROOT}/test-bundles'"
 }
 
+REPAIR_IMAGES=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --force-rebuild)
       FORCE_REBUILD=1
+      shift
+      ;;
+    --repair-images)
+      REPAIR_IMAGES=1
       shift
       ;;
     -h|--help)
@@ -346,6 +351,12 @@ if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
     echo "An experiment is running; stop it before updating the lab." >&2
     exit 1
   fi
+  if [[ -f "${LAB_ROOT}/worker-setup.yaml" ]]; then
+    REPAIR_IMAGES=1
+  fi
+elif [[ "${REPAIR_IMAGES}" -eq 1 ]]; then
+  echo "Image repair requires a checkout lab." >&2
+  exit 1
 fi
 if [[ "${LAB_ROOT}" = "${LEGACY_LAB_ROOT}" ]]; then
   LAB_ROOT="${DEFAULT_LAB_ROOT}"
@@ -486,6 +497,10 @@ if [[ "${CKC_CHECKOUT_LAB:-0}" == 1 ]]; then
     "${PUBLISH_ARGS[@]}" "demo=${DEMO_FINGERPRINT}" "demo-stubs=${DEMO_STUBS_FINGERPRINT}" \
     "load-test=${LOAD_TEST_FINGERPRINT}" "kafka-network-exporter=${KAFKA_NETWORK_EXPORTER_FINGERPRINT}" \
     "warmup-kafka=${WARMUP_KAFKA_FINGERPRINT}"
+  if [[ "${REPAIR_IMAGES}" -eq 1 ]]; then
+    echo "Registry images are available. Run lab setup to resume worker setup."
+    exit 0
+  fi
 fi
 REMOTE_REDIS_ADDRESS="$(controller \
   'KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/config}" kubectl -n ckc-perf get endpoints ckc-external-redis -o jsonpath="{.subsets[*].addresses[*].ip}" 2>/dev/null || true')"
@@ -506,7 +521,7 @@ if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 && "${FORCE_REBUILD}" -eq 0 && "${K3S_IMAGE_
   echo "Migrated locale-dependent lab fingerprints (${UPDATE_FINGERPRINT:0:12}); no files transferred."
   exit 0
 fi
-if [[ -n "${LAB_APPLICATION_TARGET}" ]]; then
+if [[ "${CKC_CHECKOUT_LAB:-0}" == 0 && -n "${LAB_APPLICATION_TARGET}" ]]; then
   if ! ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "${LAB_APPLICATION_TARGET}" \
     "systemctl is-active --quiet k3s-agent && test -x /usr/local/libexec/ckc-lab/import-k3s-images"; then
     echo "Application worker is not ready at ${LAB_APPLICATION_TARGET}; run lab.sh bootstrap first." >&2

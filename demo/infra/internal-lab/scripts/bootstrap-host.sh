@@ -16,8 +16,11 @@ NODE_ROLE="server"
 NODE_NAME=""
 SERVER_ADDRESS=""
 K3S_TOKEN_FILE=""
+K3S_VERSION=""
 NETWORK_PEER_ADDRESS=""
+CHRONY_CLIENT_ADDRESS=""
 CHECKOUT_CONTROLLER=0
+CHECKOUT_WORKER=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -30,8 +33,11 @@ while [[ $# -gt 0 ]]; do
     --node-name) NODE_NAME="${2:?--node-name requires a value}"; shift 2 ;;
     --server-address) SERVER_ADDRESS="${2:?--server-address requires a value}"; shift 2 ;;
     --k3s-token-file) K3S_TOKEN_FILE="${2:?--k3s-token-file requires a value}"; shift 2 ;;
+    --k3s-version) K3S_VERSION="${2:?--k3s-version requires a value}"; shift 2 ;;
     --network-peer-address) NETWORK_PEER_ADDRESS="${2:?--network-peer-address requires a value}"; shift 2 ;;
+    --chrony-client-address) CHRONY_CLIENT_ADDRESS="${2:?--chrony-client-address requires a value}"; shift 2 ;;
     --checkout-controller) CHECKOUT_CONTROLLER=1; shift ;;
+    --checkout-worker) CHECKOUT_WORKER=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -74,6 +80,11 @@ if [[ -n "${NETWORK_PEER_ADDRESS}" && ! "${NETWORK_PEER_ADDRESS}" =~ ^[A-Za-z0-9
   echo "Invalid network peer address: ${NETWORK_PEER_ADDRESS}" >&2
   exit 1
 fi
+CHRONY_CLIENT_ADDRESS="${CHRONY_CLIENT_ADDRESS:-${NETWORK_PEER_ADDRESS}}"
+if [[ -n "${CHRONY_CLIENT_ADDRESS}" && ! "${CHRONY_CLIENT_ADDRESS}" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "Invalid chrony client address: ${CHRONY_CLIENT_ADDRESS}" >&2
+  exit 1
+fi
 if [[ "${NODE_ROLE}" == "agent" && ! -s "${K3S_TOKEN_FILE}" ]]; then
   echo "A readable k3s token file is required for an agent node." >&2
   exit 1
@@ -85,6 +96,21 @@ if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
   fi
   if [[ -f /etc/ckc-lab/host.env ]] && ! grep -Fxq "LAB_ROOT=${LAB_ROOT}" /etc/ckc-lab/host.env; then
     echo "This host already has an internal lab with a different state directory." >&2
+    exit 1
+  fi
+elif [[ "${CHECKOUT_WORKER}" -eq 1 ]]; then
+  if [[ "${NODE_ROLE}" != "agent" ]] || ! id "${RUNTIME_USER}" >/dev/null 2>&1; then
+    echo "A checkout worker needs an existing SSH account and the k3s agent role." >&2
+    exit 1
+  fi
+  if [[ ! "${K3S_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?\+k3s[0-9]+$ ]]; then
+    echo "An exact controller k3s release is required for a checkout worker." >&2
+    exit 1
+  fi
+  if systemctl cat k3s-agent.service >/dev/null 2>&1 &&
+     ! { grep -Fxq "CHECKOUT_WORKER_SERVER=${SERVER_ADDRESS}" /etc/ckc-lab/host.env &&
+         grep -Fxq "CHECKOUT_WORKER_NODE=${NODE_NAME}" /etc/ckc-lab/host.env; }; then
+    echo "This host already runs an agent for a different lab. Use an unconfigured Ubuntu worker." >&2
     exit 1
   fi
 elif [[ "${#AUTHORIZED_KEY_FILES[@]}" -eq 0 ]]; then
@@ -140,7 +166,7 @@ if [[ "${NODE_ROLE}" == "server" ]] && ! command -v docker >/dev/null 2>&1; then
   apt-get update
   apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 fi
-if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
+if [[ "${CHECKOUT_CONTROLLER}" -eq 0 && "${CHECKOUT_WORKER}" -eq 0 ]]; then
   apt-get install -y openssh-server
   systemctl enable --now ssh
 fi
@@ -149,6 +175,9 @@ if [[ "${NODE_ROLE}" == "server" ]]; then
 fi
 if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
   python3 "$(dirname -- "${BASH_SOURCE[0]}")/configure-registry.py" "${NODE_IP}:5000"
+elif [[ "${CHECKOUT_WORKER}" -eq 1 ]]; then
+  apt-get install -y python3-yaml
+  python3 "$(dirname -- "${BASH_SOURCE[0]}")/configure-registry.py" "${SERVER_ADDRESS}:5000" --agent
 fi
 
 # E2E evidence compares a Kafka record timestamp created on the controller with
@@ -164,8 +193,8 @@ makestep 0.1 3
 rtcsync
 logdir /var/log/chrony
 EOF
-  if [[ -n "${NETWORK_PEER_ADDRESS}" ]]; then
-    printf 'allow %s\n' "${NETWORK_PEER_ADDRESS}" >> "${CHRONY_CONFIG}"
+  if [[ -n "${CHRONY_CLIENT_ADDRESS}" ]]; then
+    printf 'allow %s\n' "${CHRONY_CLIENT_ADDRESS}" >> "${CHRONY_CONFIG}"
   fi
 else
   cat > "${CHRONY_CONFIG}" <<EOF
@@ -191,7 +220,7 @@ fi
 RUNTIME_HOME="$(getent passwd "${RUNTIME_USER}" | cut -d: -f6)"
 RUNTIME_GROUP="$(id -gn "${RUNTIME_USER}")"
 
-if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
+if [[ "${CHECKOUT_CONTROLLER}" -eq 0 && "${CHECKOUT_WORKER}" -eq 0 ]]; then
   install -d -m 0700 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${RUNTIME_HOME}/.ssh"
   touch "${RUNTIME_HOME}/.ssh/authorized_keys"
   for authorized_key_file in "${AUTHORIZED_KEY_FILES[@]}"; do
@@ -207,7 +236,7 @@ if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
 fi
 if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
   loginctl enable-linger "${RUNTIME_USER}"
-else
+elif [[ "${CHECKOUT_WORKER}" -eq 0 ]]; then
   loginctl enable-linger "${RUNTIME_USER}" >/dev/null 2>&1 || true
 fi
 
@@ -216,6 +245,10 @@ K3S_NETWORK_CONFIG_CHANGED=false
 FLANNEL_INTERFACE=""
 if [[ -n "${NETWORK_PEER_ADDRESS}" ]]; then
   route="$(ip -o route get "${NETWORK_PEER_ADDRESS}" 2>/dev/null | head -n 1)"
+  if [[ "${CHECKOUT_WORKER}" -eq 1 && " ${route} " == *" via "* ]]; then
+    echo "The direct link to ${NETWORK_PEER_ADDRESS} routes through a gateway. Check the worker lab addresses." >&2
+    exit 1
+  fi
   FLANNEL_INTERFACE="$(awk '{for (field = 1; field <= NF; field++) if ($field == "dev") {print $(field + 1); exit}}' <<<"${route}")"
   if [[ -z "${FLANNEL_INTERFACE}" || ! "${FLANNEL_INTERFACE}" =~ ^[A-Za-z0-9_.:-]+$ ]] || ! ip link show "${FLANNEL_INTERFACE}" >/dev/null 2>&1; then
     echo "Unable to resolve the network interface used to reach ${NETWORK_PEER_ADDRESS}." >&2
@@ -242,7 +275,7 @@ if [[ "${NODE_ROLE}" == "server" ]]; then
     exit 1
   fi
   K3S_JUST_INSTALLED=false
-  if ! command -v k3s >/dev/null 2>&1; then
+  if ! systemctl cat k3s.service >/dev/null 2>&1; then
     curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --disable traefik --disable servicelb --disable local-storage --disable metrics-server --write-kubeconfig-mode 600 --node-ip ${NODE_IP} --advertise-address ${NODE_IP} --node-name ${NODE_NAME} --node-label ckc.dev/role=controller" sh -
     K3S_JUST_INSTALLED=true
   elif [[ "${K3S_NETWORK_CONFIG_CHANGED}" == "true" ]]; then
@@ -265,14 +298,16 @@ if [[ -f /swap.img ]]; then
   sed -i '/^[[:space:]]*\/swap.img[[:space:]]/ s/^/# disabled for internal lab: /' /etc/fstab
 fi
 
-install -d -m 0755 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${LAB_ROOT}"
-directories=(config docker grafana helpers load-test-runtime results state thread-stats)
-if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
-  directories+=(k8s notify)
+if [[ "${CHECKOUT_WORKER}" -eq 0 ]]; then
+  install -d -m 0755 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${LAB_ROOT}"
+  directories=(config docker grafana helpers load-test-runtime results state thread-stats)
+  if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
+    directories+=(k8s notify)
+  fi
+  for directory in "${directories[@]}"; do
+    install -d -m 0755 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${LAB_ROOT}/${directory}"
+  done
 fi
-for directory in "${directories[@]}"; do
-  install -d -m 0755 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${LAB_ROOT}/${directory}"
-done
 if [[ "${NODE_ROLE}" == "server" ]]; then
   install -d -m 0755 -o 65534 -g 65534 "${LAB_ROOT}/prometheus"
   install -d -m 0755 -o 10001 -g 10001 "${LAB_ROOT}/loki"
@@ -292,14 +327,19 @@ if [[ "${NODE_ROLE}" == "server" ]]; then
 fi
 
 install -d -m 0755 /etc/ckc-lab /usr/local/libexec/ckc-lab
-cat > /etc/ckc-lab/host.env <<EOF
+host_config="$(mktemp /etc/ckc-lab/host.env.XXXXXXXX)"
+cat > "${host_config}" <<EOF
 LAB_ROOT=${LAB_ROOT}
 PERFORMANCE_CPU_KHZ=${PERFORMANCE_CPU_KHZ}
 NODE_ROLE=${NODE_ROLE}
 FLANNEL_INTERFACE=${FLANNEL_INTERFACE}
 EOF
-chmod 0644 /etc/ckc-lab/host.env
-if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
+if [[ "${CHECKOUT_WORKER}" -eq 1 ]]; then
+  printf 'CHECKOUT_WORKER_SERVER=%s\nCHECKOUT_WORKER_NODE=%s\n' "${SERVER_ADDRESS}" "${NODE_NAME}" >> "${host_config}"
+fi
+chmod 0644 "${host_config}"
+mv -T "${host_config}" /etc/ckc-lab/host.env
+if [[ "${CHECKOUT_CONTROLLER}" -eq 0 && "${CHECKOUT_WORKER}" -eq 0 ]]; then
   cat > /usr/local/libexec/ckc-lab/import-k3s-images <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -451,13 +491,15 @@ if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
   cat > /etc/sudoers.d/ckc-lab <<EOF
 ${RUNTIME_USER} ALL=(root) NOPASSWD: /usr/local/libexec/ckc-lab/cpu-performance-acquire "", /usr/local/libexec/ckc-lab/cpu-performance-release ""
 EOF
-else
+elif [[ "${CHECKOUT_WORKER}" -eq 0 ]]; then
   cat > /etc/sudoers.d/ckc-lab <<EOF
 ${RUNTIME_USER} ALL=(root) NOPASSWD: /usr/local/libexec/ckc-lab/import-k3s-images "", /usr/local/libexec/ckc-lab/import-k3s-images --check${CPU_SUDO_COMMANDS}
 EOF
 fi
-chmod 0440 /etc/sudoers.d/ckc-lab
-visudo -cf /etc/sudoers.d/ckc-lab >/dev/null
+if [[ "${CHECKOUT_WORKER}" -eq 0 ]]; then
+  chmod 0440 /etc/sudoers.d/ckc-lab
+  visudo -cf /etc/sudoers.d/ckc-lab >/dev/null
+fi
 
 if [[ "${NODE_ROLE}" == "server" ]]; then
   setcap cap_net_admin,cap_net_raw=eip "$(command -v tcpdump)"
@@ -488,12 +530,22 @@ EOF
   systemctl daemon-reload
   systemctl enable ckc-worker-cpu.service
   systemctl restart ckc-worker-cpu.service
-  if ! command -v k3s >/dev/null 2>&1; then
+  installed_k3s_version=""
+  installer_version=()
+  if [[ -n "${K3S_VERSION}" ]]; then
+    installed_k3s_version="$(k3s --version 2>/dev/null | awk 'NR == 1 { print $3 }' || true)"
+    installer_version+=("INSTALL_K3S_VERSION=${K3S_VERSION}")
+  fi
+  if ! systemctl cat k3s-agent.service >/dev/null 2>&1 || [[ "${installed_k3s_version}" != "${K3S_VERSION}" ]]; then
     curl -sfL https://get.k3s.io | \
       K3S_URL="https://${SERVER_ADDRESS}:6443" K3S_TOKEN="$(<"${K3S_TOKEN_FILE}")" \
-      INSTALL_K3S_EXEC="agent --node-ip ${NODE_IP} --node-name ${NODE_NAME} --node-label ckc.dev/role=application" sh -
+      INSTALL_K3S_EXEC="agent --node-ip ${NODE_IP} --node-name ${NODE_NAME} --node-label ckc.dev/role=application" \
+      env "${installer_version[@]}" sh -
   else
     systemctl enable --now k3s-agent.service
+  fi
+  if [[ "${CHECKOUT_WORKER}" -eq 1 && -f /etc/rancher/k3s/.registries.yaml.ckc-restart-pending ]]; then
+    unlink /etc/rancher/k3s/.registries.yaml.ckc-restart-pending
   fi
 fi
 
