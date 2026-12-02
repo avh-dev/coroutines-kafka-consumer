@@ -592,6 +592,7 @@
 | [INFRA-382](#infra-382) | Record experiment and image provenance in internal-lab results. | DONE |
 | [INFRA-383](#infra-383) | Add a worker to an existing checkout lab through setup. | DONE |
 | [INFRA-384](#infra-384) | Capture hardware snapshots independently of experiment runs. | DONE |
+| [INFRA-385](#infra-385) | Fix lab CLI startup on a clean Ubuntu checkout. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7465,3 +7466,12 @@ Passed 281 internal-lab and 167 shared tests. Verified the refresh CLI in tempor
 After review, export the clock and CPU time series for the target window, retry unresolved generator placement, and retain live hardware collection for installed v1 labs. Require both bounds of each pinned CPU policy and confirmed carrier at both ends of a direct link when saving a snapshot.
 Passed 284 internal-lab and 168 shared tests. Exported time series with changing worker values from an isolated Prometheus and verified both samples of all three metrics after extracting the evidence archive.
 After the second review, restore runtime CPU governors for both hosts in installed v1 lab metadata. The regression test verifies local and SSH collection, and both test suites passed again.
+
+<a id="infra-385"></a>
+### INFRA-385 - Fix lab CLI startup on a clean Ubuntu checkout
+
+_Date: 2026-12-02_
+
+Restore compatibility with Ubuntu's system Python and make CLI help available before lab setup.
+Render Kafka limits using Python 3.10-compatible f-strings and normalize UTC timestamps in the broker drain check.
+Test help without PyYAML, and keep the result-bundle test mocks compatible with Python 3.10.

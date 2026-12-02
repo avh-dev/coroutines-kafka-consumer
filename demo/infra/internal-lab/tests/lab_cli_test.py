@@ -26,6 +26,19 @@ SPEC.loader.exec_module(LAB)
 
 
 class LabCliTest(unittest.TestCase):
+    def test_help_before_installing_pyyaml(self) -> None:
+        for arguments in (["help"], ["--help"], ["setup", "--help"]):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", str(LAB_SCRIPT), *arguments],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertIn("usage:", result.stdout)
+                self.assertIn("setup", result.stdout)
+                self.assertEqual("", result.stderr)
+
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary_directory.name)

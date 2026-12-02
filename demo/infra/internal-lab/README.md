@@ -12,6 +12,7 @@ the checkout. Define the `lab` alias from the repository root.
 
 ```bash
 alias lab="$PWD/demo/infra/internal-lab/scripts/lab.sh"
+lab help
 lab setup
 lab experiment start smoke.yaml
 lab experiment status
@@ -22,8 +23,9 @@ Choose the controller's IPv4 address that the pods can reach. This setup
 prepares a single-node lab. It uses the current Ubuntu user and stores
 configuration, Kubernetes credentials, generated files, logs, and results in
 `.demo-infra/internal-lab/`. It installs PyYAML before starting the wizard
-when necessary, and bootstrap installs the JDK, Docker, and k3s. The user
-systemd service stays available after logout. Use `lab experiment stop` to
+when necessary. Help is available before setup. Bootstrap installs the JDK,
+Docker, and k3s. The user systemd service stays available after logout.
+Use `lab experiment stop` to
 cancel the current run and the remaining queue.
 
 The service reads the scripts, manifests, shared modules, and experiment

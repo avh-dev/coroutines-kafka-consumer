@@ -199,6 +199,7 @@ def environment_topology_svg(
     if kafka_mode == "docker" and kafka.get("kafka_version"):
         kafka_title = f"Apache Kafka {kafka.get('kafka_version')} · host container"
     broker_count = kafka.get("brokers")
+    kafka_limits = f"limits {kafka.get('cpu_limit') or '—'} CPU / {kafka.get('memory_limit_gib') or '—'} GiB"
     kafka_line = " · ".join(str(value) for value in [
         (f"{broker_count} broker" if str(broker_count) == "1" else f"{broker_count} brokers") if broker_count else "",
         kafka.get("instance_type"),
@@ -705,7 +706,7 @@ def environment_topology_svg(
             service_icon("apache-kafka", 458, 343, 30),
             '<text class="card-title" x="500" y="362">Apache Kafka</text>',
             f'<text class="muted" x="458" y="394">{esc((f"{broker_count} brokers") if broker_count else "broker count unavailable")} · Kafka {esc(str(kafka.get("kafka_version") or "version unavailable"))}</text>',
-            f'<text class="detail" x="458" y="418">{esc(f"limits {kafka.get('cpu_limit') or '—'} CPU / {kafka.get('memory_limit_gib') or '—'} GiB")}</text>',
+            f'<text class="detail" x="458" y="418">{esc(kafka_limits)}</text>',
             '<text class="detail" x="458" y="442">per broker</text>',
             f'<text class="detail" x="458" y="466">{esc(java_label("kafka"))}</text>',
             '<rect data-service-card="redis" x="440" y="545" width="355" height="130" rx="8" fill="#fee2e2" stroke="#dc2626"/>',
@@ -842,7 +843,7 @@ def environment_topology_svg(
             service_icon("apache-kafka", 863, 363, 30),
             '<text class="card-title" x="905" y="382">Apache Kafka</text>',
             f'<text class="muted" x="863" y="414">{esc((f"{broker_count} brokers") if str(broker_count) != "1" else "1 broker")} · Kafka {esc(str(kafka.get("kafka_version") or "version unavailable"))}</text>',
-            f'<text class="detail" x="863" y="438">{esc(f"limits {kafka.get('cpu_limit') or '—'} CPU / {kafka.get('memory_limit_gib') or '—'} GiB")}</text>',
+            f'<text class="detail" x="863" y="438">{esc(kafka_limits)}</text>',
             '<text class="detail" x="863" y="462">per broker</text>',
             f'<text class="detail" x="863" y="486">{esc(java_label("kafka"))}</text>',
 

@@ -13,8 +13,8 @@ python=python3
 if ! python3 -c 'import yaml' 2>/dev/null; then
   if /usr/bin/python3 -c 'import yaml' 2>/dev/null; then
     python=/usr/bin/python3
-  elif [[ "${1:-}" == "setup" ]]; then
-    if [[ " $* " == *" --dry-run "* || " $* " == *" --help "* || " $* " == *" -h "* ]]; then
+  elif [[ "${1:-}" == "setup" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+    if [[ " $* " == *" --dry-run "* ]]; then
       echo "Install python3-yaml to inspect the setup plan: sudo apt-get install python3-yaml" >&2
       exit 1
     fi

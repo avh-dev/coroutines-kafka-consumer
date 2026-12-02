@@ -4,10 +4,13 @@ import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from importlib import import_module
 from pathlib import Path
 from unittest import mock
 
 from .collect import create_prometheus_blocks, export_prometheus, log_window, run_window, warmup_metric_windows
+
+collect_module = import_module(".collect", __package__)
 
 
 class PrometheusBlockExportTest(unittest.TestCase):
@@ -50,9 +53,9 @@ class PrometheusBlockExportTest(unittest.TestCase):
                 return 1
 
             with (
-                mock.patch(f"{__package__}.collect.metric_names_from_dashboard", return_value=[]),
-                mock.patch(f"{__package__}.collect.prometheus_series", side_effect=series),
-                mock.patch(f"{__package__}.collect.create_prometheus_blocks", side_effect=blocks),
+                mock.patch.object(collect_module, "metric_names_from_dashboard", return_value=[]),
+                mock.patch.object(collect_module, "prometheus_series", side_effect=series),
+                mock.patch.object(collect_module, "create_prometheus_blocks", side_effect=blocks),
             ):
                 exported = export_prometheus(root, "http://prometheus", root / "dashboards", [root])
             self.assertTrue(metrics.keys() <= set(exported["metric_names"]))
@@ -95,9 +98,9 @@ class PrometheusBlockExportTest(unittest.TestCase):
             self.assertEqual(windows["kube_pod_labels"], windows["demo_warmup_recipient_records"])
             self.assertNotIn("kafka_consumergroup_lag", windows)
 
-    @mock.patch("demo.infra.shared.result_bundle.collect.os.getgid", return_value=2345)
-    @mock.patch("demo.infra.shared.result_bundle.collect.os.getuid", return_value=1234)
-    @mock.patch("demo.infra.shared.result_bundle.collect.subprocess.run")
+    @mock.patch.object(collect_module.os, "getgid", return_value=2345)
+    @mock.patch.object(collect_module.os, "getuid", return_value=1234)
+    @mock.patch.object(collect_module.subprocess, "run")
     def test_promtool_runs_as_the_calling_runtime_user(
         self,
         run: mock.Mock,
