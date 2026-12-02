@@ -378,6 +378,25 @@ k3s ctr --namespace k8s.io images import "${archive}"
 EOF
 chmod 0755 /usr/local/libexec/ckc-lab/import-k3s-images
 fi
+cat > /usr/local/libexec/ckc-lab/cpu-policy-wait.sh <<'EOF'
+# Linux CPUFreq applies limit changes asynchronously.
+wait_for_cpu_policy() {
+  local policy="$1" minimum="$2" maximum="$3" governor="$4"
+  local actual_min actual_max actual_governor attempt
+  for ((attempt = 0; attempt <= 40; attempt++)); do
+    actual_min="$(<"${policy}/scaling_min_freq")"
+    actual_max="$(<"${policy}/scaling_max_freq")"
+    actual_governor="$(<"${policy}/scaling_governor")"
+    if [[ "${actual_min}" == "${minimum}" && "${actual_max}" == "${maximum}" && "${actual_governor}" == "${governor}" ]]; then
+      return 0
+    fi
+    if (( attempt < 40 )); then sleep 0.05; fi
+  done
+  echo "CPU policy ${policy}: expected min=${minimum}, max=${maximum}, governor=${governor}; read min=${actual_min}, max=${actual_max}, governor=${actual_governor}." >&2
+  return 1
+}
+EOF
+chmod 0644 /usr/local/libexec/ckc-lab/cpu-policy-wait.sh
 cat > /usr/local/libexec/ckc-lab/cpu-performance-acquire <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -387,6 +406,8 @@ if [[ "$#" -ne 0 ]]; then
 fi
 # shellcheck disable=SC1091
 source /etc/ckc-lab/host.env
+# shellcheck disable=SC1091
+source /usr/local/libexec/ckc-lab/cpu-policy-wait.sh
 STATE_DIR=/run/ckc-lab
 STATE_FILE=${STATE_DIR}/cpu-policy.snapshot
 LOCK_FILE=${STATE_DIR}/cpu-policy.lock
@@ -432,11 +453,7 @@ for policy in "${policies[@]}"; do
   printf '%s\n' "${hardware_minimum}" > "${policy}/scaling_min_freq"
   printf '%s\n' "${PERFORMANCE_CPU_KHZ}" > "${policy}/scaling_max_freq"
   printf '%s\n' "${PERFORMANCE_CPU_KHZ}" > "${policy}/scaling_min_freq"
-  if [[ "$(<"${policy}/scaling_min_freq")" -ne "${PERFORMANCE_CPU_KHZ}" ||
-        "$(<"${policy}/scaling_max_freq")" -ne "${PERFORMANCE_CPU_KHZ}" ]]; then
-    echo "Could not set both limits for ${policy} to ${PERFORMANCE_CPU_KHZ} kHz." >&2
-    false
-  fi
+  wait_for_cpu_policy "${policy}" "${PERFORMANCE_CPU_KHZ}" "${PERFORMANCE_CPU_KHZ}" performance
 done
 trap - ERR
 echo "CKC CPU performance lease acquired at ${PERFORMANCE_CPU_KHZ} kHz."
@@ -449,6 +466,8 @@ if [[ "$#" -ne 0 ]]; then
   echo "cpu-performance-release does not accept arguments." >&2
   exit 2
 fi
+# shellcheck disable=SC1091
+source /usr/local/libexec/ckc-lab/cpu-policy-wait.sh
 STATE_DIR=/run/ckc-lab
 STATE_FILE=${STATE_DIR}/cpu-policy.snapshot
 LOCK_FILE=${STATE_DIR}/cpu-policy.lock
@@ -472,12 +491,7 @@ while IFS='|' read -r policy minimum maximum governor; do
   printf '%s\n' "${minimum}" > "${policy}/scaling_min_freq"
   printf '%s\n' "${maximum}" > "${policy}/scaling_max_freq"
   printf '%s\n' "${governor}" > "${policy}/scaling_governor"
-  if [[ "$(<"${policy}/scaling_min_freq")" != "${minimum}" ||
-        "$(<"${policy}/scaling_max_freq")" != "${maximum}" ||
-        "$(<"${policy}/scaling_governor")" != "${governor}" ]]; then
-    echo "CPU policy ${policy} does not match the saved values after restoration." >&2
-    exit 1
-  fi
+  wait_for_cpu_policy "${policy}" "${minimum}" "${maximum}" "${governor}"
 done < "${STATE_FILE}"
 rm -f "${STATE_FILE}"
 echo "CKC CPU performance lease released and the previous policy restored."

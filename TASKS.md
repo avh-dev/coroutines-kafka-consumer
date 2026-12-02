@@ -595,6 +595,7 @@
 | [INFRA-385](#infra-385) | Fix lab CLI startup on a clean Ubuntu checkout. | DONE |
 | [INFRA-386](#infra-386) | Fix Kafka Thread Stats startup with the Maven Central agent. | DONE |
 | [INFRA-387](#infra-387) | Configure kubectl for the checkout lab operator. | DONE |
+| [INFRA-388](#infra-388) | Wait for Linux CPU policy changes during lab setup and runs. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7495,3 +7496,11 @@ _Date: 2026-12-02_
 Make the operator's private checkout kubeconfig the fallback for interactive Bash after lab setup.
 Keep an explicit KUBECONFIG and the operator's existing default configuration. Repeated setup installs the shell hook once.
 Passed 286 internal-lab tests. Verified both kubectl entry points read a temporary checkout kubeconfig as the non-root operator.
+
+<a id="infra-388"></a>
+### INFRA-388 - Wait for Linux CPU policy changes
+
+_Date: 2026-12-02_
+
+Verify both CPU limits and the governor after the kernel applies the policy during acquisition and restoration.
+Keep the worker agent blocked if exact values do not settle, and report expected and actual policy values. Passed 287 internal-lab tests, including delayed and permanently mismatched readback.

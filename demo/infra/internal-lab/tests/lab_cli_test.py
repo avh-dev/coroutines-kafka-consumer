@@ -544,6 +544,40 @@ esac
         self.assertIn("/usr/local/libexec/ckc-lab/cpu-performance-release", script)
         self.assertNotIn("NOPASSWD: ALL", script)
 
+    def test_cpu_policy_wait_checks_delayed_readback_and_rejects_mismatches(self) -> None:
+        bootstrap = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
+        wait_helper = bootstrap.split("cpu-policy-wait.sh <<'EOF'\n", 1)[1].split("\nEOF", 1)[0]
+        policy = self.root / "policy0"
+        policy.mkdir()
+        script = self.root / "cpu-policy-wait.sh"
+        script.write_text(wait_helper, encoding="utf-8")
+        for name, value in {
+            "scaling_min_freq": "800000\n",
+            "scaling_max_freq": "2100000\n",
+            "scaling_governor": "schedutil\n",
+        }.items():
+            (policy / name).write_text(value, encoding="utf-8")
+
+        result = subprocess.run(
+            ["bash", "-ec", """
+                source "$1"
+                policy=$2
+                sleep() {
+                    echo 2000000 > "$policy/scaling_min_freq"
+                    echo 2000000 > "$policy/scaling_max_freq"
+                    echo performance > "$policy/scaling_governor"
+                }
+                wait_for_cpu_policy "$policy" 2000000 2000000 performance
+                sleep() { :; }
+                wait_for_cpu_policy "$policy" 800000 2100000 schedutil
+            """, "cpu-policy-test", str(script), str(policy)],
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(1, result.returncode)
+        self.assertIn("expected min=800000, max=2100000, governor=schedutil", result.stderr)
+        self.assertIn("read min=2000000, max=2000000, governor=performance", result.stderr)
+
     def test_bootstrap_imports_images_into_the_cri_namespace(self) -> None:
         script = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
 
