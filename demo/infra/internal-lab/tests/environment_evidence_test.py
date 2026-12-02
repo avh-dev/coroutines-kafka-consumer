@@ -111,7 +111,7 @@ class EnvironmentEvidenceTest(unittest.TestCase):
         with (
             patch.object(hardware_snapshot, "hardware_evidence", return_value=hardware),
             patch.object(hardware_snapshot, "network_inventory", return_value=network),
-            patch.object(hardware_snapshot, "frequency_values", return_value=[2_000_000, 2_000_000]) as frequency,
+            patch.object(hardware_snapshot, "command_text", return_value="policy0 2000000 2000000\npolicy1 2000000 2000000\n") as cpu,
             patch.object(hardware_snapshot, "link_endpoint", side_effect=[controller, worker, controller, dict(worker, on_link=False)]),
         ):
             snapshot = hardware_snapshot.collect_hardware_snapshot(*args, **options)
@@ -121,11 +121,12 @@ class EnvironmentEvidenceTest(unittest.TestCase):
             self.assertEqual(1000, snapshot["inter_host_link"]["speed_mbps"])
             self.assertEqual("full", snapshot["inter_host_link"]["duplex"])
             self.assertEqual([controller, worker], snapshot["inter_host_link"]["endpoints"])
-            frequency.assert_called_once_with("scaling_max_freq", "operator@worker")
+            self.assertIn("scaling_min_freq", cpu.call_args.args[0][-1])
+            self.assertIn("scaling_max_freq", cpu.call_args.args[0][-1])
             with self.assertRaisesRegex(ValueError, "direct lab link must be on-link"):
                 hardware_snapshot.collect_hardware_snapshot(*args, **options)
-            frequency.return_value = [2_000_000, 4_000_000]
-            with self.assertRaisesRegex(ValueError, "CPU limits.*do not match 2000000 kHz"):
+            cpu.return_value = "policy0 2000000 2000000\npolicy1 800000 2000000\n"
+            with self.assertRaisesRegex(ValueError, "policy1 CPU limits 800000–2000000 kHz"):
                 hardware_snapshot.collect_hardware_snapshot(*args, **options)
 
     def test_run_metadata_uses_snapshot_and_live_placement_without_worker_ssh(self) -> None:
@@ -168,7 +169,7 @@ class EnvironmentEvidenceTest(unittest.TestCase):
                 patch.object(MODULE, "pod_nodes", return_value=["worker"]) as pods,
             ):
                 self.assertEqual(0, MODULE.main())
-                pods.assert_called_once_with("job-name=ckc-load-test-run-a")
+                pods.assert_called_once_with("job-name=ckc-load-test-run-a", minimum_pods=1)
             environment = json.loads(metadata_file.read_text())["environment_evidence"]
 
         self.assertEqual("2026-12-01T10:00:00Z", environment["hardware_snapshot_at"])
@@ -177,6 +178,74 @@ class EnvironmentEvidenceTest(unittest.TestCase):
         self.assertEqual("Worker CPU", environment["hosts"][1]["hardware"]["cpu_model"])
         self.assertEqual(2000, environment["hosts"][1]["hardware"]["frequency"]["configured_max_mhz"])
         self.assertEqual({"synchronized": False, "offset_seconds": 0.001}, environment["hosts"][1]["clock"])
+
+    def test_load_job_retries_timed_out_and_incomplete_placement(self) -> None:
+        pod = {"metadata": {"name": "generator-0"}, "spec": {"nodeName": "worker"}}
+        second_pod = {"metadata": {"name": "generator-1"}, "spec": {"nodeName": "worker"}}
+        attempts = [
+            subprocess.TimeoutExpired(["kubectl"], 5),
+            subprocess.CompletedProcess("kubectl", 0, stdout=json.dumps({"items": [pod, {"spec": {}}]})),
+            subprocess.CompletedProcess("kubectl", 0, stdout=json.dumps({"items": [pod, second_pod]})),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            metadata = Path(directory) / "run-metadata.json"
+            original = '{"environment_evidence":{"workloads":{"application":["controller"]}}}'
+            metadata.write_text(original, encoding="utf-8")
+            args = [str(SCRIPT), "--metadata", str(metadata), "--load-job", "generator", "--load-job-pods", "2"]
+            with (
+                patch("sys.argv", args),
+                patch.object(MODULE.time, "sleep"),
+                patch.object(MODULE.subprocess, "run", side_effect=attempts) as get_pods,
+            ):
+                self.assertEqual(0, MODULE.main())
+            self.assertEqual(3, get_pods.call_count)
+            self.assertEqual(["worker"], json.loads(metadata.read_text())["environment_evidence"]["workloads"]["producer"])
+
+            metadata.write_text(original, encoding="utf-8")
+            with (
+                patch("sys.argv", args),
+                patch.object(MODULE.time, "sleep"),
+                patch.object(MODULE.subprocess, "run", side_effect=subprocess.TimeoutExpired(["kubectl"], 5)) as get_pods,
+                patch.object(MODULE.sys, "stderr") as stderr,
+            ):
+                self.assertEqual(1, MODULE.main())
+            self.assertEqual(3, get_pods.call_count)
+            self.assertIn("expected 2 scheduled pod(s)", stderr.write.call_args_list[0].args[0])
+            self.assertEqual(original, metadata.read_text())
+
+    def test_installed_lab_preserves_hardware_and_link_without_a_snapshot(self) -> None:
+        nodes = [{"name": "controller", "lab_role": "controller"}, {"name": "worker", "lab_role": "application"}]
+        environment = {
+            "LAB_NODE_IP": "10.10.20.2", "LAB_APPLICATION_HOST": "10.10.20.3",
+            "LAB_APPLICATION_LINK": "direct", "LAB_APPLICATION_TARGET": "ckc-lab@10.10.20.3",
+        }
+        controller = {"cpu_model": "Controller CPU", "memory_bytes": 6 * 1024**3, "frequency": {}}
+        worker = {"cpu_model": "Worker CPU", "memory_bytes": 8 * 1024**3, "frequency": {}}
+        link = {"type": "direct", "speed_mbps": 1000, "duplex": "full"}
+        with tempfile.TemporaryDirectory() as directory:
+            metadata_file = Path(directory) / "run-metadata.json"
+            metadata_file.write_text('{"run_id":"run-a"}', encoding="utf-8")
+            with (
+                patch("sys.argv", [str(SCRIPT), "--metadata", str(metadata_file), "--legacy-hardware"]),
+                patch.dict("os.environ", environment),
+                patch.object(MODULE, "kubernetes_evidence", return_value=({}, nodes, {"application": ["worker"]})),
+                patch.object(MODULE, "hardware_evidence", side_effect=[controller, worker]) as hardware,
+                patch.object(MODULE, "inter_host_link", return_value=link) as inter_host_link,
+                patch.object(MODULE, "frequency_values", return_value=[2_000_000]),
+                patch.object(MODULE, "node_runtime_metrics", return_value={}),
+                patch.object(MODULE, "command_json", return_value={}),
+                patch.object(MODULE, "java_version", return_value=None),
+            ):
+                self.assertEqual(0, MODULE.main())
+            self.assertEqual("ckc-lab@10.10.20.3", hardware.call_args.args[0])
+            inter_host_link.assert_called_once_with(
+                "10.10.20.2", "10.10.20.3", "ckc-lab@10.10.20.3", "direct", require_carrier=False,
+            )
+            evidence = json.loads(metadata_file.read_text())["environment_evidence"]
+        self.assertEqual("Controller CPU", evidence["hardware"]["cpu_model"])
+        self.assertEqual(8 * 1024**3, evidence["hosts"][1]["hardware"]["memory_bytes"])
+        self.assertEqual(2000, evidence["hosts"][1]["hardware"]["frequency"]["configured_max_mhz"])
+        self.assertEqual(link, evidence["inter_host_link"])
 
     def test_runtime_clock_telemetry_filters_clock_state_by_node(self) -> None:
         def series(node, metric, value):

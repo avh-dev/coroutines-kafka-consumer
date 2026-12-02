@@ -143,6 +143,50 @@ def link_endpoint(destination: str, target: str | None = None) -> dict[str, Any]
     }
 
 
+def inter_host_link(
+    controller: str, worker: str, target: str, link_type: str, *, require_carrier: bool = True,
+) -> dict[str, Any]:
+    endpoints = [link_endpoint(worker), link_endpoint(controller, target)]
+    if any(not endpoint.get("interface") for endpoint in endpoints):
+        raise ValueError("Both routes between the controller and worker must resolve to an interface. Check lab addresses and SSH access.")
+    speeds = [endpoint["speed_mbps"] for endpoint in endpoints if endpoint.get("speed_mbps")]
+    duplex = endpoints[0].get("duplex")
+    if duplex not in {"full", "half"} or duplex != endpoints[1].get("duplex"):
+        duplex = None
+    on_link = all(endpoint.get("on_link") for endpoint in endpoints)
+    if link_type == "direct":
+        if not on_link or len(speeds) != 2 or not duplex:
+            raise ValueError("The direct lab link must be on-link with speed and matching duplex at both ends.")
+        if require_carrier and any(endpoint.get("link_detected") is not True for endpoint in endpoints):
+            raise ValueError("The direct lab link needs confirmed carrier at both ends.")
+    return {
+        "type": link_type,
+        "medium": "ethernet",
+        "speed_mbps": min(speeds) if len(speeds) == 2 else None,
+        "duplex": duplex,
+        "on_link": on_link,
+        "endpoints": endpoints,
+    }
+
+
+def validate_worker_cpu(name: str, target: str, limit_khz: int) -> None:
+    policies = command_text(on_host(target, "sh", "-c", """
+        for policy in /sys/devices/system/cpu/cpufreq/policy*; do
+            minimum=$(cat "$policy/scaling_min_freq") || exit 1
+            maximum=$(cat "$policy/scaling_max_freq") || exit 1
+            printf '%s %s %s\n' "${policy##*/}" "$minimum" "$maximum"
+        done
+    """)).splitlines()
+    if not policies:
+        raise ValueError(f"Could not read both CPU limits for {name}. Expected {limit_khz} kHz for every policy.")
+    expected = str(limit_khz)
+    for policy in policies:
+        label, _, readings = policy.partition(" ")
+        limits = readings.split()
+        if limits != [expected, expected]:
+            raise ValueError(f"{name} {label} CPU limits {'–'.join(limits)} kHz do not match {limit_khz} kHz.")
+
+
 def collect_hardware_snapshot(
     controller: tuple[str, str],
     worker: tuple[str, str] | None = None,
@@ -161,6 +205,8 @@ def collect_hardware_snapshot(
     }]
     link = {}
     if worker is not None:
+        if not worker_target:
+            raise ValueError("Worker SSH access is required to capture the hardware snapshot.")
         name, address = worker
         hosts.append({
             "name": name,
@@ -170,28 +216,8 @@ def collect_hardware_snapshot(
             "network": network_inventory(worker_target),
         })
         if worker_cpu_khz:
-            configured = frequency_values("scaling_max_freq", worker_target)
-            if set(configured) != {worker_cpu_khz}:
-                raise ValueError(f"{name} CPU limits {sorted(set(configured))} kHz do not match {worker_cpu_khz} kHz.")
-        endpoints = [link_endpoint(address), link_endpoint(controller_address, worker_target)]
-        if any(not endpoint.get("interface") for endpoint in endpoints):
-            raise ValueError("Both routes between the controller and worker must resolve to an interface. Check lab addresses and SSH access.")
-        speeds = [endpoint["speed_mbps"] for endpoint in endpoints if endpoint.get("speed_mbps")]
-        duplexes = {endpoint["duplex"] for endpoint in endpoints if endpoint.get("duplex")}
-        on_link = all(endpoint.get("on_link") for endpoint in endpoints)
-        if link_type == "direct" and (
-            not on_link or len(speeds) != 2 or len(duplexes) != 1
-            or any(not endpoint.get("duplex") or endpoint.get("link_detected") is False for endpoint in endpoints)
-        ):
-            raise ValueError("The direct lab link must be on-link with carrier, speed and matching duplex at both ends.")
-        link = {
-            "type": link_type,
-            "medium": "ethernet",
-            "speed_mbps": min(speeds) if len(speeds) == 2 else None,
-            "duplex": next(iter(duplexes)) if len(duplexes) == 1 and all(e.get("duplex") for e in endpoints) else None,
-            "on_link": on_link,
-            "endpoints": endpoints,
-        }
+            validate_worker_cpu(name, worker_target, worker_cpu_khz)
+        link = inter_host_link(controller_address, address, worker_target, link_type)
     for host in hosts:
         hardware = host["hardware"]
         network = host["network"]

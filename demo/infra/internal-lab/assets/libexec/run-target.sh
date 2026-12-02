@@ -1670,6 +1670,8 @@ snapshot_run_images
 ENVIRONMENT_EVIDENCE_ARGS=(--metadata "${RUN_METADATA_FILE}")
 if [[ -n "${CKC_HARDWARE_SNAPSHOT:-}" ]]; then
   ENVIRONMENT_EVIDENCE_ARGS+=(--hardware-snapshot "${CKC_HARDWARE_SNAPSHOT}")
+elif [[ ! -f "${LAB_ROOT}/config/kubeconfig" ]]; then
+  ENVIRONMENT_EVIDENCE_ARGS+=(--legacy-hardware)
 fi
 python3 "${LAB_ROOT}/helpers/capture-environment-evidence.py" "${ENVIRONMENT_EVIDENCE_ARGS[@]}"
 
@@ -1816,7 +1818,7 @@ fi
 echo "Load-test generator ready; waiting for scheduled start at ${LOAD_TEST_STARTED_AT}."
 snapshot_run_images
 if ! python3 "${LAB_ROOT}/helpers/capture-environment-evidence.py" \
-  --metadata "${RUN_METADATA_FILE}" --load-job "${LOAD_TEST_JOB_NAME}"; then
+  --metadata "${RUN_METADATA_FILE}" --load-job "${LOAD_TEST_JOB_NAME}" --load-job-pods "${LOAD_TEST_SHARDS}"; then
   echo "Could not record load-test pod placement." >&2
   kubectl -n ckc-perf delete job "${LOAD_TEST_JOB_NAME}" --ignore-not-found=true --wait=false >/dev/null || true
   rm -f "${LOAD_TEST_JOB_PATH}"

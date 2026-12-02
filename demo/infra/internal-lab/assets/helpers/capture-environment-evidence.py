@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import platform
 import re
 import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -17,7 +20,16 @@ from checkout_imports import add_shared_import_path
 add_shared_import_path()
 
 from experiment_report.prometheus import PrometheusClient
-from hardware_snapshot import COMMAND_TIMEOUT_SECONDS, command_json, command_text, frequency_values, read_hardware_snapshot
+from hardware_snapshot import (
+    COMMAND_TIMEOUT_SECONDS,
+    command_json,
+    command_text,
+    frequency_values,
+    hardware_evidence,
+    inter_host_link,
+    on_host,
+    read_hardware_snapshot,
+)
 
 
 def docker_resource_limits(
@@ -88,13 +100,14 @@ def memory_gib(value: str) -> float:
     return amount if match.group(2) == "Gi" else amount / 1024
 
 
-def pod_nodes(selector: str) -> list[str]:
+def pod_nodes(selector: str, *, minimum_pods: int = 1) -> list[str]:
     pods = command_json(["kubectl", "-n", "ckc-perf", "get", "pods", "-l", selector, "-o", "json"])
-    return sorted({
+    locations = [
         item["spec"]["nodeName"]
         for item in pods.get("items", [])
         if isinstance(item, dict) and item.get("spec", {}).get("nodeName") and not item.get("metadata", {}).get("deletionTimestamp")
-    })
+    ]
+    return sorted(set(locations)) if len(locations) >= minimum_pods else []
 
 
 def kubernetes_evidence(run_id: str) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, list[str]]]:
@@ -239,23 +252,57 @@ def resolved_hosts(
     return hosts
 
 
+def legacy_hardware_evidence(controller: str, nodes: list[dict[str, Any]]) -> dict[str, Any]:
+    hosts = [{"name": controller, "role": "controller", "hardware": hardware_evidence()}]
+    target = os.environ.get("LAB_APPLICATION_TARGET")
+    link = {}
+    if target:
+        worker = next((node["name"] for node in nodes if node.get("name") and node.get("lab_role") == "application"), "")
+        if not worker:
+            worker = command_text(on_host(target, "hostname")).strip()
+        if not worker or worker == controller:
+            raise ValueError(f"Could not identify the legacy application worker at {target}.")
+        hardware = hardware_evidence(target)
+        if not hardware.get("cpu_model"):
+            raise ValueError(f"Could not collect hardware from the legacy application worker at {target}.")
+        limits = frequency_values("scaling_max_freq", target)
+        if limits:
+            hardware["frequency"]["configured_max_mhz"] = round(max(limits) / 1000)
+        hosts.append({"name": worker, "role": "application-worker", "hardware": hardware})
+        link = inter_host_link(os.environ["LAB_NODE_IP"], os.environ["LAB_APPLICATION_HOST"],
+                               target, os.environ.get("LAB_APPLICATION_LINK", "lan"), require_carrier=False)
+    return {"hosts": hosts, "inter_host_link": link}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Add resolved internal-lab environment evidence to run metadata")
     parser.add_argument("--metadata", type=Path, required=True)
-    parser.add_argument("--hardware-snapshot", type=Path)
+    hardware = parser.add_mutually_exclusive_group()
+    hardware.add_argument("--hardware-snapshot", type=Path)
+    hardware.add_argument("--legacy-hardware", action="store_true")
     parser.add_argument("--load-job")
+    parser.add_argument("--load-job-pods", type=int, default=1)
     args = parser.parse_args()
 
     metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
     if args.load_job:
-        metadata["environment_evidence"]["workloads"]["producer"] = pod_nodes(f"job-name={args.load_job}")
-        args.metadata.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-        return 0
+        for attempt in range(3):
+            if attempt:
+                time.sleep(1)
+            nodes = pod_nodes(f"job-name={args.load_job}", minimum_pods=args.load_job_pods)
+            if nodes:
+                metadata["environment_evidence"]["workloads"]["producer"] = nodes
+                args.metadata.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+                return 0
+        print(f"Could not determine placement for {args.load_job}: expected {args.load_job_pods} scheduled pod(s).", file=sys.stderr)
+        return 1
 
     snapshot = read_hardware_snapshot(args.hardware_snapshot) if args.hardware_snapshot else {}
     kubernetes, nodes, workloads = kubernetes_evidence(metadata["run_id"])
     host = next((entry["name"] for entry in snapshot.get("hosts", []) if entry["role"] == "controller"),
                 next((node["name"] for node in nodes if node.get("lab_role") == "controller"), platform.node()))
+    if args.legacy_hardware:
+        snapshot = legacy_hardware_evidence(host, nodes)
     workloads.update({"kafka": [host], "redis": [host]})
     implementation = str((metadata.get("kafka") or {}).get("implementation") or "apache-kafka")
     topology = str((metadata.get("kafka") or {}).get("topology") or "single")
@@ -336,7 +383,7 @@ def main() -> int:
             ],
         },
     }
-    if snapshot:
+    if "captured_at" in snapshot:
         metadata["environment_evidence"]["hardware_snapshot_at"] = snapshot["captured_at"]
     args.metadata.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return 0

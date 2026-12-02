@@ -13,6 +13,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import hardware_snapshot
+
 
 LAB_SCRIPT = Path(__file__).resolve().parents[1] / "scripts/lab.py"
 BOOTSTRAP_SCRIPT = Path(__file__).resolve().parents[1] / "scripts/bootstrap-host.sh"
@@ -256,6 +258,37 @@ nodes:
             with self.assertRaisesRegex(ValueError, "invalid link"):
                 refresh.handler(refresh)
             self.assertEqual(snapshot, json.loads(snapshot_file.read_text()))
+
+    def test_refresh_preserves_snapshot_if_ethtool_omits_carrier(self) -> None:
+        path = self.checkout_config()
+        with mock.patch.object(LAB, "prompt", side_effect=[
+            "worker-ssh", "operator", "192.0.2.11", "worker-node", "direct", "2000000",
+        ]):
+            topology = LAB.worker_candidate(LAB.load_config(path))
+        path.write_text(LAB.yaml.safe_dump(topology), encoding="utf-8")
+        snapshot_file = path.parent / LAB.SNAPSHOT_PATH
+        snapshot_file.parent.mkdir()
+        previous = b'{"version":1,"captured_at":"2026-12-01T10:00:00Z","hosts":[{"name":"controller","role":"controller"}]}\n'
+        snapshot_file.write_bytes(previous)
+        responses = [
+            '[{"dev":"eno1","prefsrc":"192.0.2.10"}]',
+            "Speed: 1000Mb/s\nDuplex: Full\nLink detected: yes\n",
+            '[{"dev":"eno2","prefsrc":"192.0.2.11"}]',
+            "Speed: 1000Mb/s\nDuplex: Full\n",
+        ]
+        with (
+            mock.patch.object(LAB.subprocess, "check_output", return_value="inactive\n"),
+            mock.patch.object(hardware_snapshot, "hardware_evidence"),
+            mock.patch.object(hardware_snapshot, "network_inventory"),
+            mock.patch.object(hardware_snapshot, "validate_worker_cpu"),
+            mock.patch.object(hardware_snapshot, "command_text", side_effect=responses) as probe,
+            redirect_stdout(io.StringIO()),
+        ):
+            args = LAB.parser().parse_args(["--config", str(path), "hardware", "refresh"])
+            with self.assertRaisesRegex(ValueError, "confirmed carrier"):
+                args.handler(args)
+            self.assertEqual(4, probe.call_count)
+        self.assertEqual(previous, snapshot_file.read_bytes())
 
     def test_lan_worker_clock_access_is_retained_by_controller_bootstrap(self) -> None:
         path = self.checkout_config()

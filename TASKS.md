@@ -7462,3 +7462,5 @@ _Date: 2026-12-02_
 Capture controller and worker hardware and link details during setup and explicit refresh. Preserve the snapshot used by each experiment and keep workload placement and runtime telemetry tied to the run.
 Validate the direct link and dedicated worker CPU policy at capture. Record live clock and CPU data through node-exporter and actual pod placement through Kubernetes, with no worker SSH during experiments.
 Passed 281 internal-lab and 167 shared tests. Verified the refresh CLI in temporary state and exercised the live clock and CPU query against an isolated Prometheus and node-exporter. The two-node OptiLab smoke remains pending.
+After review, export the clock and CPU time series for the target window, retry unresolved generator placement, and retain live hardware collection for installed v1 labs. Require both bounds of each pinned CPU policy and confirmed carrier at both ends of a direct link when saving a snapshot.
+Passed 284 internal-lab and 168 shared tests. Exported time series with changing worker values from an isolated Prometheus and verified both samples of all three metrics after extracting the evidence archive.
