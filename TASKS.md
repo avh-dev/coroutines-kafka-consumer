@@ -596,6 +596,7 @@
 | [INFRA-386](#infra-386) | Fix Kafka Thread Stats startup with the Maven Central agent. | DONE |
 | [INFRA-387](#infra-387) | Configure kubectl for the checkout lab operator. | DONE |
 | [INFRA-388](#infra-388) | Wait for Linux CPU policy changes during lab setup and runs. | IN_PROGRESS |
+| [INFRA-389](#infra-389) | Use registry image bindings during checkout target preparation. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7504,3 +7505,11 @@ _Date: 2026-12-02_
 
 Verify both CPU limits and the governor after the kernel applies the policy during acquisition and restoration.
 Keep the worker agent blocked if exact values do not settle, and report expected and actual policy values. Passed 287 internal-lab tests, including delayed and permanently mismatched readback.
+
+<a id="infra-389"></a>
+### INFRA-389 - Use registry bindings in checkout target preparation
+
+_Date: 2026-12-02_
+
+Use published image bindings on the checkout path and keep the import fingerprint check for installed v1 labs.
+Verified all five published digests in the OptiLab registry. Passed 288 internal-lab tests, including target preparation in checkout and v1 layouts.
