@@ -889,7 +889,7 @@ class DeploymentPlanTest(unittest.TestCase):
         resolved = resolve_experiment_definition(source, environment="aws")
         root = Path(self.temp.name) / "hourly-qualification"
         targets = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
-        ckc_target = next(target for target in targets if target.target.name == "ckc.hpa-1-12")
+        ckc_target = next(target for target in targets if target.target.name == "ckc.hpa-1-6")
         plan = yaml.safe_load(ckc_target.deployment_plan_path.read_text(encoding="utf-8"))
 
         self.assertEqual(
@@ -926,7 +926,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual("10000", load_env["CAULDRON_TELEMETRY_TPS_PER_PRODUCER"])
         scaler = next(item for item in manifests if item["kind"] == "ScaledObject")
         self.assertEqual(1, scaler["spec"]["minReplicaCount"])
-        self.assertEqual(12, scaler["spec"]["maxReplicaCount"])
+        self.assertEqual(6, scaler["spec"]["maxReplicaCount"])
         behavior = scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
         self.assertEqual(300, behavior["scaleDown"]["stabilizationWindowSeconds"])
         (thread_stats,) = scaler["spec"]["triggers"]

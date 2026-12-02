@@ -1225,7 +1225,7 @@ class AwsSessionTest(unittest.TestCase):
         self.assertEqual([{"name": "steady-state", "start_seconds": 1500, "duration_seconds": 600}], resolved.test.definition["load_test"]["measurement_windows"])
         self.assertEqual("kafka.m7g.xlarge", config["kafka"]["instance_type"])
         self.assertEqual(
-            ["spring-kafka.per-topic-keda-1-5", "ckc.hpa-1-12"],
+            ["spring-kafka.per-topic-keda-1-5", "ckc.hpa-1-6"],
             [target["name"] for target in config["targets"]],
         )
         spring, ckc = config["targets"]

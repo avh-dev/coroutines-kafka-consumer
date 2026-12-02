@@ -7543,6 +7543,7 @@ Keep CKC and the MSK configurations as before. Both the 97 AWS tests and 96 shar
 
 _Date: 2026-12-02_
 
-Use one KEDA Prometheus AverageValue trigger on deployment-wide Thread Stats CPU, excluding `native-jit`, with the same 85% of CPU request target and 1–12 replicas.
+Use one KEDA Prometheus AverageValue trigger on deployment-wide Thread Stats CPU, excluding `native-jit`, with a target of 85% of CPU request and 1–6 replicas.
 Average the summed 30-second CPU rates over one minute. Show the Thread Stats strategy in the comparison report.
-The archived AWS scrape has the `native-jit` group. Experiment validation and 481 unit tests passed. No workload was launched.
+Keep the five-minute scale-down stabilization window.
+The archived AWS scrape has the `native-jit` group. The autoscaling change passed 481 unit tests, and experiment validation and 99 tests passed after lowering the replica cap. No workload was launched.
