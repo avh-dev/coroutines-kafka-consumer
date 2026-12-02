@@ -147,6 +147,9 @@ fi
 if [[ "${NODE_ROLE}" == "server" ]]; then
   systemctl enable --now docker
 fi
+if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
+  python3 "$(dirname -- "${BASH_SOURCE[0]}")/configure-registry.py" "${NODE_IP}:5000"
+fi
 
 # E2E evidence compares a Kafka record timestamp created on the controller with
 # a terminal audit timestamp created by the application node. k3s does not
@@ -238,8 +241,10 @@ if [[ "${NODE_ROLE}" == "server" ]]; then
     echo "This host is already configured as a k3s agent; uninstall it before configuring a server." >&2
     exit 1
   fi
+  K3S_JUST_INSTALLED=false
   if ! command -v k3s >/dev/null 2>&1; then
     curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --disable traefik --disable servicelb --disable local-storage --disable metrics-server --write-kubeconfig-mode 600 --node-ip ${NODE_IP} --advertise-address ${NODE_IP} --node-name ${NODE_NAME} --node-label ckc.dev/role=controller" sh -
+    K3S_JUST_INSTALLED=true
   elif [[ "${K3S_NETWORK_CONFIG_CHANGED}" == "true" ]]; then
     systemctl enable k3s
     systemctl restart k3s
@@ -248,6 +253,11 @@ if [[ "${NODE_ROLE}" == "server" ]]; then
   fi
   timeout 120 bash -c 'until k3s kubectl get node "$1" >/dev/null 2>&1; do sleep 2; done' _ "${NODE_NAME}"
   k3s kubectl label node "${NODE_NAME}" ckc.dev/role=controller --overwrite
+  # On a fresh host k3s reads the registry config during its initial start.
+  if [[ "${CHECKOUT_CONTROLLER}" -eq 1 && "${K3S_JUST_INSTALLED}" == true &&
+        -f /etc/rancher/k3s/.registries.yaml.ckc-restart-pending ]]; then
+    unlink /etc/rancher/k3s/.registries.yaml.ckc-restart-pending
+  fi
 fi
 
 swapoff -a || true
@@ -289,7 +299,8 @@ NODE_ROLE=${NODE_ROLE}
 FLANNEL_INTERFACE=${FLANNEL_INTERFACE}
 EOF
 chmod 0644 /etc/ckc-lab/host.env
-cat > /usr/local/libexec/ckc-lab/import-k3s-images <<'EOF'
+if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
+  cat > /usr/local/libexec/ckc-lab/import-k3s-images <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 # shellcheck disable=SC1091
@@ -326,6 +337,7 @@ fi
 k3s ctr --namespace k8s.io images import "${archive}"
 EOF
 chmod 0755 /usr/local/libexec/ckc-lab/import-k3s-images
+fi
 cat > /usr/local/libexec/ckc-lab/cpu-performance-acquire <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -435,9 +447,15 @@ CPU_SUDO_COMMANDS=""
 if [[ "${NODE_ROLE}" == "server" ]]; then
   CPU_SUDO_COMMANDS=', /usr/local/libexec/ckc-lab/cpu-performance-acquire "", /usr/local/libexec/ckc-lab/cpu-performance-release ""'
 fi
-cat > /etc/sudoers.d/ckc-lab <<EOF
+if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
+  cat > /etc/sudoers.d/ckc-lab <<EOF
+${RUNTIME_USER} ALL=(root) NOPASSWD: /usr/local/libexec/ckc-lab/cpu-performance-acquire "", /usr/local/libexec/ckc-lab/cpu-performance-release ""
+EOF
+else
+  cat > /etc/sudoers.d/ckc-lab <<EOF
 ${RUNTIME_USER} ALL=(root) NOPASSWD: /usr/local/libexec/ckc-lab/import-k3s-images "", /usr/local/libexec/ckc-lab/import-k3s-images --check${CPU_SUDO_COMMANDS}
 EOF
+fi
 chmod 0440 /etc/sudoers.d/ckc-lab
 visudo -cf /etc/sudoers.d/ckc-lab >/dev/null
 

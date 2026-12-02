@@ -30,6 +30,7 @@ REPO_ROOT = SCRIPT_DIR.parents[3]
 sys.path.insert(0, str(SCRIPT_DIR.parent / "assets/helpers"))
 
 from experiment_test import validate_internal_lab_experiments
+from checkout_git import clean_head
 
 DEFAULT_CONFIG = REPO_ROOT / ".demo-infra/internal-lab/lab.yaml"
 BOOTSTRAP_SCRIPT = SCRIPT_DIR / "bootstrap-host.sh"
@@ -580,6 +581,8 @@ def install_telegram_environment(config: LabConfig, *, dry_run: bool) -> None:
 
 def up_command(args: argparse.Namespace) -> int:
     config = load_config(args.config.resolve())
+    if config.checkout and not args.dry_run:
+        clean_head(REPO_ROOT)
     environment_path = write_compatibility_environment(config)
     command = [str(UPDATE_SCRIPT)]
     if args.force_rebuild:
@@ -745,6 +748,8 @@ def print_managed_status(config: LabConfig, *, json_output: bool = False) -> int
 
 def experiment_start_command(args: argparse.Namespace) -> int:
     config = load_config(args.config.resolve())
+    if config.checkout and not args.dry_run:
+        clean_head(REPO_ROOT)
     experiments = [resolve_repository_experiment(value) for value in args.experiments]
     validate_internal_lab_experiments(experiments)
     invalid_env = next((value for value in args.env if not ENV_OVERRIDE_PATTERN.fullmatch(value)), None)
@@ -794,6 +799,8 @@ def experiment_stop_command(args: argparse.Namespace) -> int:
 
 
 def setup_command(args: argparse.Namespace) -> int:
+    if not args.dry_run and (not args.config.exists() or load_config(args.config.resolve()).checkout):
+        clean_head(REPO_ROOT)
     if not args.config.exists():
         init_args = argparse.Namespace(
             config=args.config, force=False, non_interactive=False, checkout=True, lab_address="",

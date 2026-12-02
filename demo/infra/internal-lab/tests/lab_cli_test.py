@@ -106,7 +106,8 @@ nodes:
 
     @mock.patch.object(LAB, "print_managed_status", return_value=0)
     @mock.patch.object(LAB.subprocess, "run")
-    def test_checkout_start_and_logs_use_local_entrypoints(self, run: mock.Mock, _status: mock.Mock) -> None:
+    @mock.patch.object(LAB, "clean_head")
+    def test_checkout_start_and_logs_use_local_entrypoints(self, _head: mock.Mock, run: mock.Mock, _status: mock.Mock) -> None:
         path = self.checkout_config()
         args = LAB.parser().parse_args([
             "--config", str(path), "experiment", "start", "smoke.yaml", "--no-update",
@@ -122,6 +123,24 @@ nodes:
         args = LAB.parser().parse_args(["--config", str(path), "experiment", "logs", "--follow"])
         args.handler(args)
         self.assertEqual(["tail", "-f", "-n", "100", str(path.parent / "logs/managed-experiment.log")], run.call_args.args[0])
+
+    def test_dirty_checkout_blocks_update_and_start_with_existing_images(self) -> None:
+        config = self.checkout_config()
+        repo = self.root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+        (repo / "changes.txt").touch()
+        with (
+            mock.patch.object(LAB, "REPO_ROOT", repo),
+            mock.patch.object(LAB, "write_compatibility_environment") as write_config,
+            mock.patch.object(LAB, "managed_command") as launch,
+        ):
+            for command in (["up"], ["experiment", "start", "--no-update", "smoke.yaml"]):
+                with self.subTest(command=command), self.assertRaisesRegex(ValueError, r"\?\? changes.txt"):
+                    args = LAB.parser().parse_args(["--config", str(config), *command])
+                    args.handler(args)
+        write_config.assert_not_called()
+        launch.assert_not_called()
 
     def test_loads_split_application_topology(self) -> None:
         config = LAB.load_config(self.write_config(topology="split-application"))

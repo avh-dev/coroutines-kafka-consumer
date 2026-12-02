@@ -341,6 +341,7 @@ REQUESTED_KAFKA_TOPOLOGY="${LAB_KAFKA_TOPOLOGY}"
 REQUESTED_KAFKA_TRANSPORT="${LAB_KAFKA_TRANSPORT}"
 # shellcheck disable=SC1090
 . "${LAB_ENV}"
+source "${LAB_ROOT}/libexec/lab-image-bindings.sh"
 export LAB_HOST LAB_NODE_IP LAB_ROOT LAB_TOPOLOGY
 export LAB_APPLICATION_LINK LAB_APPLICATION_HOST LAB_APPLICATION_TARGET
 export LAB_APPLICATION_NODE_SELECTOR LAB_CONTROLLER_NODE_SELECTOR
@@ -1707,9 +1708,11 @@ LOAD_RENDER_ARGS=(
   "${DEPLOYMENT_PLAN_PATH}"
   --output "${LOAD_TEST_MANIFEST}"
   --run-id "${RUN_ID}"
-  --application-image docker.io/ckc-perf/demo:latest
-  --stubs-image docker.io/ckc-perf/demo-stubs:latest
-  --load-test-image docker.io/ckc-perf/load-test:latest
+  --application-image "${LAB_IMAGE_APPLICATION}"
+  --stubs-image "${LAB_IMAGE_STUBS}"
+  --load-test-image "${LAB_IMAGE_LOAD_TEST}"
+  --kafka-network-exporter-image "${LAB_IMAGE_KAFKA_NETWORK_EXPORTER}"
+  --warmup-kafka-image "${LAB_IMAGE_WARMUP_KAFKA}"
   --kafka-bootstrap "${KAFKA_BOOTSTRAP_K8S}"
   --kafka-security-protocol "${KAFKA_SECURITY_PROTOCOL}"
   --redis-host ckc-external-redis.ckc-perf.svc.cluster.local
