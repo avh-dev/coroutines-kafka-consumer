@@ -10,6 +10,8 @@ from pathlib import Path
 
 import yaml
 
+from registry_images import SERVICES
+
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/update-lab.sh"
 TARGET_RUNNER = Path(__file__).resolve().parents[1] / "assets/libexec/run-target.sh"
@@ -70,6 +72,46 @@ class UpdateLabSyncTest(unittest.TestCase):
 
         self.assertIn('print(",".join(', prepare)
         self.assertIn('name="${application#*/}"', quiesce)
+
+    def test_prepare_uses_checkout_registry_without_legacy_import_fingerprint(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            (root / "config/lab.env").write_text("LAB_NODE_IP=192.0.2.10\n", encoding="utf-8")
+            (root / "libexec").symlink_to(PREPARE_TEST.parent, target_is_directory=True)
+            helpers = root / "helpers"
+            helpers.mkdir()
+            (helpers / "registry_images.py").symlink_to(PREPARE_TEST.parents[1] / "helpers/registry_images.py")
+            (helpers / "definition-env.py").touch()
+            (helpers / "run-chaos-steps.py").touch()
+            definition = root / "test.yaml"
+            definition.write_text("lab: {}\n", encoding="utf-8")
+            ledger = root / "state/images/builds.json"
+            ledger.parent.mkdir(parents=True)
+            reference = {"registry": "192.0.2.10:5000", "digest": "sha256:" + "a" * 64}
+            ledger.write_text(json.dumps({"current": {service: reference for service in SERVICES}}), encoding="utf-8")
+
+            def prepare() -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", str(PREPARE_TEST), str(definition), str(definition)],
+                    env={**os.environ, "LAB_ROOT": str(root)},
+                    text=True,
+                    capture_output=True,
+                )
+
+            legacy = prepare()
+            self.assertEqual(1, legacy.returncode)
+            self.assertIn("Required lab image has not been built and loaded", legacy.stderr)
+
+            (root / "config/kubeconfig").touch()
+            checkout = prepare()
+            self.assertEqual(1, checkout.returncode)
+            self.assertIn("A generated deployment plan is required", checkout.stderr)
+
+            ledger.unlink()
+            unpublished = prepare()
+            self.assertEqual(1, unpublished.returncode)
+            self.assertIn("No published digest for demo. Run lab up first.", unpublished.stderr)
 
     def test_target_runner_exports_topology_to_environment_evidence_collector(self) -> None:
         script = TARGET_RUNNER.read_text(encoding="utf-8")
