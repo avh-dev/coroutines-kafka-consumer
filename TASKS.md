@@ -591,7 +591,7 @@
 | [INFRA-381](#infra-381) | Build and publish changed internal-lab images to the local registry. | DONE |
 | [INFRA-382](#infra-382) | Record experiment and image provenance in internal-lab results. | DONE |
 | [INFRA-383](#infra-383) | Add a worker to an existing checkout lab through setup. | DONE |
-| [INFRA-384](#infra-384) | Capture hardware snapshots independently of experiment runs. | IN_PROGRESS |
+| [INFRA-384](#infra-384) | Capture hardware snapshots independently of experiment runs. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
