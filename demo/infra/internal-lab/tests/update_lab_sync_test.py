@@ -67,7 +67,10 @@ class UpdateLabSyncTest(unittest.TestCase):
         demo_build = (SCRIPT.parents[4] / "demo/ckc-demo/build.gradle.kts").read_text(encoding="utf-8")
 
         self.assertIn("resolve_thread_stats_agent", script)
-        self.assertIn(".m2/repository", script)
+        self.assertNotIn(".m2/repository", script)
+        self.assertNotIn("mavenLocal()", root_build)
+        self.assertIn("mavenCentral()", root_build)
+        self.assertIn("./gradlew --quiet stageThreadStatsAgent", script)
         self.assertNotIn("mvnw", script)
         self.assertNotIn("../thread-stats", script)
         self.assertIn('tasks.register<Sync>("stageThreadStatsAgent")', root_build)

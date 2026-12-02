@@ -17,6 +17,7 @@ NODE_NAME=""
 SERVER_ADDRESS=""
 K3S_TOKEN_FILE=""
 NETWORK_PEER_ADDRESS=""
+CHECKOUT_CONTROLLER=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -30,6 +31,7 @@ while [[ $# -gt 0 ]]; do
     --server-address) SERVER_ADDRESS="${2:?--server-address requires a value}"; shift 2 ;;
     --k3s-token-file) K3S_TOKEN_FILE="${2:?--k3s-token-file requires a value}"; shift 2 ;;
     --network-peer-address) NETWORK_PEER_ADDRESS="${2:?--network-peer-address requires a value}"; shift 2 ;;
+    --checkout-controller) CHECKOUT_CONTROLLER=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -76,7 +78,16 @@ if [[ "${NODE_ROLE}" == "agent" && ! -s "${K3S_TOKEN_FILE}" ]]; then
   echo "A readable k3s token file is required for an agent node." >&2
   exit 1
 fi
-if [[ "${#AUTHORIZED_KEY_FILES[@]}" -eq 0 ]]; then
+if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
+  if [[ "${NODE_ROLE}" != "server" || "${RUNTIME_USER}" == "root" ]] || ! id "${RUNTIME_USER}" >/dev/null 2>&1; then
+    echo "A checkout controller needs an existing non-root operator account." >&2
+    exit 1
+  fi
+  if [[ -f /etc/ckc-lab/host.env ]] && ! grep -Fxq "LAB_ROOT=${LAB_ROOT}" /etc/ckc-lab/host.env; then
+    echo "This host already has an internal lab with a different state directory." >&2
+    exit 1
+  fi
+elif [[ "${#AUTHORIZED_KEY_FILES[@]}" -eq 0 ]]; then
   echo "At least one --authorized-key-file is required." >&2
   exit 1
 fi
@@ -105,7 +116,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y \
   ca-certificates curl ethtool gnupg iproute2 iptables lsb-release \
-  linux-tools-common linux-tools-generic openssh-server chrony
+  linux-tools-common linux-tools-generic chrony
 
 if [[ "${NODE_ROLE}" == "server" ]]; then
   if ! command -v helm >/dev/null 2>&1; then
@@ -117,7 +128,7 @@ if [[ "${NODE_ROLE}" == "server" ]]; then
     install -m 0755 "${HELM_TMP_DIR}/linux-amd64/helm" /usr/local/bin/helm
     rm -rf "${HELM_TMP_DIR}"
   fi
-  apt-get install -y openjdk-21-jre-headless python3-yaml rsync tcpdump tshark libcap2-bin
+  apt-get install -y openjdk-21-jdk-headless python3-yaml rsync tcpdump tshark libcap2-bin
 fi
 
 if [[ "${NODE_ROLE}" == "server" ]] && ! command -v docker >/dev/null 2>&1; then
@@ -129,7 +140,10 @@ if [[ "${NODE_ROLE}" == "server" ]] && ! command -v docker >/dev/null 2>&1; then
   apt-get update
   apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 fi
-systemctl enable --now ssh
+if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
+  apt-get install -y openssh-server
+  systemctl enable --now ssh
+fi
 if [[ "${NODE_ROLE}" == "server" ]]; then
   systemctl enable --now docker
 fi
@@ -174,19 +188,25 @@ fi
 RUNTIME_HOME="$(getent passwd "${RUNTIME_USER}" | cut -d: -f6)"
 RUNTIME_GROUP="$(id -gn "${RUNTIME_USER}")"
 
-install -d -m 0700 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${RUNTIME_HOME}/.ssh"
-touch "${RUNTIME_HOME}/.ssh/authorized_keys"
-for authorized_key_file in "${AUTHORIZED_KEY_FILES[@]}"; do
-  while IFS= read -r authorized_key; do
-    [[ -z "${authorized_key}" ]] && continue
-    if ! grep -qxF "${authorized_key}" "${RUNTIME_HOME}/.ssh/authorized_keys"; then
-      printf '%s\n' "${authorized_key}" >> "${RUNTIME_HOME}/.ssh/authorized_keys"
-    fi
-  done < "${authorized_key_file}"
-done
-chown "${RUNTIME_USER}:${RUNTIME_GROUP}" "${RUNTIME_HOME}/.ssh/authorized_keys"
-chmod 0600 "${RUNTIME_HOME}/.ssh/authorized_keys"
-loginctl enable-linger "${RUNTIME_USER}" >/dev/null 2>&1 || true
+if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
+  install -d -m 0700 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${RUNTIME_HOME}/.ssh"
+  touch "${RUNTIME_HOME}/.ssh/authorized_keys"
+  for authorized_key_file in "${AUTHORIZED_KEY_FILES[@]}"; do
+    while IFS= read -r authorized_key; do
+      [[ -z "${authorized_key}" ]] && continue
+      if ! grep -qxF "${authorized_key}" "${RUNTIME_HOME}/.ssh/authorized_keys"; then
+        printf '%s\n' "${authorized_key}" >> "${RUNTIME_HOME}/.ssh/authorized_keys"
+      fi
+    done < "${authorized_key_file}"
+  done
+  chown "${RUNTIME_USER}:${RUNTIME_GROUP}" "${RUNTIME_HOME}/.ssh/authorized_keys"
+  chmod 0600 "${RUNTIME_HOME}/.ssh/authorized_keys"
+fi
+if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
+  loginctl enable-linger "${RUNTIME_USER}"
+else
+  loginctl enable-linger "${RUNTIME_USER}" >/dev/null 2>&1 || true
+fi
 
 K3S_NETWORK_CONFIG=/etc/rancher/k3s/config.yaml.d/20-ckc-lab-network.yaml
 K3S_NETWORK_CONFIG_CHANGED=false
@@ -236,19 +256,27 @@ if [[ -f /swap.img ]]; then
 fi
 
 install -d -m 0755 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${LAB_ROOT}"
-for directory in config docker grafana helpers k8s load-test-runtime notify results state thread-stats; do
+directories=(config docker grafana helpers load-test-runtime results state thread-stats)
+if [[ "${CHECKOUT_CONTROLLER}" -eq 0 ]]; then
+  directories+=(k8s notify)
+fi
+for directory in "${directories[@]}"; do
   install -d -m 0755 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${LAB_ROOT}/${directory}"
 done
 if [[ "${NODE_ROLE}" == "server" ]]; then
   install -d -m 0755 -o 65534 -g 65534 "${LAB_ROOT}/prometheus"
   install -d -m 0755 -o 10001 -g 10001 "${LAB_ROOT}/loki"
-  install -d -m 0700 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${RUNTIME_HOME}/.kube"
-  sed "s#https://127.0.0.1:6443#https://${NODE_IP}:6443#" /etc/rancher/k3s/k3s.yaml > "${RUNTIME_HOME}/.kube/config"
-  chown "${RUNTIME_USER}:${RUNTIME_GROUP}" "${RUNTIME_HOME}/.kube/config"
-  chmod 0600 "${RUNTIME_HOME}/.kube/config"
+  if [[ "${CHECKOUT_CONTROLLER}" -eq 1 ]]; then
+    install -m 0600 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" /etc/rancher/k3s/k3s.yaml "${LAB_ROOT}/config/kubeconfig"
+  else
+    install -d -m 0700 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" "${RUNTIME_HOME}/.kube"
+    sed "s#https://127.0.0.1:6443#https://${NODE_IP}:6443#" /etc/rancher/k3s/k3s.yaml > "${RUNTIME_HOME}/.kube/config"
+    chown "${RUNTIME_USER}:${RUNTIME_GROUP}" "${RUNTIME_HOME}/.kube/config"
+    chmod 0600 "${RUNTIME_HOME}/.kube/config"
+  fi
   timeout 120 bash -c 'until test -s /var/lib/rancher/k3s/server/node-token; do sleep 2; done'
   install -m 0600 -o "${RUNTIME_USER}" -g "${RUNTIME_GROUP}" /var/lib/rancher/k3s/server/node-token "${LAB_ROOT}/config/k3s-join-token"
-  if [[ ! -f "${RUNTIME_HOME}/.ssh/id_ed25519" ]]; then
+  if [[ "${CHECKOUT_CONTROLLER}" -eq 0 && ! -f "${RUNTIME_HOME}/.ssh/id_ed25519" ]]; then
     runuser -u "${RUNTIME_USER}" -- ssh-keygen -q -t ed25519 -N '' -f "${RUNTIME_HOME}/.ssh/id_ed25519"
   fi
 fi

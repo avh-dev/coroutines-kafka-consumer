@@ -6,7 +6,7 @@ After=default.target
 Type=exec
 WorkingDirectory=@LAB_ROOT@
 Environment=LAB_ROOT=@LAB_ROOT@
-Environment=KUBECONFIG=%h/.kube/config
+Environment=KUBECONFIG=@KUBECONFIG@
 ExecStart=@LAB_ROOT@/libexec/experiment-service.py run
 ExecStopPost=-@LAB_ROOT@/libexec/quiesce-application.sh --timeout-seconds 30
 ExecStopPost=@LAB_ROOT@/libexec/experiment-service.py finalize
