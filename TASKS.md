@@ -7433,3 +7433,5 @@ Record the checkout revision and resolved definitions for each accepted experime
 Reject queued work when the checkout revision changes before launch, and preserve the accepted source and definitions with the result.
 Observe Kubernetes image IDs throughout each target and associate the recorded workload images with their published builds. Render experiment and build commits in the shared report and retain full identities in the evidence archive.
 Passed 274 internal-lab and 167 shared tests. On an isolated k3s node, verified that the observer recorded the same digest from a running pod that the registry published. OptiLab smoke acceptance remains pending.
+After review, include already-running shared stubs in Kubernetes image provenance. Preserve the runner's early checkout rejection in queue status with the expected and actual SHA.
+Passed 276 internal-lab and 167 shared tests. On an isolated k3s node, verified that initial collection captured the image ID of a pod already running with the shared stubs labels.

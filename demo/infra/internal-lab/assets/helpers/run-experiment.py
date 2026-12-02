@@ -1492,13 +1492,20 @@ def run_main() -> int:
     global TARGET_PROCESS_ACTIVE, EXPERIMENT_LOCK, PROGRESS_WRITER
     FAILURE_NOTIFICATION_CONTEXT.clear()
     TARGET_PROCESS_ACTIVE = False
+    PROGRESS_WRITER = None
     lifecycle_started = time.monotonic()
     STOP_REQUESTED.clear()
     signal.signal(signal.SIGINT, request_managed_stop)
     signal.signal(signal.SIGTERM, request_managed_stop)
     args = parse_args()
     lab_root = Path(args.lab_root)
+    progress_path = Path(os.environ.get("EXPERIMENT_PROGRESS_FILE", lab_root / "state/experiment/progress.json"))
     EXPERIMENT_LOCK = acquire_experiment_lock(lab_root)
+    PROGRESS_WRITER = ProgressWriter(progress_path, ", ".join(Path(value).stem for value in args.experiments))
+    accepted_path = getattr(args, "accepted_request", None)
+    if accepted_path is not None:
+        accepted = json.loads(accepted_path.read_text(encoding="utf-8"))["accepted_checkout"]
+        verify_revision(lab_root, accepted["revision"])
     check_checkout_launch(lab_root)
     experiment_dir = Path(args.experiment_dir)
     result_root = Path(args.result_dir)
@@ -1515,11 +1522,7 @@ def run_main() -> int:
     else:
         raise ValueError("experiment is required without interactive input")
 
-    accepted_path = getattr(args, "accepted_request", None)
-    if accepted_path is not None:
-        accepted = json.loads(accepted_path.read_text(encoding="utf-8"))["accepted_checkout"]
-        verify_revision(lab_root, accepted["revision"])
-    else:
+    if accepted_path is None:
         accepted = accept_checkout(lab_root, selected)
 
     cli_env = env_overrides(args.env)
@@ -1536,7 +1539,7 @@ def run_main() -> int:
     experiment_set_id = log_dir.name
     experiment_names = ", ".join(path.stem for path in selected)
     PROGRESS_WRITER = ProgressWriter(
-        Path(os.environ.get("EXPERIMENT_PROGRESS_FILE", lab_root / "state/experiment/progress.json")),
+        progress_path,
         experiment_names,
         experiment_set_id=experiment_set_id,
     )

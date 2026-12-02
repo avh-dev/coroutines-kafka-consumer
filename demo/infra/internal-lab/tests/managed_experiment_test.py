@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -87,8 +88,7 @@ class ManagedExperimentTest(unittest.TestCase):
         self.assertIn("KillMode=mixed", unit)
         self.assertIn("StandardOutput=append:@LAB_ROOT@/logs/managed-experiment.log", unit)
 
-    @mock.patch.object(MANAGED, "systemctl", return_value="inactive")
-    def test_checkout_queue_pins_resolved_definition_and_rejects_a_new_commit(self, _systemctl) -> None:
+    def submit_checkout(self) -> tuple[list[str], str]:
         catalog = self.root / "experiments"
         subprocess.run(["git", "init", "-q", str(catalog)], check=True)
         git = ["git", "-C", str(catalog), "-c", "user.name=Unit Test", "-c", "user.email=unit@example.com"]
@@ -97,8 +97,15 @@ class ManagedExperimentTest(unittest.TestCase):
         sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
         (self.root / "config").mkdir()
         (self.root / "config/kubeconfig").touch()
-        with mock.patch("run_provenance.check_checkout_launch"):
+        with (
+            mock.patch("run_provenance.check_checkout_launch"),
+            mock.patch.object(MANAGED, "systemctl", return_value="inactive"),
+        ):
             self.manager.start({"experiments": [path.name for path in self.paths]})
+        return git, sha
+
+    def test_checkout_queue_pins_resolved_definition_and_rejects_a_new_commit(self) -> None:
+        git, sha = self.submit_checkout()
         accepted = MANAGED.load_document(self.manager.request_path)["accepted_checkout"]
         self.assertEqual(sha, accepted["revision"]["sha"])
         self.assertTrue(accepted["revision"]["branch"])
@@ -115,6 +122,44 @@ class ManagedExperimentTest(unittest.TestCase):
         self.assertIn("Checkout changed after submission", self.queue()["error"])
         self.assertIn(sha, self.queue()["error"])
         self.assertFalse(any("run-experiment.sh" in str(call) for call in popen.call_args_list))
+
+    def test_runner_reports_head_change_after_queue_service_check(self) -> None:
+        git, accepted_sha = self.submit_checkout()
+        (self.root / "bin").mkdir()
+        (self.root / "bin/run-experiment.sh").symlink_to(ROOT / "assets/bin/run-experiment.sh")
+        wrapper = self.root / "bin/with-docker-group.sh"
+        wrapper.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
+        wrapper.chmod(0o755)
+        real_popen = subprocess.Popen
+        actual_sha = None
+
+        def launch(command, **kwargs):
+            nonlocal actual_sha
+            if command[0] == str(wrapper):
+                # The manager has already checked HEAD. Change it before the runner starts.
+                self.paths[0].unlink()
+                subprocess.run([*git, "add", "-u"], check=True)
+                subprocess.run([*git, "commit", "-qm", "remove the queued experiment"], check=True)
+                actual_sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+                kwargs["stdout"] = subprocess.DEVNULL
+                kwargs["stderr"] = subprocess.DEVNULL
+            return real_popen(command, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, {"LAB_ROOT": str(self.root)}),
+            mock.patch.object(MANAGED.subprocess, "Popen", side_effect=launch),
+        ):
+            self.assertEqual(1, self.manager.run())
+
+        with mock.patch.object(MANAGED, "systemctl", return_value="Result=exit-code"):
+            _, request, progress = self.manager.snapshot()
+        queue = request["queue"]
+        self.assertEqual("failed", queue["status"])
+        self.assertEqual("failed", queue["experiments"][0]["status"])
+        self.assertEqual(queue["error"], progress["details"]["error"])
+        self.assertIsNotNone(actual_sha)
+        self.assertIn(f"expected {accepted_sha}, found {actual_sha}", queue["error"])
+        self.assertFalse((self.root / "results").exists())
 
     @mock.patch.object(MANAGED, "systemctl")
     def test_start_validates_installed_files_and_starts_the_unit_once(self, systemctl: mock.Mock) -> None:

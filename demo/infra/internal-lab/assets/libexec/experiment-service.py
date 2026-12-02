@@ -256,7 +256,10 @@ class ManagedExperiment:
                 entry = queue["experiments"][index - 1]
                 cancelled = self.stop_requested or queue["status"] == "cancelling"
                 progress = load_document(self.progress_path)
-                cpu_restoration = (progress.get("details") or {}).get("cpu_restoration")
+                details = progress.get("details") or {}
+                if exit_code and progress.get("status") == "failed" and details.get("error"):
+                    queue["error"] = details["error"]
+                cpu_restoration = details.get("cpu_restoration")
                 if cpu_restoration:
                     queue["cpu_restoration"] = cpu_restoration
                 restoration_status = (cpu_restoration or {}).get("status")

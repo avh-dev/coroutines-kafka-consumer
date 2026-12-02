@@ -392,6 +392,25 @@ nodes:
         self.assertEqual(4, document["progress"]["target"]["index"])
 
     @mock.patch.object(LAB, "managed_unit_properties")
+    def test_status_shows_checkout_rejection_in_both_formats(self, properties: mock.Mock) -> None:
+        config = LAB.load_config(self.write_config())
+        error = f"Checkout changed after submission (expected {'a' * 40}, found {'b' * 40}). Submit the experiment again."
+        properties.return_value = (
+            {"ActiveState": "failed", "SubState": "failed", "Result": "exit-code"},
+            {"queue": {
+                "status": "failed", "current_index": None, "exit_code": 1, "error": error,
+                "experiments": [{"experiment": "smoke.yaml", "status": "failed", "exit_code": 1}],
+            }},
+            {"status": "failed", "details": {"error": error}},
+        )
+        with redirect_stdout(io.StringIO()) as output:
+            LAB.print_managed_status(config)
+        self.assertIn(error, output.getvalue())
+        with redirect_stdout(io.StringIO()) as output:
+            LAB.print_managed_status(config, json_output=True)
+        self.assertEqual(error, json.loads(output.getvalue())["queue"]["error"])
+
+    @mock.patch.object(LAB, "managed_unit_properties")
     def test_service_cleanup_failure_overrides_queue_success(self, properties: mock.Mock) -> None:
         config = LAB.load_config(self.write_config())
         completed = {"experiment": "smoke.yaml", "status": "succeeded", "exit_code": 0, "run_id": "run"}

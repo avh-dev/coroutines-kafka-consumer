@@ -32,7 +32,7 @@ def image_observations(pod: dict):
 
 def observe(run_id: str, output: Path, *, ready: Path | None = None) -> None:
     endpoint = "/api/v1/namespaces/ckc-perf/pods?"
-    selector = f"ckc.dev/test-run-id={run_id}"
+    selector = f"ckc.dev/test-run-id in ({run_id},shared)"
     def list_pods():
         return json.loads(subprocess.check_output(
             ["kubectl", "--request-timeout=10s", "get", "--raw", endpoint + urlencode({"labelSelector": selector})],
@@ -42,6 +42,9 @@ def observe(run_id: str, output: Path, *, ready: Path | None = None) -> None:
     seen = set()
     with output.open("a", encoding="utf-8", buffering=1) as stream:
         def append(pod: dict) -> None:
+            labels = pod["metadata"].get("labels", {})
+            if labels.get("ckc.dev/test-run-id") != run_id and labels.get("ckc.dev/component") != "stubs":
+                return
             for entry in image_observations(pod):
                 record = json.dumps(entry, sort_keys=True)
                 if record not in seen:
