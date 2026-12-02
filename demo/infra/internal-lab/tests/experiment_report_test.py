@@ -2230,6 +2230,37 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertNotIn("All shown components share this physical host", svg)
             self.assertIn("direct 1 Gbit/s full-duplex Ethernet link", markdown)
 
+    def test_report_shows_snapshot_date_and_observed_generator_on_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            metadata_path = root / "results/runs/run-a/run-metadata.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            environment = metadata["environment_evidence"]
+            environment.update({
+                "provider": "bare metal",
+                "cluster_name": "controller",
+                "hardware_snapshot_at": "2026-12-01T10:00:00Z",
+                "hosts": [{"name": "controller"}, {"name": "worker"}],
+                "workloads": {
+                    "application": ["controller"], "stubs": ["controller"], "producer": ["worker"],
+                    "kafka": ["controller"], "redis": ["controller"],
+                },
+            })
+            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+            with patch(
+                "experiment_report.analyze.collect_standard_measurements",
+                return_value={name: None for name in STANDARD_MEASUREMENTS},
+            ):
+                report, *_ = generate_experiment_reports(summary_path, root / "lab")
+            markdown = report.read_text(encoding="utf-8")
+            self.assertIn("Hardware snapshot from `2026-12-01T10:00:00Z`", markdown)
+            self.assertIn("Application on controller · stubs on controller · load generator on worker", markdown)
+            svg = (report.parent / "environment-topology.svg").read_text(encoding="utf-8")
+            self.assertIn("Load generator", svg)
+            self.assertIn("worker", svg)
+            self.assertNotIn("Resolved single-host environment", svg)
+
     def test_warmup_kafka_topology_uses_selected_targets_and_broker_placement(self) -> None:
         environment = {
             "cluster_name": "optilab",

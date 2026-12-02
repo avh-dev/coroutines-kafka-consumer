@@ -1005,8 +1005,8 @@ def resolved_environment_topologies(
             placement = ("aws-shared-topology",)
         else:
             workloads = environment.get("workloads") if isinstance(environment.get("workloads"), dict) else {}
-            application_nodes = workloads.get("application") if isinstance(workloads, dict) else []
-            placement = tuple(sorted(str(node) for node in application_nodes or []))
+            roles = ("application", "stubs", "producer", "warmup_kafka") if environment.get("hardware_snapshot_at") else ("application",)
+            placement = tuple(f"{role}={node}" for role in roles for node in sorted(map(str, workloads.get(role) or [])))
         topology = by_placement.get(placement)
         if topology is None:
             topology = {"targets": [], "environment": environment}

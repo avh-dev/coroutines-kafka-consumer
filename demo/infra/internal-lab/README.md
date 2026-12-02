@@ -93,6 +93,22 @@ to restore the images, then retry `lab setup`. While worker setup is pending,
 `lab up` only publishes images and experiments cannot start. The controller's
 volumes and earlier results stay in place.
 
+### Refresh the hardware snapshot
+
+`lab setup` records dated hardware, network interfaces and routes, and Ethernet
+link speed and duplex. Run `lab hardware refresh` after replacing a cable or
+interface or changing a route. In a split lab, the refresh connects to the
+worker over SSH and checks the configured link. If the check fails, the last
+valid snapshot stays available.
+
+An experiment uses a copy of `config/hardware-snapshot.json` in its results and
+evidence bundle. The report shows its capture date and the Kubernetes pod
+placement observed for the run. Node-exporter records clock synchronization
+and CPU limits during the run, and the experiment continues to collect live
+network and workload metrics. An experiment can run with worker SSH unavailable.
+For an existing checkout lab without a snapshot, run `lab hardware refresh`
+once before the next experiment.
+
 ### Existing installed labs
 
 The existing version-1 configuration continues to use its installed root and

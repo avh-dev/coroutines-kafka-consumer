@@ -195,6 +195,8 @@ class CanonicalFinalizerTest(unittest.TestCase):
             )
             accepted = {"revision": {"sha": "b" * 40}, "definitions": {"smoke.yaml": {"experiment": {"name": "smoke"}}}}
             (result / "accepted-checkout.json").write_text(json.dumps(accepted), encoding="utf-8")
+            snapshot = {"captured_at": "2026-12-01T10:00:00Z", "hosts": [{"name": "controller"}]}
+            (result / "hardware-snapshot.json").write_text(json.dumps(snapshot), encoding="utf-8")
             output = root / "final"
 
             artifacts = finalize(
@@ -254,6 +256,8 @@ class CanonicalFinalizerTest(unittest.TestCase):
                 resolved = archive.extractfile(f"{identity}/deployment/resolved-experiment.yaml").read().decode()
                 archived_checkout = archive.extractfile(f"{identity}/deployment/accepted-checkout.json")
                 self.assertEqual(accepted, json.load(archived_checkout))
+                archived_snapshot = archive.extractfile(f"{identity}/deployment/hardware-snapshot.json")
+                self.assertEqual(snapshot, json.load(archived_snapshot))
                 archived_run = archive.extractfile(f"{identity}/deployment/targets/run-a/definition/run-metadata.json")
                 self.assertEqual(run_metadata, json.load(archived_run))
                 restore_compose = archive.extractfile(

@@ -1014,6 +1014,18 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                 "EKS runs the measured application, load generator, HTTP stubs, data services, and telemetry "
                 "collectors, while the runner EC2 instance stores metrics, logs, dashboards, and the audit stream."
             )
+        elif environment.get("hardware_snapshot_at"):
+            environment_block.append(f"Hardware snapshot from `{escaped(str(environment['hardware_snapshot_at']))}`.")
+            placement = [
+                f"{label} on {', '.join(escaped(str(node)) for node in workloads[role])}"
+                for role, label in (("application", "Application"), ("stubs", "stubs"), ("producer", "load generator"),
+                                    ("warmup_kafka", "warm-up Kafka"))
+                if workloads.get(role)
+            ]
+            if placement:
+                environment_block.append("Pod placement for this run · " + " · ".join(placement))
+            if environment.get("inter_host_link"):
+                environment_block.append(inter_host_link_description(environment))
         elif split_internal_lab:
             environment_block.append(
                 "The controller runs orchestration, load generation, dependencies, and observability; "

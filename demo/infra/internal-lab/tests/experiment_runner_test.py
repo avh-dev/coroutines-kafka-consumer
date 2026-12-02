@@ -49,6 +49,50 @@ class ExperimentRunnerTest(unittest.TestCase):
             self.assertEqual("20261122T000000Z-2", second.name)
             self.assertEqual("first result", (first / "summary.json").read_text(encoding="utf-8"))
 
+    def test_runner_copies_hardware_snapshot_before_the_first_target(self) -> None:
+        class TargetStarted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / RUNNER.SNAPSHOT_PATH
+            source.parent.mkdir()
+            original = b'{"version":1,"captured_at":"2026-12-01T10:00:00Z","hosts":[{"name":"lab"}]}\n'
+            source.write_bytes(original)
+            experiment = root / "smoke.yaml"
+            accepted = {"revision": {"sha": "a" * 40}, "definitions": {experiment.name: {}}}
+            arguments = argparse.Namespace(
+                lab_root=str(root), experiment_dir=str(root), result_dir=str(root / "results"),
+                experiments=[experiment.name], all=False, env=[], notify_hook="",
+            )
+
+            def start_target(*_args):
+                copy = RUNNER.FAILURE_NOTIFICATION_CONTEXT["hardware_snapshot"]
+                self.assertEqual(root / "results", copy.parent.parent)
+                self.assertEqual(original, copy.read_bytes())
+                source.write_text("refreshed", encoding="utf-8")
+                self.assertEqual(original, copy.read_bytes())
+                raise TargetStarted
+
+            with (
+                patch.object(RUNNER, "parse_args", return_value=arguments),
+                patch.object(RUNNER.signal, "signal"),
+                patch.object(RUNNER, "EXPERIMENT_LOCK", None),
+                patch.object(RUNNER, "FAILURE_NOTIFICATION_CONTEXT", {}),
+                patch.object(RUNNER, "PROGRESS_WRITER", None),
+                patch.object(RUNNER, "check_checkout_launch"),
+                patch.object(RUNNER, "resolve_experiment", return_value=experiment),
+                patch.object(RUNNER, "accept_checkout", return_value=accepted),
+                patch.object(RUNNER, "selected_experiment_env", return_value={}),
+                patch.object(RUNNER, "read_ledger", return_value={"current": {}}),
+                patch.object(RUNNER, "run_experiment", side_effect=start_target),
+            ):
+                try:
+                    with self.assertRaises(TargetStarted):
+                        RUNNER.run_main()
+                finally:
+                    RUNNER.EXPERIMENT_LOCK.close()
+
     def test_jvm_options_starting_with_a_dash_use_equals_form(self) -> None:
         expected = ["--demo-java-tool-options=-XX:+UseSerialGC -Xmx768m"]
 

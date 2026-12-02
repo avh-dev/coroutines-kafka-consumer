@@ -591,6 +591,7 @@
 | [INFRA-381](#infra-381) | Build and publish changed internal-lab images to the local registry. | DONE |
 | [INFRA-382](#infra-382) | Record experiment and image provenance in internal-lab results. | DONE |
 | [INFRA-383](#infra-383) | Add a worker to an existing checkout lab through setup. | DONE |
+| [INFRA-384](#infra-384) | Capture hardware snapshots independently of experiment runs. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7452,3 +7453,12 @@ Passed 280 internal-lab and 167 shared tests. On an isolated two-node k3s cluste
 After review, preserve LAN worker access in chrony on controller bootstrap and pin the worker installer to the controller's k3s release. Allow lab up to repair registry images during pending setup, while continuing to block experiment starts.
 Passed 282 internal-lab tests. Verified the LAN bootstrap and installer arguments with service stubs in Ubuntu. Deleted a manifest from a temporary registry and verified that lab up republished only the missing image and lab setup resumed with the saved request.
 After the second review, retry the controller's pending Flannel restart before asking the API for the k3s version. Passed 283 internal-lab and 167 shared tests. Reproduced a failed restart and successful retry with stubbed systemd in Ubuntu.
+
+<a id="infra-384"></a>
+### INFRA-384 - Capture internal-lab hardware outside experiment runs
+
+_Date: 2026-12-02_
+
+Capture controller and worker hardware and link details during setup and explicit refresh. Preserve the snapshot used by each experiment and keep workload placement and runtime telemetry tied to the run.
+Validate the direct link and dedicated worker CPU policy at capture. Record live clock and CPU data through node-exporter and actual pod placement through Kubernetes, with no worker SSH during experiments.
+Passed 281 internal-lab and 167 shared tests. Verified the refresh CLI in temporary state and exercised the live clock and CPU query against an isolated Prometheus and node-exporter. The two-node OptiLab smoke remains pending.

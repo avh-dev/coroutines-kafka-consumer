@@ -133,6 +133,7 @@ nodes:
             mock.patch.object(LAB, "run") as run,
             mock.patch.object(LAB, "bootstrap_node") as bootstrap,
             mock.patch.object(LAB, "verify_worker_registry", side_effect=[ValueError("pull failed"), None]) as verify,
+            mock.patch.object(LAB, "save_hardware_snapshot") as hardware,
             redirect_stdout(io.StringIO()) as output,
         ):
             start = LAB.parser().parse_args(command)
@@ -142,6 +143,7 @@ nodes:
             pending = path.with_name(LAB.PENDING_WORKER_CONFIG)
             saved_request = pending.read_bytes()
             self.assertFalse((root / "config/lab.env").exists())
+            hardware.assert_not_called()
 
             resume = LAB.parser().parse_args(["--config", str(path), "setup"])
             with self.assertRaisesRegex(ValueError, "Run 'lab up' and then retry 'lab setup'"):
@@ -165,6 +167,8 @@ nodes:
             self.assertEqual(version, bootstrap.call_args.kwargs["k3s_version"])
             self.assertEqual(2, bootstrap.call_count)
             self.assertEqual(2, capture.call_count)
+            hardware.assert_called_once()
+            self.assertTrue(hardware.call_args.args[0].split)
             update.assert_called_once()
             self.assertTrue(all(call.args[0][2].endswith("configure-controller-peer.sh") for call in run.call_args_list))
         config = LAB.load_config(path)
@@ -218,6 +222,7 @@ nodes:
             mock.patch.object(LAB, "capture", side_effect=kubectl_version) as capture,
             mock.patch.object(LAB, "bootstrap_node") as bootstrap,
             mock.patch.object(LAB, "verify_worker_registry") as verify,
+            mock.patch.object(LAB, "save_hardware_snapshot"),
             redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(0, LAB.main(["--config", str(path), "setup"]))
@@ -229,6 +234,28 @@ nodes:
             verify.assert_called_once()
         self.assertFalse(pending.exists())
         self.assertTrue(LAB.load_config(path).split)
+
+    def test_setup_writes_hardware_snapshot_and_failed_refresh_preserves_it(self) -> None:
+        path = self.checkout_config()
+        snapshot_file = path.parent / LAB.SNAPSHOT_PATH
+        snapshot = {"version": 1, "captured_at": "2026-12-01T10:00:00Z", "hosts": [{"name": "controller"}]}
+        with (
+            mock.patch.object(LAB, "clean_head"),
+            mock.patch.object(LAB, "bootstrap_command") as bootstrap,
+            mock.patch.object(LAB, "up_command", return_value=0) as up,
+            mock.patch.object(LAB.subprocess, "check_output", return_value="inactive\n"),
+            mock.patch.object(LAB, "collect_hardware_snapshot", side_effect=[snapshot, ValueError("invalid link")]),
+            redirect_stdout(io.StringIO()),
+        ):
+            setup = LAB.parser().parse_args(["--config", str(path), "setup"])
+            self.assertEqual(0, setup.handler(setup))
+            bootstrap.assert_called_once()
+            up.assert_called_once()
+            self.assertEqual(snapshot, json.loads(snapshot_file.read_text()))
+            refresh = LAB.parser().parse_args(["--config", str(path), "hardware", "refresh"])
+            with self.assertRaisesRegex(ValueError, "invalid link"):
+                refresh.handler(refresh)
+            self.assertEqual(snapshot, json.loads(snapshot_file.read_text()))
 
     def test_lan_worker_clock_access_is_retained_by_controller_bootstrap(self) -> None:
         path = self.checkout_config()
