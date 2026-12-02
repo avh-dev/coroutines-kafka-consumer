@@ -7405,3 +7405,5 @@ Start the user service locally without an operator SSH key. Route the shared run
 Resolve Thread Stats 0.1.0 from Maven Central for the demo starter and Kafka agent. Built the demo and verified the downloaded artifacts with empty Gradle and Maven caches.
 Passed 262 internal-lab, 167 shared-infrastructure, and 121 demo unit tests. Verified local startup, live YAML lookup, and status and log retrieval with a temporary user service and stubbed workload.
 Clean Ubuntu bootstrap and the live smoke experiment remain pending.
+After review, install ACL tooling on the controller, resolve shared Python imports through checkout links, bind-mount Grafana provider directories directly, and invoke the Telegram sender with Python.
+Passed 265 internal-lab tests. Verified Kafka TLS preparation from a clean Ubuntu container, the provisioned dashboard through the Grafana API, and result export through checkout links with an empty PYTHONPATH.

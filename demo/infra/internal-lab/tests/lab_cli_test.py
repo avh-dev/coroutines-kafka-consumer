@@ -209,6 +209,7 @@ nodes:
     def test_bootstrap_imports_images_into_the_cri_namespace(self) -> None:
         script = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
 
+        self.assertIn("apt-get install -y acl openjdk-21-jdk-headless", script)
         self.assertIn('k3s ctr --namespace k8s.io images import "${archive}"', script)
         self.assertNotIn("cpupower frequency-set", script)
         self.assertNotIn("intel_pstate/no_turbo", script)

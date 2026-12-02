@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +22,28 @@ SPEC.loader.exec_module(NOTIFY)
 
 
 class NotifyTelegramTest(unittest.TestCase):
+    def test_checkout_shell_invokes_nonexecutable_telegram_sender(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            (root / "config/telegram.env").touch()
+            (root / "notify").mkdir()
+            sender = root / "notify/notify-telegram.py"
+            sender.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+            sender.chmod(0o644)
+            # Keep the enqueue wrapper from contacting the actual user service.
+            systemctl = root / "systemctl"
+            systemctl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            systemctl.chmod(0o755)
+            environment = {**os.environ, "LAB_ROOT": str(root), "PATH": f"{root}:{os.environ['PATH']}"}
+            wrapper = SCRIPT.with_name("notify.sh")
+            for args, expected in ((["target_started", "event.json"], ["enqueue", "target_started", "event.json"]),
+                                   (["--drain"], ["drain"])):
+                with self.subTest(args=args):
+                    result = subprocess.run([str(wrapper), *args], env=environment, capture_output=True, text=True)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(expected, json.loads(result.stdout))
+
     def test_outbox_delivers_persisted_messages_in_order(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "outbox"

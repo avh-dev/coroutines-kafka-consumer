@@ -8,6 +8,10 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from checkout_imports import add_shared_import_path
+
+add_shared_import_path()
+
 from result_bundle import collect, finalize, prepare
 
 

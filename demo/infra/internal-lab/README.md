@@ -717,6 +717,14 @@ After shared orchestration, reporting, dashboard, audit, or bundle changes:
 6. verify Kafka exporter metrics and inspect the generated report;
 7. open the produced evidence through the shared offline restore kit.
 
+After setup, query Grafana for the provisioned dashboard using the lab's admin
+password. Check that the response shows `dashboard.title` as `CKC Overview`
+and `meta.provisioned` as `true`.
+
+```bash
+curl -fsS --user admin http://127.0.0.1:3000/api/dashboards/uid/ckc-overview
+```
+
 To prepare a smoke run without launching it as an installation check:
 
 ```bash

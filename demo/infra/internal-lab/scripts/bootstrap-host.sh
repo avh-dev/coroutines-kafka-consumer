@@ -128,7 +128,7 @@ if [[ "${NODE_ROLE}" == "server" ]]; then
     install -m 0755 "${HELM_TMP_DIR}/linux-amd64/helm" /usr/local/bin/helm
     rm -rf "${HELM_TMP_DIR}"
   fi
-  apt-get install -y openjdk-21-jdk-headless python3-yaml rsync tcpdump tshark libcap2-bin
+  apt-get install -y acl openjdk-21-jdk-headless python3-yaml rsync tcpdump tshark libcap2-bin
 fi
 
 if [[ "${NODE_ROLE}" == "server" ]] && ! command -v docker >/dev/null 2>&1; then

@@ -611,7 +611,8 @@ if [[ "${FORCE_REBUILD}" -eq 1 ]] ||
     "${LAB_ROOT}/helpers/pcap/analyze-pcap.py" \
     "${LAB_ROOT}/experiments/telemetry-fairness-profile-comparison.yaml" \
     "${LAB_ROOT}/experiments/spring-kafka-thread-stats-progression.yaml" \
-    "${LAB_ROOT}/grafana/dashboards/ckc-overview.json"; then
+    "${LAB_ROOT}/grafana/dashboards/ckc-overview.json" \
+    "${LAB_ROOT}/grafana/provisioning/dashboards/ckc.yml"; then
   RUNTIME_TEST_ASSETS_CHANGED=1
 fi
 if [[ "${FORCE_REBUILD}" -eq 1 || "${REMOTE_REDIS_ADDRESS}" != "${LAB_REDIS_ADDRESS}" ]] ||
