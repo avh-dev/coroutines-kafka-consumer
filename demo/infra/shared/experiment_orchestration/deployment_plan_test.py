@@ -985,7 +985,10 @@ class DeploymentPlanTest(unittest.TestCase):
             if item["kind"] == "Deployment" and item["metadata"]["name"] == "ckc-demo"
         )
         container = application["spec"]["template"]["spec"]["containers"][0]
-        self.assertIn({"name": "TRAFFIC_WARMUP_MAX_INFLIGHT_DELEGATIONS", "value": "100"}, container["env"])
+        env = {entry["name"]: entry["value"] for entry in container["env"] if "value" in entry}
+        self.assertEqual("300", env["TRAFFIC_WARMUP_MAX_INFLIGHT_DELEGATIONS"])
+        for topic in ("ORDER", "BATCH", "TELEMETRY"):
+            self.assertEqual("500", env[f"{topic}_WORKER_CONCURRENCY"])
 
     def test_thread_stats_replica_demand_excludes_jit_and_uses_requested_cpu(self) -> None:
         plan = {
