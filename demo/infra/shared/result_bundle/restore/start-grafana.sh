@@ -125,13 +125,14 @@ else
   echo "      Reusing the previously restored metrics snapshot."
 fi
 
+# Use archive retention because these snapshots keep their original timestamps.
 if [ -f "${RESTORE_DIR}/victoriametrics-data.tar.gz" ]; then
   export CKC_RESTORE_METRICS_IMAGE="victoriametrics/victoria-metrics:v1.102.1"
-  export CKC_RESTORE_METRICS_COMMAND="-storageDataPath=/victoria-metrics-data -httpListenAddr=:9090"
+  export CKC_RESTORE_METRICS_COMMAND="-storageDataPath=/victoria-metrics-data -httpListenAddr=:9090 -retentionPeriod=100y"
   METRICS_SERVICE="VictoriaMetrics"
 else
   export CKC_RESTORE_METRICS_IMAGE="prom/prometheus:v3.2.1"
-  export CKC_RESTORE_METRICS_COMMAND="--config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --web.listen-address=:9090"
+  export CKC_RESTORE_METRICS_COMMAND="--config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --web.listen-address=:9090 --storage.tsdb.retention.time=100y"
   METRICS_SERVICE="Prometheus"
 fi
 write_state
