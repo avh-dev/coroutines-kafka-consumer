@@ -601,6 +601,7 @@
 | [INFRA-391](#infra-391) | Split the AWS Spring baseline load generator across two pods. | DONE |
 | [INFRA-392](#infra-392) | Scale AWS CKC by Thread Stats CPU excluding native JIT. | DONE |
 | [INFRA-393](#infra-393) | Include shared stub logs in AWS telemetry evidence. | DONE |
+| [INFRA-394](#infra-394) | Prepare a 30-minute CKC-only AWS 50k test with native CPU HPA. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7557,3 +7558,12 @@ _Date: 2026-12-02_
 Query the shared `ckc-demo-stubs` stream alongside the target's Loki stream and retain the original labels and timestamps.
 Include stub startup history from the session start in the first chunk, so later targets can reuse quiet stub pods and still preserve their logs.
 Keep the required Loki application check. Passed 98 AWS tests, Bash syntax, and Python compilation. No workload was launched.
+
+<a id="infra-394"></a>
+### INFRA-394 - Prepare the short AWS CKC CPU HPA test
+
+_Date: 2026-12-03_
+
+Add a CKC-only AWS test with the existing 25-minute ramp to 50k and a five-minute steady window, followed by immediate publication stop and normal evidence collection.
+Use native CPU HPA at 85% with 1–6 pods and a five-minute scale-down window. Retain the 150-second traffic warm-up on three `kafka.t3.small` brokers.
+Start after preparation without UTC-hour alignment. Passed 98 AWS and 97 shared orchestration tests. No AWS run was launched.

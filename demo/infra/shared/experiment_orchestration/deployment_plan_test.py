@@ -939,6 +939,48 @@ class DeploymentPlanTest(unittest.TestCase):
             thread_stats["metadata"]["query"],
         )
 
+    def test_short_aws_ckc_qualification_uses_native_cpu_hpa_and_main_kafka_warmup(self) -> None:
+        source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hpa-50k-30m.yaml"
+        resolved = resolve_experiment_definition(source, environment="aws")
+        root = Path(self.temp.name) / source.stem
+        (target,) = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
+        plan = yaml.safe_load(target.deployment_plan_path.read_text(encoding="utf-8"))
+        definition = yaml.safe_load(target.definition_path.read_text(encoding="utf-8"))
+        terraform = json.loads((root / "environment/terraform-lab-inputs.json").read_text(encoding="utf-8"))
+
+        self.assertEqual("ckc", target.target.profile)
+        self.assertEqual("kafka.t3.small", terraform["msk_broker_instance_type"])
+        self.assertEqual(
+            [{"name": "steady-state", "start_seconds": 1500, "duration_seconds": 300}],
+            definition["load_test"]["measurement_windows"],
+        )
+        self.assertTrue(definition["deployment"]["traffic_warmup_enabled"])
+        self.assertEqual(4, sum(
+            topic["name"].startswith("ckc.traffic-warmup.v6.")
+            for topic in definition["deployment"]["kafka_topics"]
+        ))
+
+        manifests = render_project_manifests(plan, DeploymentBindings(
+            run_id="short-aws-ckc",
+            application_image="registry/demo:latest",
+            stubs_image="registry/stubs:latest",
+            load_test_image="registry/load:latest",
+            kafka_bootstrap="msk:9094",
+            kafka_security_protocol="SSL",
+            redis_host="elasticache",
+            audit_host="audit",
+        ))
+        self.assertFalse(any(item["kind"] == "ScaledObject" for item in manifests))
+        (hpa,) = [item["spec"] for item in manifests if item["kind"] == "HorizontalPodAutoscaler"]
+        self.assertEqual((1, 6), (hpa["minReplicas"], hpa["maxReplicas"]))
+        self.assertEqual(
+            [{"type": "Resource", "resource": {"name": "cpu", "target": {
+                "type": "Utilization", "averageUtilization": 85,
+            }}}],
+            hpa["metrics"],
+        )
+        self.assertEqual(300, hpa["behavior"]["scaleDown"]["stabilizationWindowSeconds"])
+
     def test_thread_stats_replica_demand_excludes_jit_and_uses_requested_cpu(self) -> None:
         plan = {
             "target": {"name": "thread-stats-hot-pod", "implementation": "ckc"},
@@ -1537,6 +1579,7 @@ class DeploymentPlanTest(unittest.TestCase):
         expected = {
             name: ("3.9.x" if name in {
                 "aws-eks-1-35-autoscaling-smoke.yaml",
+                "aws-ckc-hpa-50k-30m.yaml",
                 "aws-hourly-50k-tls-qualification.yaml",
                 "aws-long-50k-tls-two-peaks.yaml",
             } else "4.1.x.kraft")
