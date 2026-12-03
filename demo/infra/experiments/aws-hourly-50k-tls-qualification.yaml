@@ -1,6 +1,6 @@
 schema_version: 2
 name: aws-hourly-50k-tls-qualification
-description: Hour-aligned TLS qualification at 50k TPS; Spring runs first, then CKC uses a recreated smaller MSK cluster.
+description: Hour-aligned 50k TPS comparison of Spring Kafka on m7g.xlarge and CKC with traffic warm-up on t3.small.
 workload:
   stubs:
     error_rate_percent: 0
@@ -61,6 +61,13 @@ targets:
   annotation_label: Spring Kafka · native per-topic Kafka lag autoscaling · AWS TLS
   implementation: spring-kafka
   lab: {kafka: {msk_instance_type: kafka.m7g.xlarge}}
+  workload:
+    load:
+      # Each JVM handles 25k TPS and half the fleet. Keeping 100 workers per
+      # shard halves the rate and simulated state growth per worker.
+      shards: 2
+      dispatcher_threads: 2
+      cpu_request: 1000m
   scheduling: {alignment: utc_hour, minimum_lead_time: 5m}
   application:
     deployment_mode: per_topic
@@ -111,8 +118,8 @@ targets:
       order: {partitions: 210, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
       batch: {partitions: 195, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
       telemetry: {partitions: 285, processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED}
-- name: ckc.hpa-1-12
-  annotation_label: CKC · fixed one worker · HPA · AWS TLS
+- name: ckc.hpa-1-6
+  annotation_label: CKC · fixed one worker · Thread Stats autoscaling with traffic warm-up · AWS TLS
   implementation: ckc
   lab: {kafka: {msk_instance_type: kafka.t3.small}}
   scheduling: {alignment: utc_hour, minimum_lead_time: 5m}
@@ -125,15 +132,18 @@ targets:
     hpa:
       enabled: true
       min_replicas: 1
-      max_replicas: 12
-      target_cpu_utilization_percentage: 85
+      max_replicas: 6
       scale_down_stabilization_window_seconds: 300
       hot_pod_cpu:
         enabled: true
-        threshold_percentage: 100
+        source: thread_stats_excluding_jit
+        strategy: replica_demand
+        replace_cpu_trigger: true
+        target_utilization_percentage: 85
         averaging_window: 30s
-        observation_window: 2m
+        observation_window: 1m
         query_step: 15s
+        aggregation: average
         polling_interval_seconds: 15
   runtime:
     env:
@@ -144,6 +154,18 @@ targets:
       SPRING_KAFKA_LISTENER_METRICS_ENABLED: false
       PROCESSING_DISPATCHER_TYPE: FIXED
       WORKER_DISPATCHER_THREADS: 1
+      TRAFFIC_WARMUP_ENABLED: true
+      TRAFFIC_WARMUP_ORDER_QUOTA_PROFILE: &warmup_quota 1 -> (60s, first linear) -> 100 -> (90s, second linear) -> 300
+      TRAFFIC_WARMUP_BATCH_QUOTA_PROFILE: *warmup_quota
+      TRAFFIC_WARMUP_CAULDRON_QUOTA_PROFILE: *warmup_quota
+      TRAFFIC_WARMUP_DURATION_SECONDS: 150
+      TRAFFIC_WARMUP_MAX_INFLIGHT_DELEGATIONS: 300
+      TRAFFIC_WARMUP_PARTICIPANT_START_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_PREPARATION_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_COMPLETION_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_DELEGATION_TIMEOUT_SECONDS: 30
+      TRAFFIC_WARMUP_PRODUCER_LINGER_MS: 15
+      TRAFFIC_WARMUP_PRODUCER_BATCH_SIZE: 32768
       KAFKA_CONSUMER_FETCH_MIN_BYTES: 65536
       KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 350
       KAFKA_CONSUMER_MAX_POLL_RECORDS: 2000
@@ -166,15 +188,13 @@ environments:
         private_subnets: [10.42.0.0/20, 10.42.16.0/20, 10.42.32.0/20]
         public_subnets: [10.42.128.0/20, 10.42.144.0/20, 10.42.160.0/20]
       node_groups:
-        # Workload CPU requests: 1.5 generator + 2 x 0.3 stubs = 2.1 vCPU,
-        # before observability and system pods. Verify actual 50k/s headroom.
+        # Spring requests 2 x 1 generator + 2 x 0.3 stub vCPU.
+        # CKC uses one 1.5 vCPU generator on the same support node.
         support: {instance_types: [m7i.xlarge], desired_size: 1, min_size: 1, max_size: 1, disk_size_gib: 100}
         application: {instance_types: [m7i.large], desired_size: 1, min_size: 1, max_size: 8, disk_size_gib: 100}
       kafka:
         mode: msk
         transport: tls
-        # The smaller broker is intentionally used for CKC; validate this
-        # version/type combination before the paid qualification run.
         msk_version: 3.9.x
         msk_brokers: 3
         msk_instance_type: kafka.m7g.xlarge

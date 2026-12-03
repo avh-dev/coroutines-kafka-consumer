@@ -884,20 +884,18 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual(12, hpa["spec"]["maxReplicas"])
         self.assertEqual(75, hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"])
 
-    def test_hourly_qualification_guards_ckc_against_a_sustained_hot_pod(self) -> None:
+    def test_hourly_qualification_scales_ckc_using_thread_stats_without_jit(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-hourly-50k-tls-qualification.yaml"
         resolved = resolve_experiment_definition(source, environment="aws")
         root = Path(self.temp.name) / "hourly-qualification"
         targets = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
-        ckc_target = next(target for target in targets if target.target.name == "ckc.hpa-1-12")
+        ckc_target = next(target for target in targets if target.target.name == "ckc.hpa-1-6")
         plan = yaml.safe_load(ckc_target.deployment_plan_path.read_text(encoding="utf-8"))
 
         self.assertEqual(
             [500, 500, 500],
             [topic["worker_concurrency"] for topic in plan["application"]["planner"]["topics"]],
         )
-        self.assertEqual(85, plan["application"]["configuration"]["hpa"]["target_cpu_utilization_percentage"])
-        self.assertEqual(12, plan["application"]["configuration"]["hpa"]["max_replicas"])
 
         manifests = render_project_manifests(plan, DeploymentBindings(
             run_id="hourly-ckc",
@@ -910,18 +908,87 @@ class DeploymentPlanTest(unittest.TestCase):
             audit_host="audit",
             autoscaling_metrics_url="http://10.0.0.10:8428",
         ))
+        self.assertFalse(any(item["metadata"]["name"] == "ckc-warmup-kafka" for item in manifests))
+        application = next(item for item in manifests if item["metadata"]["name"] == "ckc-demo" and item["kind"] == "Deployment")
+        application_env = {entry["name"]: entry["value"] for entry in
+                           application["spec"]["template"]["spec"]["containers"][0]["env"] if "value" in entry}
+        self.assertEqual("true", application_env["TRAFFIC_WARMUP_ENABLED"])
+        self.assertEqual("hourly-ckc", application_env["TRAFFIC_WARMUP_NAMESPACE"])
+        self.assertEqual("ckc.traffic-warmup.v6.control", application_env["TRAFFIC_WARMUP_CONTROL_TOPIC"])
+        for connection in ("CONTROL", "DESTINATION"):
+            self.assertEqual("msk:9094", application_env[f"TRAFFIC_WARMUP_{connection}_KAFKA_BOOTSTRAP_SERVERS"])
+            self.assertEqual("SSL", application_env[f"TRAFFIC_WARMUP_{connection}_KAFKA_SECURITY_PROTOCOL"])
+            self.assertEqual("https", application_env[f"TRAFFIC_WARMUP_{connection}_KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM"])
+        job = next(item for item in manifests if item["kind"] == "Job")
+        load_env = {entry["name"]: entry["value"] for entry in
+                    job["spec"]["template"]["spec"]["containers"][0]["env"] if "value" in entry}
+        self.assertEqual("50000", load_env["BASE_TPS"])
+        self.assertEqual("10000", load_env["CAULDRON_TELEMETRY_TPS_PER_PRODUCER"])
         scaler = next(item for item in manifests if item["kind"] == "ScaledObject")
         self.assertEqual(1, scaler["spec"]["minReplicaCount"])
-        self.assertEqual(12, scaler["spec"]["maxReplicaCount"])
-        self.assertEqual("0", scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleUp"]["tolerance"])
-        cpu, hot_pod = scaler["spec"]["triggers"]
-        self.assertEqual(("cpu", "85"), (cpu["type"], cpu["metadata"]["value"]))
-        self.assertEqual(("prometheus", "Value"), (hot_pod["type"], hot_pod["metricType"]))
-        self.assertEqual("100", hot_pod["metadata"]["threshold"])
-        self.assertEqual("http://10.0.0.10:8428", hot_pod["metadata"]["serverAddress"])
-        self.assertIn("[30s]", hot_pod["metadata"]["query"])
-        self.assertIn("[2m:15s]", hot_pod["metadata"]["query"])
-        self.assertIn("/ 0.85", hot_pod["metadata"]["query"])
+        self.assertEqual(6, scaler["spec"]["maxReplicaCount"])
+        behavior = scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
+        self.assertEqual(300, behavior["scaleDown"]["stabilizationWindowSeconds"])
+        (thread_stats,) = scaler["spec"]["triggers"]
+        self.assertEqual(("prometheus", "AverageValue"), (thread_stats["type"], thread_stats["metricType"]))
+        self.assertEqual("0.7225", thread_stats["metadata"]["threshold"])
+        self.assertEqual("http://10.0.0.10:8428", thread_stats["metadata"]["serverAddress"])
+        self.assertEqual(
+            'avg_over_time((sum (rate(thread_stats_cpu_seconds_total'
+            '{namespace="ckc-app", pod=~"ckc-demo-.+", group!="native-jit"}[30s])))[1m:15s])',
+            thread_stats["metadata"]["query"],
+        )
+
+    def test_short_aws_ckc_qualification_uses_native_cpu_hpa_and_main_kafka_warmup(self) -> None:
+        source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hpa-50k-30m.yaml"
+        resolved = resolve_experiment_definition(source, environment="aws")
+        root = Path(self.temp.name) / source.stem
+        (target,) = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
+        plan = yaml.safe_load(target.deployment_plan_path.read_text(encoding="utf-8"))
+        definition = yaml.safe_load(target.definition_path.read_text(encoding="utf-8"))
+        terraform = json.loads((root / "environment/terraform-lab-inputs.json").read_text(encoding="utf-8"))
+
+        self.assertEqual("ckc", target.target.profile)
+        self.assertEqual("kafka.t3.small", terraform["msk_broker_instance_type"])
+        self.assertEqual(
+            [{"name": "steady-state", "start_seconds": 1500, "duration_seconds": 300}],
+            definition["load_test"]["measurement_windows"],
+        )
+        self.assertTrue(definition["deployment"]["traffic_warmup_enabled"])
+        self.assertEqual(4, sum(
+            topic["name"].startswith("ckc.traffic-warmup.v6.")
+            for topic in definition["deployment"]["kafka_topics"]
+        ))
+
+        manifests = render_project_manifests(plan, DeploymentBindings(
+            run_id="short-aws-ckc",
+            application_image="registry/demo:latest",
+            stubs_image="registry/stubs:latest",
+            load_test_image="registry/load:latest",
+            kafka_bootstrap="msk:9094",
+            kafka_security_protocol="SSL",
+            redis_host="elasticache",
+            audit_host="audit",
+        ))
+        self.assertFalse(any(item["kind"] == "ScaledObject" for item in manifests))
+        (hpa,) = [item["spec"] for item in manifests if item["kind"] == "HorizontalPodAutoscaler"]
+        self.assertEqual((1, 6), (hpa["minReplicas"], hpa["maxReplicas"]))
+        self.assertEqual(
+            [{"type": "Resource", "resource": {"name": "cpu", "target": {
+                "type": "Utilization", "averageUtilization": 65,
+            }}}],
+            hpa["metrics"],
+        )
+        self.assertEqual(300, hpa["behavior"]["scaleDown"]["stabilizationWindowSeconds"])
+        application = next(
+            item for item in manifests
+            if item["kind"] == "Deployment" and item["metadata"]["name"] == "ckc-demo"
+        )
+        container = application["spec"]["template"]["spec"]["containers"][0]
+        env = {entry["name"]: entry["value"] for entry in container["env"] if "value" in entry}
+        self.assertEqual("300", env["TRAFFIC_WARMUP_MAX_INFLIGHT_DELEGATIONS"])
+        for topic in ("ORDER", "BATCH", "TELEMETRY"):
+            self.assertEqual("500", env[f"{topic}_WORKER_CONCURRENCY"])
 
     def test_thread_stats_replica_demand_excludes_jit_and_uses_requested_cpu(self) -> None:
         plan = {
@@ -1521,6 +1588,7 @@ class DeploymentPlanTest(unittest.TestCase):
         expected = {
             name: ("3.9.x" if name in {
                 "aws-eks-1-35-autoscaling-smoke.yaml",
+                "aws-ckc-hpa-50k-30m.yaml",
                 "aws-hourly-50k-tls-qualification.yaml",
                 "aws-long-50k-tls-two-peaks.yaml",
             } else "4.1.x.kraft")

@@ -597,6 +597,11 @@
 | [INFRA-387](#infra-387) | Configure kubectl for the checkout lab operator. | DONE |
 | [INFRA-388](#infra-388) | Wait for Linux CPU policy changes during lab setup and runs. | DONE |
 | [INFRA-389](#infra-389) | Use registry image bindings during checkout target preparation. | DONE |
+| [INFRA-390](#infra-390) | Compare Spring on M7g and CKC with traffic warm-up on T3 in one hourly AWS 50k experiment. | DONE |
+| [INFRA-391](#infra-391) | Split the AWS Spring baseline load generator across two pods. | DONE |
+| [INFRA-392](#infra-392) | Scale AWS CKC by Thread Stats CPU excluding native JIT. | DONE |
+| [INFRA-393](#infra-393) | Include shared stub logs in AWS telemetry evidence. | DONE |
+| [INFRA-394](#infra-394) | Prepare a 30-minute CKC-only AWS 50k test with native CPU HPA. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7513,3 +7518,54 @@ _Date: 2026-12-02_
 
 Use published image bindings on the checkout path and keep the import fingerprint check for installed v1 labs.
 Verified all five published digests in the OptiLab registry. Passed 288 internal-lab tests, including target preparation in checkout and v1 layouts.
+
+<a id="infra-390"></a>
+### INFRA-390 - Prepare the hourly AWS 50k warm-up qualification
+
+_Date: 2026-12-02_
+
+Run two targets in one AWS session. Start Spring on three `kafka.m7g.xlarge` brokers, then recreate MSK with three `kafka.t3.small` brokers for CKC.
+Create four single-partition CKC traffic warm-up topics on the primary T3 cluster through the existing Kafka reset.
+The 23 October archive recorded 48,040 msg/s for Spring and 49,999 msg/s for CKC during the plateau. The Spring shortfall was concentrated in fleet telemetry, and the producer logs reported no send failures.
+Increase the telemetry producer pool from one to two for Spring only. Verify the CKC workload matches the archived resolved test and keep all CKC target settings outside warm-up.
+Show the observed MSK broker type in each target column of the shared report. Cost Explorer evidence remains scoped to the AWS session.
+The definition, 97 AWS tests, 96 shared orchestration tests, and 288 internal-lab tests passed. No workload was launched.
+
+<a id="infra-391"></a>
+### INFRA-391 - Split the AWS Spring baseline load generator
+
+_Date: 2026-12-02_
+
+The 2 December Spring baseline averaged about 44.8k acknowledged messages/s on the plateau. Fleet telemetry dropped from 9.0k to 2.7k/s even with two producers. Kafka reported no producer buffer waits, throttling, retries, or send failures.
+Spring now runs two indexed load-generator pods at 25k TPS each with two dispatcher threads per pod. Keep 100 workers per shard to halve the planned rate and simulated state growth per worker. The two pods still generate one fleet of 10,000 keys and run on the existing support node.
+Keep CKC and the MSK configurations as before. Both the 97 AWS tests and 96 shared orchestration tests passed. The new publication rate still needs a live run.
+
+<a id="infra-392"></a>
+### INFRA-392 - Scale AWS CKC using Thread Stats
+
+_Date: 2026-12-02_
+
+Use one KEDA Prometheus AverageValue trigger on deployment-wide Thread Stats CPU, excluding `native-jit`, with a target of 85% of CPU request and 1–6 replicas.
+Average the summed 30-second CPU rates over one minute. Show the Thread Stats strategy in the comparison report.
+Keep the five-minute scale-down stabilization window.
+The archived AWS scrape has the `native-jit` group. The autoscaling change passed 481 unit tests, and experiment validation and 99 tests passed after lowering the replica cap. No workload was launched.
+
+<a id="infra-393"></a>
+### INFRA-393 - Export shared AWS stub logs
+
+_Date: 2026-12-02_
+
+Query the shared `ckc-demo-stubs` stream alongside the target's Loki stream and retain the original labels and timestamps.
+Include stub startup history from the session start in the first chunk, so later targets can reuse quiet stub pods and still preserve their logs.
+Keep the required Loki application check. Passed 98 AWS tests, Bash syntax, and Python compilation. No workload was launched.
+
+<a id="infra-394"></a>
+### INFRA-394 - Prepare the short AWS CKC CPU HPA test
+
+_Date: 2026-12-03_
+
+Add a CKC-only AWS test with the existing 25-minute ramp to 50k and a five-minute steady window, followed by immediate publication stop and normal evidence collection.
+Use native CPU HPA with 1–6 pods and a five-minute scale-down window. Lower its CPU target from 85% to 65% after the first run.
+Retain the 150-second traffic warm-up on three `kafka.t3.small` brokers with 300 simultaneous delegations per donor and 500 processing workers per topic per pod.
+Start after preparation without UTC-hour alignment. Passed 98 AWS and 97 shared orchestration tests. No AWS run was launched.
+The tuned configuration passed validation and the focused HPA and warm-up manifest test.

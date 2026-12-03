@@ -16,6 +16,12 @@ from .definition import ResolvedExperiment, ResolvedTarget
 STUB_SERVICE_PORT = 8085
 WARMUP_KAFKA_SERVICE = "ckc-warmup-kafka"
 WARMUP_KAFKA_LIFECYCLE_TOPIC = "ckc.traffic-warmup.lifecycle"
+WARMUP_KAFKA_CONTROL_TOPIC = "ckc.traffic-warmup.v6.control"
+WARMUP_KAFKA_DESTINATION_TOPICS = (
+    "ckc.traffic-warmup.v6.order.events",
+    "ckc.traffic-warmup.v6.batch.events",
+    "ckc.traffic-warmup.v6.cauldron.events",
+)
 WARMUP_KAFKA_PORT = 9092
 DEPLOYMENT_PLAN_VERSION = 1
 GENERATED_ENV_NAMES = {
@@ -967,6 +973,20 @@ def render_project_manifests(plan: Mapping[str, Any], bindings: DeploymentBindin
         })
         if warmup_kafka.get("coordinated_shutdown") is not None:
             computed_env["TRAFFIC_WARMUP_BROKER_LIFECYCLE_TOPIC"] = WARMUP_KAFKA_LIFECYCLE_TOPIC
+    elif warmup_enabled and (plan.get("experiment") or {}).get("environment") == "aws":
+        computed_env.setdefault("TRAFFIC_WARMUP_NAMESPACE", bindings.run_id)
+        computed_env.setdefault("TRAFFIC_WARMUP_CONTROL_TOPIC", WARMUP_KAFKA_CONTROL_TOPIC)
+        endpoint_algorithm = bindings.kafka_ssl_endpoint_identification_algorithm
+        for connection in ("CONTROL", "DESTINATION"):
+            prefix = f"TRAFFIC_WARMUP_{connection}_KAFKA_"
+            computed_env.update({
+                f"{prefix}BOOTSTRAP_SERVERS": bindings.kafka_bootstrap,
+                f"{prefix}SECURITY_PROTOCOL": bindings.kafka_security_protocol,
+                f"{prefix}SSL_TRUSTSTORE_CERTIFICATES": bindings.kafka_ssl_truststore_certificates,
+                f"{prefix}SSL_ENDPOINT_IDENTIFICATION_ALGORITHM": (
+                    "https" if endpoint_algorithm is None else endpoint_algorithm
+                ),
+            })
     if bindings.kafka_ssl_endpoint_identification_algorithm is not None:
         computed_env["DEMO_KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM"] = bindings.kafka_ssl_endpoint_identification_algorithm
     replicas = int(values.get("replicaCount", configuration.get("replicas", 1)))

@@ -900,13 +900,19 @@ class AwsSessionTest(unittest.TestCase):
             root = Path(directory)
             loki = root / "loki.jsonl.gz"
             metrics = root / "metrics.bin"
-            page = [{
+            target_selector = '{run_id="run-a"}'
+            stubs_selector = '{run_id="shared",application="ckc-demo-stubs"}'
+            target_page = [{
                 "stream": {"application": "ckc-demo", "run_id": "run-a"},
-                "values": [["1000000001", "started"]],
+                "values": [["5000000001", "target started"]],
             }]
-            with patch.object(stream_telemetry_module, "query_loki", return_value=page) as query:
+            stubs_page = [{
+                "stream": {"application": "ckc-demo-stubs", "run_id": "shared"},
+                "values": [["1000000001", "stubs started"]],
+            }]
+            with patch.object(stream_telemetry_module, "query_loki", side_effect=[target_page, stubs_page]) as query:
                 count = stream_telemetry_module.export_loki(
-                    loki, "http://loki", '{run_id="run-a"}', 1, 61,
+                    loki, "http://loki", {target_selector: 5, stubs_selector: 1}, 61,
                 )
             with patch.object(
                 stream_telemetry_module.urllib.request,
@@ -916,17 +922,52 @@ class AwsSessionTest(unittest.TestCase):
                 stream_telemetry_module.export_metrics(metrics, "http://metrics", 1, 61)
 
             with gzip.open(loki, "rt", encoding="utf-8") as source:
-                record = json.loads(source.read())
+                records = [json.loads(line) for line in source]
             metrics_payload = metrics.read_bytes()
 
-        self.assertEqual(1, count)
-        self.assertEqual("started", record["line"])
-        self.assertEqual(1_000_000_000, query.call_args.args[2])
-        self.assertEqual(60_999_999_999, query.call_args.args[3])
+        self.assertEqual(2, count)
+        self.assertEqual(
+            [("shared", "stubs started"), ("run-a", "target started")],
+            [(record["labels"]["run_id"], record["line"]) for record in records],
+        )
+        self.assertEqual(
+            [
+                ("http://loki", target_selector, 5_000_000_000, 60_999_999_999),
+                ("http://loki", stubs_selector, 1_000_000_000, 60_999_999_999),
+            ],
+            [call.args for call in query.call_args_list],
+        )
         request = urlopen.call_args.args[0]
         self.assertIn("/api/v1/export/native?", request.full_url)
         self.assertIn("match%5B%5D=", request.full_url)
         self.assertEqual(b"native-metrics", metrics_payload)
+
+    def test_later_target_backfills_shared_stub_history_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory)
+            stop = state_dir / "STOP"
+            stop.touch()
+            os.utime(stop, (140, 140))
+            args = SimpleNamespace(
+                state_dir=state_dir,
+                session_start=10,
+                bucket="bucket",
+                prefix="telemetry/run-later",
+                region="us-east-1",
+                run_id="run-later",
+            )
+            chunks = [[{"name": "loki-70-130.jsonl.gz"}], [{"name": "loki-130-140.jsonl.gz"}]]
+            with (
+                patch.object(stream_telemetry_module.time, "time", return_value=100),
+                patch.object(stream_telemetry_module, "aws_upload"),
+                patch.object(stream_telemetry_module, "upload_window", side_effect=chunks) as export,
+            ):
+                stream_telemetry_module.run(args)
+
+        self.assertEqual(
+            [(70, 130, 10), (130, 140, 130)],
+            [(*call.args[2:], call.kwargs["shared_start_seconds"]) for call in export.call_args_list],
+        )
 
     def test_streamed_telemetry_materializes_loki_and_native_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1195,7 +1236,7 @@ class AwsSessionTest(unittest.TestCase):
         self.assertEqual(8, config["eks"]["node_groups"]["application"]["max_size"])
         self.assertEqual(3000, config["targets"][0]["duration_seconds"])
 
-    def test_hourly_tls_qualification_materializes_spring_then_shared_ckc_msk(self) -> None:
+    def test_hourly_tls_qualification_materializes_spring_then_ckc_with_smaller_msk(self) -> None:
         args = SimpleNamespace(
             experiment="demo/infra/experiments/aws-hourly-50k-tls-qualification.yaml",
             experiment_id=None,
@@ -1225,13 +1266,17 @@ class AwsSessionTest(unittest.TestCase):
         self.assertEqual([{"name": "steady-state", "start_seconds": 1500, "duration_seconds": 600}], resolved.test.definition["load_test"]["measurement_windows"])
         self.assertEqual("kafka.m7g.xlarge", config["kafka"]["instance_type"])
         self.assertEqual(
-            ["spring-kafka.per-topic-keda-1-5", "ckc.hpa-1-12"],
+            ["spring-kafka.per-topic-keda-1-5", "ckc.hpa-1-6"],
             [target["name"] for target in config["targets"]],
         )
-        self.assertEqual(
-            ["kafka.m7g.xlarge", "kafka.t3.small"],
-            [target["lab"]["kafka"]["msk_instance_type"] for target in config["targets"]],
-        )
+        spring, ckc = config["targets"]
+        self.assertEqual("kafka.m7g.xlarge", spring["lab"]["kafka"]["msk_instance_type"])
+        self.assertEqual("kafka.t3.small", ckc["lab"]["kafka"]["msk_instance_type"])
+        spring_load, ckc_load = [target.test.definition["load_test"] for target in resolved.targets]
+        self.assertEqual((2, 1), (spring_load["shards"], ckc_load["shards"]))
+        self.assertEqual((2, 4), (spring_load["dispatcher_threads"], ckc_load["dispatcher_threads"]))
+        self.assertEqual(10000, spring_load["producer_capacity_tps"]["telemetry"])
+        self.assertEqual(spring_load["producer_capacity_tps"], ckc_load["producer_capacity_tps"])
         self.assertTrue(all(target["duration_seconds"] == 3600 for target in config["targets"]))
         self.assertTrue(all(target["start_alignment"] == "utc_hour" for target in config["targets"]))
 

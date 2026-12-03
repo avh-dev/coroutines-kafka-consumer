@@ -1244,7 +1244,16 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         if not hpa.get("enabled"):
             return "Static replicas"
         hot_pod = hpa.get("hot_pod_cpu") or hpa.get("hotPodCpu") or {}
-        kind = "KEDA (CPU average + hot-pod guard)" if hot_pod.get("enabled") else "HPA (CPU)"
+        kind = "HPA (CPU)"
+        if hot_pod.get("enabled"):
+            if (
+                hot_pod.get("source") == "thread_stats_excluding_jit"
+                and hot_pod.get("strategy") == "replica_demand"
+                and hot_pod.get("replace_cpu_trigger")
+            ):
+                kind = "KEDA (Thread Stats CPU excluding JIT)"
+            else:
+                kind = "KEDA (CPU average + hot-pod guard)"
         minimum = hpa.get("min_replicas", hpa.get("minReplicas"))
         maximum = hpa.get("max_replicas", hpa.get("maxReplicas"))
         return f"{kind}, {number(minimum, 0)}–{number(maximum, 0)} pods"
@@ -1264,8 +1273,12 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     row("Requested application placement", [escaped(target.configuration.get("placement")) for target in targets])
     if any(target.configuration.get("kafka_transport") for target in targets):
         row("Kafka transport", [escaped(target.configuration.get("kafka_transport") or "—") for target in targets])
-    if kafka.get("instance_type"):
-        row("MSK broker type", [escaped(kafka.get("instance_type")) for _ in targets])
+    msk_instance_types = [
+        target.configuration.get("msk_instance_type") or kafka.get("instance_type")
+        for target in targets
+    ]
+    if any(msk_instance_types):
+        row("MSK broker type", [escaped(instance_type) for instance_type in msk_instance_types])
     row("Consumer execution model", [execution_model(target) for target in targets])
     row("Autoscaling configuration", [autoscaling_configuration(target) for target in targets])
     if not any(target_uses_hpa(target) for target in targets):

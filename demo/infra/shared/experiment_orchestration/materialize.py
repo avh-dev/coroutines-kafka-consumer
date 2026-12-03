@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ import yaml
 from .contract import write_resolved_experiment
 from .definition import ResolvedExperiment, ResolvedTarget
 from .deployment_plan import (
+    WARMUP_KAFKA_CONTROL_TOPIC,
+    WARMUP_KAFKA_DESTINATION_TOPICS,
     aws_terraform_variables,
     build_deployment_plan,
     traffic_warmup_enabled,
@@ -79,16 +82,25 @@ def materialize_target(
         **(target.definition.get("env") or {}),
     }
     warmup_enabled = traffic_warmup_enabled(target.profile, runtime_env, warmup_kafka)
-    definition["deployment"]["traffic_warmup_enabled"] = warmup_enabled
+    deployment = definition["deployment"]
+    deployment["traffic_warmup_enabled"] = warmup_enabled
+    main_names = {
+        str(topic.get("name") or topic.get("kafka_topic") or "")
+        for topic in deployment["kafka_topics"]
+    }
     if warmup_kafka.get("enabled"):
-        warmup_names = set(warmup_kafka["topics"])
-        main_names = {
-            str(topic.get("name") or topic.get("kafka_topic") or "")
-            for topic in definition["deployment"]["kafka_topics"]
-        }
-        if main_names & warmup_names:
+        if main_names.intersection(warmup_kafka["topics"]):
             raise ValueError("Warm-up Kafka topics must not be provisioned on the primary Kafka cluster")
-        definition["deployment"]["warmup_kafka"] = {**warmup_kafka, "enabled": warmup_enabled}
+        deployment["warmup_kafka"] = {**warmup_kafka, "enabled": warmup_enabled}
+    elif warmup_enabled and experiment.environment == "aws":
+        control_topic = str(runtime_env.get("TRAFFIC_WARMUP_CONTROL_TOPIC", WARMUP_KAFKA_CONTROL_TOPIC))
+        warmup_topics = (control_topic, *WARMUP_KAFKA_DESTINATION_TOPICS)
+        if not re.fullmatch(r"[a-zA-Z0-9._-]{1,249}", control_topic) or control_topic in {".", ".."}:
+            raise ValueError("Invalid primary Kafka warm-up control topic")
+        if control_topic in WARMUP_KAFKA_DESTINATION_TOPICS or main_names.intersection(warmup_topics):
+            raise ValueError("Primary Kafka warm-up requires distinct control, destination, and workload topics")
+        # The AWS target reset recreates these topics with the main Kafka replication factor.
+        deployment["kafka_topics"].extend({"name": name, "partitions": 1} for name in warmup_topics)
     definition_path = target_dir / "resolved-test.yaml"
     definition_path.write_text(yaml.safe_dump(definition, sort_keys=False), encoding="utf-8")
     deployment_plan_path = None

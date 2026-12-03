@@ -1359,6 +1359,24 @@ class ExperimentReportTest(unittest.TestCase):
             root = Path(directory)
             summary_path = self.fixture(root)
             summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            resolved_experiment = root / "resolved-experiment.yaml"
+            self.write_yaml(resolved_experiment, {
+                "targets": [{
+                    "name": "target-a",
+                    "application": {"hpa": {
+                        "enabled": True,
+                        "min_replicas": 1,
+                        "max_replicas": 12,
+                        "hot_pod_cpu": {
+                            "enabled": True,
+                            "source": "thread_stats_excluding_jit",
+                            "strategy": "replica_demand",
+                            "replace_cpu_trigger": True,
+                        },
+                    }},
+                }],
+            })
+            summary["resolved_experiment_path"] = str(resolved_experiment)
             run_dir = Path(summary["targets"][0]["run_dir"])
             revision = {"sha": "b" * 40, "branch": "test-branch"}
             summary["provenance"] = {"revision": revision}
@@ -1371,6 +1389,7 @@ class ExperimentReportTest(unittest.TestCase):
             metadata = run_dir / "run-metadata.json"
             document = json.loads(metadata.read_text(encoding="utf-8"))
             document["provenance"] = {"revision": revision, "images": [image]}
+            document["environment_evidence"]["kafka"]["instance_type"] = "kafka.m7g.xlarge"
             metadata.write_text(json.dumps(document), encoding="utf-8")
             (run_dir / "experiment-events.jsonl").write_text(
                 json.dumps(
@@ -1415,6 +1434,7 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual("target-a", report.targets[0].events[0]["target_name"])
             self.assertEqual([image], report.to_dict()["targets"][0]["provenance"]["images"])
             report_text = render_markdown(report)
+            self.assertIn("KEDA (Thread Stats CPU excluding JIT), 1–12 pods", report_text)
             self.assertIn("Experiment commit `bbbbbbbbbbbb` (test-branch)", report_text)
             self.assertIn("| demo | `aaaaaaaaaaaa` | `sha256:dddddddddddd` | `sha256:eeeeeeeeeeee` |", report_text)
             svg = svg_renderer.load_profile_svg(report)
@@ -1430,6 +1450,16 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertNotIn("Application nodes minimum", aws_markdown)
             self.assertNotIn("Application node-hours", aws_markdown)
             self.assertNotIn("Host Kafka CPU average", aws_markdown)
+            self.assertEqual("kafka.m7g.xlarge", report.targets[0].configuration["msk_instance_type"])
+
+            ckc = deepcopy(report.targets[0])
+            ckc.name = "ckc"
+            ckc.configuration["msk_instance_type"] = "kafka.t3.small"
+            report.targets.append(ckc)
+            self.assertIn(
+                '<th scope="row">MSK broker type</th><td>kafka.m7g.xlarge</td><td>kafka.t3.small</td>',
+                render_markdown(report),
+            )
 
     def test_results_timeline_uses_per_target_time_with_shared_scales(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
