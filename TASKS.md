@@ -7565,5 +7565,7 @@ Keep the required Loki application check. Passed 98 AWS tests, Bash syntax, and 
 _Date: 2026-12-03_
 
 Add a CKC-only AWS test with the existing 25-minute ramp to 50k and a five-minute steady window, followed by immediate publication stop and normal evidence collection.
-Use native CPU HPA at 85% with 1–6 pods and a five-minute scale-down window. Retain the 150-second traffic warm-up on three `kafka.t3.small` brokers.
+Use native CPU HPA with 1–6 pods and a five-minute scale-down window. Lower its CPU target from 85% to 65% after the first run.
+Retain the 150-second traffic warm-up on three `kafka.t3.small` brokers and lower the per-donor cap from 300 to 100 simultaneous delegations.
 Start after preparation without UTC-hour alignment. Passed 98 AWS and 97 shared orchestration tests. No AWS run was launched.
+The tuned configuration passed validation and the focused HPA and warm-up manifest test.

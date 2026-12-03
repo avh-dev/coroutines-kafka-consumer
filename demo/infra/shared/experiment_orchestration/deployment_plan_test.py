@@ -975,11 +975,17 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual((1, 6), (hpa["minReplicas"], hpa["maxReplicas"]))
         self.assertEqual(
             [{"type": "Resource", "resource": {"name": "cpu", "target": {
-                "type": "Utilization", "averageUtilization": 85,
+                "type": "Utilization", "averageUtilization": 65,
             }}}],
             hpa["metrics"],
         )
         self.assertEqual(300, hpa["behavior"]["scaleDown"]["stabilizationWindowSeconds"])
+        application = next(
+            item for item in manifests
+            if item["kind"] == "Deployment" and item["metadata"]["name"] == "ckc-demo"
+        )
+        container = application["spec"]["template"]["spec"]["containers"][0]
+        self.assertIn({"name": "TRAFFIC_WARMUP_MAX_INFLIGHT_DELEGATIONS", "value": "100"}, container["env"])
 
     def test_thread_stats_replica_demand_excludes_jit_and_uses_requested_cpu(self) -> None:
         plan = {
