@@ -2195,6 +2195,8 @@ class SessionController:
                 "victoriametrics/victoria-metrics:v1.102.1",
                 "-storageDataPath=/victoria-metrics-data",
                 "-httpListenAddr=:9090",
+                # Snapshots and native chunks retain their original timestamps.
+                "-retentionPeriod=100y",
             ])
             health_url = f"http://127.0.0.1:{port}/health"
             for _ in range(60):

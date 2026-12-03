@@ -602,6 +602,7 @@
 | [INFRA-392](#infra-392) | Scale AWS CKC by Thread Stats CPU excluding native JIT. | DONE |
 | [INFRA-393](#infra-393) | Include shared stub logs in AWS telemetry evidence. | DONE |
 | [INFRA-394](#infra-394) | Prepare a 30-minute CKC-only AWS 50k test with native CPU HPA. | DONE |
+| [INFRA-395](#infra-395) | Preserve historical metrics when restoring evidence. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7569,3 +7570,12 @@ Use native CPU HPA with 1–6 pods and a five-minute scale-down window. Lower it
 Retain the 150-second traffic warm-up on three `kafka.t3.small` brokers with 300 simultaneous delegations per donor and 500 processing workers per topic per pod.
 Start after preparation without UTC-hour alignment. Passed 98 AWS and 97 shared orchestration tests. No AWS run was launched.
 The tuned configuration passed validation and the focused HPA and warm-up manifest test.
+
+<a id="infra-395"></a>
+### INFRA-395 - Preserve historical metrics during evidence restore
+
+_Date: 2026-12-03_
+
+Set 100-year retention on the VictoriaMetrics and Prometheus instances that open archived evidence.
+Apply the same retention to the temporary local VictoriaMetrics instance used for AWS report generation, including recovery from native chunks.
+Verified that VictoriaMetrics keeps a year-old sample across restart and Prometheus keeps a year-old TSDB block alongside current data. Passed 52 result-bundle and 98 AWS tests.
