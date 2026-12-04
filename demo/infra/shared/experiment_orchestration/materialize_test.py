@@ -15,6 +15,47 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 class MaterializeTest(unittest.TestCase):
+    def test_aws_dedicated_warmup_uses_arm_node_and_separate_transport(self) -> None:
+        source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hpa-50k-30m.yaml"
+        document = yaml.safe_load(source.read_text())
+        document["environments"]["aws"]["warmup_kafka"] = {"placement": "warmup"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            experiment_path = root / source.name
+            experiment_path.write_text(yaml.safe_dump(document))
+            resolved = resolve_experiment_definition(experiment_path, environment="aws")
+            target, = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
+            deployment = yaml.safe_load(target.definition_path.read_text())["deployment"]
+            plan = yaml.safe_load(target.deployment_plan_path.read_text())
+            terraform = yaml.safe_load((root / "environment/terraform-lab-inputs.json").read_text())
+
+        node_selector = {"ckc.dev/role": "warmup", "kubernetes.io/arch": "arm64"}
+        manifests = render_project_manifests(plan, DeploymentBindings(
+            run_id="run-warmup", application_image="demo:latest", stubs_image="stubs:latest",
+            load_test_image="load-test:latest", kafka_bootstrap="msk:9094", kafka_security_protocol="SSL",
+            redis_host="redis", audit_host="audit", warmup_kafka_image="warmup:arm64",
+            warmup_node_selector=node_selector,
+            warmup_tolerations=({"key": "dedicated", "effect": "NoSchedule", "value": "warmup"},),
+        ))
+        self.assertTrue(terraform["warmup_node_group_enabled"])
+        self.assertEqual("tls", deployment["kafka_transport"])
+        self.assertEqual(3, len(deployment["kafka_topics"]))
+        self.assertEqual(4, len(deployment["warmup_kafka"]["topics"]))
+        pods = {
+            item["metadata"]["name"]: item["spec"]["template"]["spec"]
+            for item in manifests if item["kind"] == "Deployment"
+        }
+        broker = pods["ckc-warmup-kafka"]
+        self.assertEqual(node_selector, broker["nodeSelector"])
+        self.assertEqual("warmup", broker["tolerations"][0]["value"])
+        self.assertEqual("warmup:arm64", broker["containers"][0]["image"])
+        env = {entry["name"]: entry["value"] for entry in pods["ckc-demo"]["containers"][0]["env"] if "value" in entry}
+        self.assertEqual("msk:9094", env["KAFKA_BOOTSTRAP_SERVERS"])
+        self.assertEqual("SSL", env["DEMO_KAFKA_SECURITY_PROTOCOL"])
+        for connection in ("CONTROL", "DESTINATION"):
+            self.assertEqual("ckc-warmup-kafka:9092", env[f"TRAFFIC_WARMUP_{connection}_KAFKA_BOOTSTRAP_SERVERS"])
+            self.assertEqual("PLAINTEXT", env[f"TRAFFIC_WARMUP_{connection}_KAFKA_SECURITY_PROTOCOL"])
+
     def test_materializes_eks_1_35_autoscaling_smoke(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-eks-1-35-autoscaling-smoke.yaml"
         resolved = resolve_experiment_definition(source, environment="aws")

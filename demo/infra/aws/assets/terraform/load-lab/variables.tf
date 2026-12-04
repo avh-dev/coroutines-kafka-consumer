@@ -309,3 +309,8 @@ variable "elasticache_num_cache_clusters" {
   type        = number
   default     = 2
 }
+variable "warmup_node_group_enabled" {
+  description = "Provision one dedicated ARM node for the warm-up Kafka broker."
+  type        = bool
+  default     = false
+}

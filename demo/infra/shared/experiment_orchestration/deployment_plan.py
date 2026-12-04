@@ -10,18 +10,13 @@ from typing import Any, Mapping
 
 import yaml
 
+from .contract import WARMUP_KAFKA_CONTROL_TOPIC
 from .definition import ResolvedExperiment, ResolvedTarget
 
 
 STUB_SERVICE_PORT = 8085
 WARMUP_KAFKA_SERVICE = "ckc-warmup-kafka"
 WARMUP_KAFKA_LIFECYCLE_TOPIC = "ckc.traffic-warmup.lifecycle"
-WARMUP_KAFKA_CONTROL_TOPIC = "ckc.traffic-warmup.v6.control"
-WARMUP_KAFKA_DESTINATION_TOPICS = (
-    "ckc.traffic-warmup.v6.order.events",
-    "ckc.traffic-warmup.v6.batch.events",
-    "ckc.traffic-warmup.v6.cauldron.events",
-)
 WARMUP_KAFKA_PORT = 9092
 DEPLOYMENT_PLAN_VERSION = 1
 GENERATED_ENV_NAMES = {
@@ -132,6 +127,8 @@ class DeploymentBindings:
     application_node_selector: Mapping[str, str] | None = None
     application_tolerations: tuple[Mapping[str, str], ...] = ()
     support_node_selector: Mapping[str, str] | None = None
+    warmup_node_selector: Mapping[str, str] | None = None
+    warmup_tolerations: tuple[Mapping[str, str], ...] = ()
     load_test_node_selector: Mapping[str, str] | None = None
     load_test_environment: Mapping[str, Any] | None = None
     autoscaling_metrics_url: str | None = None
@@ -326,6 +323,8 @@ def aws_terraform_variables(
                 result[destination] = copy.deepcopy(raw[source])
     if str(result.get("kafka_mode") or "").lower() == "msk":
         result["kafka_transport"] = "TLS_PLAINTEXT"
+    if (environment.get("warmup_kafka") or {}).get("enabled"):
+        result["warmup_node_group_enabled"] = True
     if runtime:
         result.update(copy.deepcopy(dict(runtime)))
     return result
@@ -792,11 +791,13 @@ def _warmup_kafka_manifests(
         "ckc_test_definition": bindings.test_definition,
     }
     placement = str(configuration.get("placement") or "application")
-    node_selector = (
-        bindings.application_node_selector
-        if placement == "application"
-        else bindings.support_node_selector
-    )
+    node_selector, tolerations = {
+        "application": (bindings.application_node_selector, bindings.application_tolerations),
+        "support": (bindings.support_node_selector, ()),
+        "warmup": (bindings.warmup_node_selector, bindings.warmup_tolerations),
+    }[placement]
+    if placement == "warmup" and (not node_selector or not tolerations):
+        raise ValueError("Dedicated warm-up placement requires node selector and tolerations")
     heap = str(configuration.get("heap") or "512Mi")
     jvm_heap = heap.removesuffix("Mi") + "m" if heap.endswith("Mi") else heap.removesuffix("Gi") + "g"
     bootstrap_timeout = int(configuration.get("bootstrap_timeout_seconds") or 120)
@@ -875,8 +876,8 @@ def _warmup_kafka_manifests(
         pod_spec["terminationGracePeriodSeconds"] = shutdown["termination_grace_period_seconds"]
     if node_selector:
         pod_spec["nodeSelector"] = dict(node_selector)
-    if placement == "application" and bindings.application_tolerations:
-        pod_spec["tolerations"] = [dict(item) for item in bindings.application_tolerations]
+    if tolerations:
+        pod_spec["tolerations"] = [dict(item) for item in tolerations]
     deployment = {
         "apiVersion": "apps/v1",
         "kind": "Deployment",
@@ -963,6 +964,10 @@ def render_project_manifests(plan: Mapping[str, Any], bindings: DeploymentBindin
     dedicated_transport = warmup_kafka.get("enabled") and warmup_enabled
     if warmup_kafka.get("enabled") or "TRAFFIC_WARMUP_ENABLED" in runtime_env:
         computed_env["TRAFFIC_WARMUP_ENABLED"] = str(warmup_enabled).lower()
+    aws_warmup = warmup_enabled and (plan.get("experiment") or {}).get("environment") == "aws"
+    if aws_warmup:
+        computed_env.setdefault("TRAFFIC_WARMUP_NAMESPACE", bindings.run_id)
+        computed_env.setdefault("TRAFFIC_WARMUP_CONTROL_TOPIC", WARMUP_KAFKA_CONTROL_TOPIC)
     if dedicated_transport:
         warmup_bootstrap = f"{WARMUP_KAFKA_SERVICE}:{WARMUP_KAFKA_PORT}"
         computed_env.update({
@@ -973,9 +978,7 @@ def render_project_manifests(plan: Mapping[str, Any], bindings: DeploymentBindin
         })
         if warmup_kafka.get("coordinated_shutdown") is not None:
             computed_env["TRAFFIC_WARMUP_BROKER_LIFECYCLE_TOPIC"] = WARMUP_KAFKA_LIFECYCLE_TOPIC
-    elif warmup_enabled and (plan.get("experiment") or {}).get("environment") == "aws":
-        computed_env.setdefault("TRAFFIC_WARMUP_NAMESPACE", bindings.run_id)
-        computed_env.setdefault("TRAFFIC_WARMUP_CONTROL_TOPIC", WARMUP_KAFKA_CONTROL_TOPIC)
+    elif aws_warmup:
         endpoint_algorithm = bindings.kafka_ssl_endpoint_identification_algorithm
         for connection in ("CONTROL", "DESTINATION"):
             prefix = f"TRAFFIC_WARMUP_{connection}_KAFKA_"

@@ -53,3 +53,12 @@ resource "aws_ecr_repository" "kafka_network_exporter" {
   image_scanning_configuration { scan_on_push = true }
   tags = local.tags
 }
+
+resource "aws_ecr_repository" "warmup_kafka" {
+  name                 = "${local.name}/warmup-kafka"
+  force_delete         = true
+  image_tag_mutability = "MUTABLE"
+
+  image_scanning_configuration { scan_on_push = true }
+  tags = local.tags
+}

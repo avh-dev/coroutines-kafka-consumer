@@ -389,7 +389,39 @@ module "eks" {
           CkcNodeRole = "application"
         })
       }
-    }) : tomap({})
+    }) : tomap({}),
+    var.warmup_node_group_enabled ? {
+      warmup = {
+        instance_types             = ["t4g.small"]
+        ami_type                   = "AL2023_ARM_64_STANDARD"
+        capacity_type              = "ON_DEMAND"
+        desired_size               = 1
+        min_size                   = 1
+        max_size                   = 1
+        use_custom_launch_template = true
+        credit_specification       = { cpu_credits = "standard" }
+        block_device_mappings = {
+          root = {
+            device_name = "/dev/xvda"
+            ebs = {
+              volume_type           = "gp3"
+              volume_size           = 20
+              delete_on_termination = true
+            }
+          }
+        }
+        labels = { "ckc.dev/role" = "warmup" }
+        taints = {
+          dedicated_warmup = {
+            key    = "dedicated"
+            value  = "warmup"
+            effect = "NO_SCHEDULE"
+          }
+        }
+        tag_specifications   = ["instance", "volume"]
+        launch_template_tags = merge(local.tags, { CkcNodeRole = "warmup" })
+      }
+    } : {}
   )
 
   tags = local.tags

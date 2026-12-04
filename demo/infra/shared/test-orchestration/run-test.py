@@ -29,6 +29,7 @@ from experiment_orchestration.definition_environment import normalized_chaos_ste
 from experiment_orchestration.diagnostic_steps import normalize as normalize_diagnostic_steps
 from experiment_orchestration.deployment_plan import STUB_SERVICE_PORT, DeploymentBindings, render_project_manifests
 from experiment_orchestration.drain import DRAINED, IDLE, ConsumerDrainTracker, exact_group_regex
+from experiment_orchestration.warmup_broker import warmup_broker_start
 
 
 PROCESSING_TOTAL_QUERY = (
@@ -37,6 +38,10 @@ PROCESSING_TOTAL_QUERY = (
     "(sum(demo_ckc_record_dropped_total) or vector(0))"
 )
 RUN_PHASE_PREFIX = "CKC_RUN_PHASE "
+WARMUP_NODE_SELECTOR = {"ckc.dev/role": "warmup", "kubernetes.io/arch": "arm64"}
+WARMUP_NODE_TOLERATIONS = (
+    {"key": "dedicated", "operator": "Equal", "value": "warmup", "effect": "NoSchedule"},
+)
 
 
 def emit_run_phase(phase: str, **details: Any) -> None:
@@ -188,11 +193,20 @@ def prometheus_scalar(metrics_url: str, expression: str) -> float | None:
     return float(value[1]) if isinstance(value, list) and len(value) == 2 else None
 
 
+def warmup_broker_metrics() -> dict[str, str]:
+    selector = '{namespace="ckc-app",container="kafka",pod=~"ckc-warmup-kafka-.*"}'
+    return {
+        "warmup_broker_cpu": "container_cpu_usage_seconds_total" + selector,
+        "warmup_broker_memory": "container_memory_working_set_bytes" + selector,
+    }
+
+
 def wait_for_telemetry_ready(
     metrics_url: str,
     report_path: Path,
     timeout_seconds: int = 300,
     run_id: str | None = None,
+    warmup_broker_enabled: bool = False,
 ) -> str:
     network_selector = f'{{run_id="{run_id}"}}' if run_id else ""
     checks = {
@@ -207,6 +221,8 @@ def wait_for_telemetry_ready(
         "kafka_network_rules": f"min(ckc_kafka_network_rules_present{network_selector})",
         "kafka_network_counter_reads": f"min(ckc_kafka_network_counter_read_success{network_selector})",
     }
+    if warmup_broker_enabled:
+        checks.update({name: f"count({expr})" for name, expr in warmup_broker_metrics().items()})
     deadline = time.monotonic() + timeout_seconds
     attempts: list[dict[str, Any]] = []
     while True:
@@ -623,6 +639,7 @@ def collect_workload_logs(logs_dir: Path) -> None:
     logs_dir.mkdir(parents=True, exist_ok=True)
     for namespace, selector in (
         ("ckc-app", "ckc.dev/component=application"),
+        ("ckc-app", "ckc.dev/component=warmup-kafka"),
         ("ckc-app", "app.kubernetes.io/name=ckc-demo-stubs"),
         ("kube-system", "app.kubernetes.io/name=cluster-autoscaler"),
     ):
@@ -641,7 +658,10 @@ def collect_workload_logs(logs_dir: Path) -> None:
             pod_name = item.get("metadata", {}).get("name")
             if not pod_name:
                 continue
-            log_text = run(["kubectl", "-n", namespace, "logs", pod_name], capture_output=True, check=False)
+            command = ["kubectl", "-n", namespace, "logs", pod_name]
+            if selector == "ckc.dev/component=warmup-kafka":
+                command.append("--timestamps")
+            log_text = run(command, capture_output=True, check=False)
             (logs_dir / f"{namespace}-{pod_name}.log").write_text(log_text, encoding="utf-8")
 
 
@@ -906,6 +926,7 @@ def environment_evidence(lab_context: dict[str, Any], job_name: str | None = Non
         info = status.get("nodeInfo") if isinstance(status.get("nodeInfo"), dict) else {}
         nodes.append({
             "name": metadata.get("name"),
+            "provider_id": (item.get("spec") or {}).get("providerID"),
             "instance_type": labels.get("node.kubernetes.io/instance-type") or labels.get("beta.kubernetes.io/instance-type"),
             "node_group": labels.get("eks.amazonaws.com/nodegroup"),
             "role": labels.get("ckc.dev/role"),
@@ -932,6 +953,8 @@ def environment_evidence(lab_context: dict[str, Any], job_name: str | None = Non
         "kafka_exporter": ("ckc-observability", "app.kubernetes.io/name=ckc-kafka-exporter"),
         "cluster_autoscaler": ("kube-system", "app.kubernetes.io/name=cluster-autoscaler"),
     }
+    if lab_context.get("warmup_kafka_image"):
+        role_selectors["warmup_kafka"] = ("ckc-app", "ckc.dev/component=warmup-kafka")
     if job_name:
         role_selectors["producer"] = ("ckc-loadtest", f"job-name={job_name}")
     for role, (namespace, selector) in role_selectors.items():
@@ -1079,7 +1102,7 @@ def normalized_run_plan(deployment: dict[str, Any]) -> dict[str, Any]:
     return {"topics": topics}
 
 
-def deploy_workloads(
+def render_workload_manifest(
     repo_dir: Path,
     definition: dict[str, Any],
     lab_context: dict[str, Any],
@@ -1097,12 +1120,17 @@ def deploy_workloads(
     if not plan_path.is_file():
         raise FileNotFoundError(f"Generated deployment plan was not found: {plan_path}")
     plan = yaml.safe_load(plan_path.read_text(encoding="utf-8"))
+    warmup = (definition["deployment"].get("warmup_kafka") or {}).get("enabled", False)
+    if warmup and not lab_context.get("warmup_kafka_image"):
+        raise ValueError("Dedicated AWS warm-up Kafka requires a published image in the lab context")
+    experiment_label = re.sub(r"[^a-zA-Z0-9_.-]+", "-", plan["experiment"]["name"])[:63].strip("-_.")
     manifests = render_project_manifests(plan, DeploymentBindings(
         run_id=run_id,
         application_image=f"{registry}/demo:latest",
         stubs_image=f"{registry}/demo-stubs:latest",
         load_test_image=f"{registry}/load-test:latest",
         kafka_network_exporter_image=f"{registry}/kafka-network-exporter:latest",
+        warmup_kafka_image=lab_context.get("warmup_kafka_image") or "",
         kafka_bootstrap=as_str(lab_context.get("kafka_bootstrap"), ""),
         kafka_security_protocol=as_str(lab_context.get("kafka_security_protocol"), "PLAINTEXT"),
         redis_host=as_str(lab_context.get("redis_host"), ""),
@@ -1114,6 +1142,9 @@ def deploy_workloads(
         application_node_selector=lab_context.get("application_node_selector"),
         application_tolerations=tuple(lab_context.get("application_tolerations") or ()),
         support_node_selector=lab_context.get("support_node_selector"),
+        warmup_node_selector=WARMUP_NODE_SELECTOR,
+        warmup_tolerations=WARMUP_NODE_TOLERATIONS,
+        test_definition=experiment_label or definition_path.stem,
         load_test_node_selector=lab_context.get("load_test_node_selector"),
         autoscaling_metrics_url=lab_context.get("autoscaling_metrics_url"),
     ))
@@ -1121,8 +1152,34 @@ def deploy_workloads(
     generated_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = generated_dir / "project-deployment.yaml"
     manifest_path.write_text(yaml.safe_dump_all(application_manifests, sort_keys=False), encoding="utf-8")
-    run(["kubectl", "apply", "-f", str(manifest_path)])
     return manifest_path
+
+
+def deploy_workloads(manifest_path: Path, warmup: dict[str, Any]) -> None:
+    command = ["kubectl", "apply", "-f", str(manifest_path)]
+    if warmup.get("enabled"):
+        selector = "ckc.dev/component"
+        timeout = warmup["bootstrap_timeout_seconds"] + warmup["prewarm_timeout_seconds"] + 300
+        try:
+            run([*command, "-l", f"{selector}=warmup-kafka"])
+            run([
+                "kubectl", "-n", "ckc-app", "rollout", "status",
+                "deployment/ckc-warmup-kafka", f"--timeout={timeout}s",
+            ])
+        except SystemExit as error:
+            raise RuntimeError("AWS preparation failed: dedicated warm-up Kafka did not become ready") from error
+        command.extend(["-l", f"{selector}!=warmup-kafka"])
+    run(command)
+
+
+def warmup_broker_pods() -> dict[str, Any]:
+    command = [
+        "kubectl", "-n", "ckc-app", "get", "pods", "-l", "ckc.dev/component=warmup-kafka", "-o", "json",
+    ]
+    pods = kubectl_json(command)
+    if not pods.get("items"):
+        return kubectl_json(command)
+    return pods
 
 
 def deploy_load_workload(
@@ -1159,6 +1216,9 @@ def deploy_load_workload(
         application_node_selector=lab_context.get("application_node_selector"),
         application_tolerations=tuple(lab_context.get("application_tolerations") or ()),
         support_node_selector=lab_context.get("support_node_selector"),
+        warmup_node_selector=WARMUP_NODE_SELECTOR,
+        warmup_tolerations=WARMUP_NODE_TOLERATIONS,
+        warmup_kafka_image=lab_context.get("warmup_kafka_image") or "",
         load_test_node_selector=lab_context.get("load_test_node_selector"),
         autoscaling_metrics_url=lab_context.get("autoscaling_metrics_url"),
     ))
@@ -1272,6 +1332,10 @@ def main() -> None:
     orchestration_started_at = utc_now_text()
     started_at: str | None = None
     deployment = require_section(definition, "deployment")
+    warmup = deployment.get("warmup_kafka") or {}
+    warmup_started_at = None
+    warmup_startup_pods = None
+    metrics_url = as_str(lab_context.get("metrics_url"), "http://127.0.0.1:9090")
     metadata = {
         "run_id": run_id,
         "test_name": definition.get("name", "unnamed"),
@@ -1298,18 +1362,22 @@ def main() -> None:
         reset_target_data(repo_dir, definition_path, lab_context, kafka_metadata_output)
         packet_capture_enabled = any(step["type"] == "tcpdump" for step in diagnostic_steps)
         network_counters_enabled = any(step["type"] == "kafka-network-counters" for step in diagnostic_steps)
-        project_manifest = deploy_workloads(
+        project_manifest = render_workload_manifest(
             repo_dir, definition, lab_context, registry, packet_capture_enabled, network_counters_enabled, run_id,
             definition_path, run_dir / "generated",
         )
+        deploy_workloads(project_manifest, warmup)
+        if warmup.get("enabled"):
+            warmup_startup_pods = warmup_broker_pods()
+            warmup_started_at = warmup_broker_start(warmup_startup_pods)
         wait_for_demo_rollout()
         if stub_settings is not None:
             configure_stubs(stub_settings, run_dir / "logs" / "configure-stubs.log")
         if bool(lab_context.get("prometheus_bridge_enabled", True)):
             configure_prometheus_bridge(runner_home, port_forward_pid_file, port_forward_log_file)
-        metrics_url = as_str(lab_context.get("metrics_url"), "http://127.0.0.1:9090")
         telemetry_ready_at = wait_for_telemetry_ready(
-            metrics_url, run_dir / "telemetry-readiness.json", run_id=run_id
+            metrics_url, run_dir / "telemetry-readiness.json", run_id=run_id,
+            warmup_broker_enabled=bool(warmup.get("enabled")),
         )
         schedule_resolved_at = datetime.now(timezone.utc)
         scheduled_start = scheduled_start_at(
@@ -1441,6 +1509,11 @@ def main() -> None:
         print(f"  run_id={run_id}")
         print(f"  expected_duration_seconds={load_profile_seconds}")
         print(f"  reports_dir={run_dir}")
+    except (Exception, SystemExit) as error:
+        if started_at is None:
+            metadata["preparation_error"] = str(error)
+            (run_dir / "run-metadata.json").write_text(json_dump(metadata) + "\n", encoding="utf-8")
+        raise
     finally:
         if diagnostics_process is not None and diagnostics_process.poll() is None:
             diagnostics_process.terminate()
@@ -1456,6 +1529,21 @@ def main() -> None:
         collect_workload_logs(logs_dir)
         collect_cluster_diagnostics(run_dir)
         ended_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        if warmup.get("enabled"):
+            warmup_evidence = run_dir / "warmup-kafka"
+            warmup_evidence.mkdir(exist_ok=True)
+            pods = warmup_broker_pods()
+            if warmup_startup_pods is None:
+                warmup_started_at = warmup_broker_start(pods)
+            else:
+                (warmup_evidence / "startup-pods.json").write_text(json_dump(warmup_startup_pods) + "\n", encoding="utf-8")
+            (warmup_evidence / "pods.json").write_text(json_dump(pods) + "\n", encoding="utf-8")
+            for name, selector in warmup_broker_metrics().items():
+                try:
+                    samples = victoria_export(metrics_url, selector, warmup_started_at or orchestration_started_at, ended_at)
+                    (warmup_evidence / f"{name}.json").write_text(json_dump(samples) + "\n", encoding="utf-8")
+                except (OSError, ValueError, RuntimeError) as error:
+                    (warmup_evidence / f"{name}-error.txt").write_text(str(error) + "\n", encoding="utf-8")
         if started_at and status != "COMPLETED":
             append_experiment_event(run_dir, {
                 "timestamp": ended_at,
@@ -1472,6 +1560,7 @@ def main() -> None:
                 "orchestration_started_at": orchestration_started_at,
                 "started_at": started_at or orchestration_started_at,
                 "ended_at": ended_at,
+                **({"warmup_broker_started_at": warmup_started_at} if warmup.get("enabled") else {}),
             }) + "\n",
             encoding="utf-8",
         )

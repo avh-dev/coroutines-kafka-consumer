@@ -84,6 +84,70 @@ and deployment plan are generated internal hand-offs and retained as evidence.
 Each target receives a separate run ID, audit analysis, and verified artifact
 directory under `result/runs/`.
 
+### Dedicated CKC warm-up Kafka
+
+For an AWS experiment using MSK with TLS, add this configuration alongside
+`lab` under `environments.aws`:
+
+```yaml
+warmup_kafka:
+  enabled: true
+  placement: warmup
+```
+
+This provisions one on-demand `t4g.small` with an Amazon Linux 2023 ARM64 AMI,
+standard CPU credits, and a 20 GiB gp3 root volume. The broker defaults to a
+512 MiB heap, 300m CPU and 768 MiB requests, and 1 CPU and 1 GiB limits. MSK
+hosts the workload topics over TLS. The EKS broker hosts the four warm-up topics.
+The runner waits for topic creation and broker prewarm before deploying CKC.
+Set `enabled: false` to route warm-up traffic through the primary MSK for
+targets with traffic warm-up enabled.
+
+The normal build publishes `warmup-kafka:latest` to ECR as `linux/arm64` and
+builds the other images as `linux/amd64`. With `--skip-build-images`, the
+controller uses the digest of the previously published ARM image. The operator
+needs permission to create the warm-up ECR repository on its first use.
+
+For a live infrastructure check, use a copy of the EKS autoscaling smoke.
+From the repository root, with the AWS credentials and build tools above:
+
+```bash
+mkdir -p .tmp
+warmup_smoke_dir="$(mktemp -d .tmp/aws-arm-warmup-smoke.XXXXXX)"
+python3 - "${warmup_smoke_dir}/aws-arm-warmup-smoke.yaml" <<'PY'
+import sys
+from pathlib import Path
+
+import yaml
+
+source = Path("demo/infra/experiments/aws-eks-1-35-autoscaling-smoke.yaml")
+experiment = yaml.safe_load(source.read_text())
+experiment["name"] = "aws-arm-warmup-smoke"
+experiment["environments"]["aws"]["warmup_kafka"] = {"enabled": True, "placement": "warmup"}
+Path(sys.argv[1]).write_text(yaml.safe_dump(experiment, sort_keys=False))
+PY
+demo/infra/run-experiment.sh "${warmup_smoke_dir}/aws-arm-warmup-smoke.yaml" --environment aws
+```
+
+The local session results live under `.demo-infra/experiments/aws/<session-id>/`.
+Follow `commands.log` there while the session is running.
+In the final evidence archive, the target deployment manifest records both Kafka
+connections. `diagnostics/targets/<target>/warmup-kafka/` contains pod placement,
+broker logs, and cAdvisor CPU and memory samples from preparation through the run.
+The controller checks for both metric series from the first observed broker
+container start through run end. Unverifiable first starts, missing samples,
+and gaps longer than 60 seconds mark artifact collection incomplete. See
+`metrics-coverage.json` in the same directory for the coverage status
+independently of the workload status. An incomplete collection still archives
+the available VictoriaMetrics snapshot and Grafana dashboard for restoration.
+Check for `broker_prewarm_completed` in the broker log, a warm-up session in the
+CKC application log, and normal processing in the audit. The report estimates
+dedicated EC2 and EBS charges from launch or creation through the first observed
+termination or deletion. The charge breakdown and session cleanup verification
+are under `lab/`, including for failed runs. The estimate uses regional
+on-demand EC2 and single-AZ gp3 rates and requires
+`pricing:GetProducts` on the controller identity.
+
 ### Telegram lifecycle notifications
 
 The checkout-local AWS controller uses the same high-signal lifecycle events as

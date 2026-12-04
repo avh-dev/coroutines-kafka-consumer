@@ -8,11 +8,9 @@ from typing import Any
 
 import yaml
 
-from .contract import write_resolved_experiment
+from .contract import WARMUP_KAFKA_CONTROL_TOPIC, WARMUP_KAFKA_DESTINATION_TOPICS, write_resolved_experiment
 from .definition import ResolvedExperiment, ResolvedTarget
 from .deployment_plan import (
-    WARMUP_KAFKA_CONTROL_TOPIC,
-    WARMUP_KAFKA_DESTINATION_TOPICS,
     aws_terraform_variables,
     build_deployment_plan,
     traffic_warmup_enabled,
@@ -91,6 +89,14 @@ def materialize_target(
     if warmup_kafka.get("enabled"):
         if main_names.intersection(warmup_kafka["topics"]):
             raise ValueError("Warm-up Kafka topics must not be provisioned on the primary Kafka cluster")
+        if experiment.environment == "aws":
+            definition["deployment"]["kafka_transport"] = "tls"
+            if warmup_enabled:
+                control_topic = str(runtime_env.get("TRAFFIC_WARMUP_CONTROL_TOPIC", WARMUP_KAFKA_CONTROL_TOPIC))
+                if control_topic in WARMUP_KAFKA_DESTINATION_TOPICS or set(warmup_kafka["topics"]) != {
+                    control_topic, *WARMUP_KAFKA_DESTINATION_TOPICS,
+                }:
+                    raise ValueError("AWS warm-up Kafka requires the control topic and the three destination topics")
         deployment["warmup_kafka"] = {**warmup_kafka, "enabled": warmup_enabled}
     elif warmup_enabled and experiment.environment == "aws":
         control_topic = str(runtime_env.get("TRAFFIC_WARMUP_CONTROL_TOPIC", WARMUP_KAFKA_CONTROL_TOPIC))

@@ -16,6 +16,12 @@ from .workload import deep_merge, load_yaml, validate_resolved_test
 
 
 SCHEMA_VERSION = 2
+WARMUP_KAFKA_CONTROL_TOPIC = "ckc.traffic-warmup.v6.control"
+WARMUP_KAFKA_DESTINATION_TOPICS = (
+    "ckc.traffic-warmup.v6.order.events",
+    "ckc.traffic-warmup.v6.batch.events",
+    "ckc.traffic-warmup.v6.cauldron.events",
+)
 ENVIRONMENT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 DEFAULT_LOAD_TEST_RESOURCES = {
     "cpu_request": "500m",
@@ -224,7 +230,7 @@ def normalize_internal_lab_kafka(value: Any) -> dict[str, Any]:
     }
 
 
-def normalize_warmup_kafka(value: Any) -> dict[str, Any]:
+def normalize_warmup_kafka(value: Any, *, environment: str = "internal-lab") -> dict[str, Any]:
     context = "Experiment environment.warmup_kafka"
     warmup = require_mapping(value, context)
     allowed = {
@@ -239,7 +245,9 @@ def normalize_warmup_kafka(value: Any) -> dict[str, Any]:
     enabled = warmup.get("enabled", True)
     if not isinstance(enabled, bool):
         raise ValueError(f"{context}.enabled must be boolean")
-    configured_topics = warmup.get("topics", [])
+    aws = environment == "aws"
+    default_topics = [WARMUP_KAFKA_CONTROL_TOPIC, *WARMUP_KAFKA_DESTINATION_TOPICS] if aws and enabled else []
+    configured_topics = warmup.get("topics", default_topics)
     if not isinstance(configured_topics, list) or (enabled and not configured_topics):
         raise ValueError(f"{context}.topics must be a non-empty list when enabled")
     topics: list[str] = []
@@ -258,14 +266,17 @@ def normalize_warmup_kafka(value: Any) -> dict[str, Any]:
             seen.add(topic)
 
     placement = str(warmup.get("placement") or "application").strip()
-    if placement not in {"application", "support"}:
-        raise ValueError(f"{context}.placement must be application or support")
+    placements = {"application", "support"}
+    if aws:
+        placements = {"warmup"} if enabled else {"application", "warmup"}
+    if placement not in placements:
+        raise ValueError(f"{context}.placement must be one of {', '.join(sorted(placements))}")
     memory_pattern = re.compile(r"([1-9][0-9]*)(Mi|Gi)")
     heap = str(warmup.get("heap") or "512Mi")
     if not memory_pattern.fullmatch(heap):
         raise ValueError(f"{context}.heap must use Mi or Gi, for example 512Mi")
     defaults = {
-        "requests": {"cpu": "500m", "memory": "768Mi"},
+        "requests": {"cpu": "300m" if aws else "500m", "memory": "768Mi"},
         "limits": {"cpu": "1", "memory": "1Gi"},
     }
     resources = require_mapping(warmup.get("resources") or {}, f"{context}.resources")
@@ -873,11 +884,21 @@ def validate_canonical_experiment(
         experiment, environment, capabilities, needed
     )
     if "warmup_kafka" in environment_definition:
-        environment_definition["warmup_kafka"] = normalize_warmup_kafka(
-            environment_definition["warmup_kafka"]
+        warmup = normalize_warmup_kafka(
+            environment_definition["warmup_kafka"], environment=environment_name
         )
-        if environment_name != "internal-lab" and environment_definition["warmup_kafka"]["enabled"]:
-            raise ValueError("Dedicated warmup_kafka is currently supported only by internal-lab")
+        environment_definition["warmup_kafka"] = warmup
+        if warmup["enabled"] and environment_name == "aws":
+            kafka = (environment_definition.get("lab") or {}).get("kafka") or {}
+            if kafka.get("mode") != "msk" or kafka.get("transport", "tls") != "tls":
+                raise ValueError("AWS warmup_kafka requires lab.kafka.mode msk and TLS transport")
+            if any(
+                ((target.get("lab") or {}).get("kafka") or {}).get("transport", "tls") != "tls"
+                for target in resolved_targets
+            ):
+                raise ValueError("AWS warmup_kafka requires TLS transport for all targets")
+        elif warmup["enabled"] and environment_name != "internal-lab":
+            raise ValueError("Dedicated warmup_kafka is supported by AWS and internal-lab")
     if "chaos.warmup_broker_stop" in needed and "coordinated_shutdown" not in environment_definition.get("warmup_kafka", {}):
         raise ValueError("chaos.warmup_broker_stop requires warmup_kafka.coordinated_shutdown")
     if environment_name != "internal-lab" and any(

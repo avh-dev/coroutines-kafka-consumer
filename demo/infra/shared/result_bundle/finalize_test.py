@@ -21,6 +21,26 @@ from .finalize import (
 
 
 class CanonicalFinalizerTest(unittest.TestCase):
+    def test_failed_aws_archive_preserves_session_cost_and_cleanup_independently(self) -> None:
+        for cost, cleanup in ((True, True), (True, False), (False, True)):
+            with self.subTest(cost=cost, cleanup=cleanup), tempfile.TemporaryDirectory() as directory:
+                session = Path(directory) / "s-20261203-100000-abcdef"
+                result = session / "result"
+                result.mkdir(parents=True)
+                if cost:
+                    (session / "cost-evidence").mkdir()
+                    (session / "cost-evidence/warmup-node.json").write_text('{"status":"available"}')
+                if cleanup:
+                    (session / "cleanup-report.json").write_text('{"status":"CLEAN"}')
+                artifacts = finalize(
+                    result_root=result, report_dir=session / "missing-report", output_dir=session / "final",
+                    experiment="warmup", environment="aws", status="failed",
+                )
+                with tarfile.open(artifacts["evidence"], "r:gz") as archive:
+                    names = archive.getnames()
+                self.assertEqual(cost, any(name.endswith("/lab/warmup-node-cost.json") for name in names))
+                self.assertEqual(cleanup, any(name.endswith("/lab/cleanup-report.json") for name in names))
+
     def test_redacts_jsonl_without_corrupting_log_records(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

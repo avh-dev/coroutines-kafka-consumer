@@ -603,6 +603,7 @@
 | [INFRA-393](#infra-393) | Include shared stub logs in AWS telemetry evidence. | DONE |
 | [INFRA-394](#infra-394) | Prepare a 30-minute CKC-only AWS 50k test with native CPU HPA. | DONE |
 | [INFRA-395](#infra-395) | Preserve historical metrics when restoring evidence. | DONE |
+| [INFRA-396](#infra-396) | Support a dedicated ARM warm-up Kafka broker in AWS. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7579,3 +7580,16 @@ _Date: 2026-12-03_
 Set 100-year retention on the VictoriaMetrics and Prometheus instances that open archived evidence.
 Apply the same retention to the temporary local VictoriaMetrics instance used for AWS report generation, including recovery from native chunks.
 Verified that VictoriaMetrics keeps a year-old sample across restart and Prometheus keeps a year-old TSDB block alongside current data. Passed 52 result-bundle and 98 AWS tests.
+
+<a id="infra-396"></a>
+### INFRA-396 - Support a dedicated ARM warm-up Kafka broker in AWS
+
+_Date: 2026-12-03_
+
+Add an opt-in EKS ARM node group and deploy the shared warm-up broker there.
+Keep workload topics on MSK and require the dedicated broker to finish its startup warm-up before measurement.
+Preserve scheduling, utilization, cost, and cleanup evidence for the dedicated node.
+Validated the ARM64 image, both Terraform configurations with a mock provider, and the AWS and internal-lab unit suites. Live AWS acceptance remains for review.
+Review fixes select the single-AZ gp3 price by usage type, preserve cost and cleanup independently on early failures, and verify broker telemetry coverage independently of workload status.
+Incomplete runs retain the available target snapshot and Grafana dashboard. Broker telemetry coverage requires a verifiable first container start.
+Retry an empty Kubernetes pod response once after broker rollout so a transient read failure does not invalidate complete metrics.

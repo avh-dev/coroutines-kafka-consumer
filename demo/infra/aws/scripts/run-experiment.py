@@ -8,6 +8,7 @@ import copy
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -26,12 +27,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+import yaml
+
 
 SHARED_INFRA = Path(__file__).resolve().parents[2] / "shared"
 if str(SHARED_INFRA) not in sys.path:
     sys.path.insert(0, str(SHARED_INFRA))
 
 from experiment_orchestration import materialize_experiment, resolve_experiment_definition
+from experiment_orchestration.warmup_broker import warmup_broker_start
 from experiment_notifications import load_environment_file, notify
 from experiment_report import generate_experiment_reports
 from audit_windows import write_measurement_windows
@@ -44,6 +48,7 @@ MIN_TARGET_WATCHDOG_SECONDS = 3600
 TARGET_WATCHDOG_SAFETY_SECONDS = 1800
 COST_EXPLORER_REGION = "us-east-1"
 COST_ALLOCATION_TAG = "SessionId"
+WARMUP_METRICS_MAX_GAP_SECONDS = 60  # Four 15-second cAdvisor scrape intervals.
 # This is deliberately conservative. An unknown type is recreated rather than
 # asking the MSK API to perform a potentially unsupported reduction.
 MSK_BROKER_CAPACITY_ORDER = {
@@ -550,6 +555,10 @@ class SessionController:
         except Exception as error:
             evidence["status"] = "unavailable"
             evidence["reason"] = f"Cost Explorer collection failed: {error}"
+        if self.config.get("terraform_lab_inputs", {}).get("warmup_node_group_enabled"):
+            warmup_cost = self.estimate_warmup_cost()
+            evidence["warmup_node_estimate"] = warmup_cost
+            json_write(evidence_dir / "warmup-node.json", warmup_cost)
         json_write(evidence_dir / "cost-evidence.json", evidence)
         self.state["cost_evidence"] = {
             "status": evidence["status"],
@@ -558,6 +567,125 @@ class SessionController:
         }
         self.save()
         return evidence
+
+    def observe_warmup_resources(self, instances: dict[str, Any], volumes: dict[str, Any]) -> None:
+        observed_at = utc_text()
+        inventory = self.state.setdefault("warmup_node_inventory", {"instances": {}, "volumes": {}})
+        instances_by_id = {
+            item["InstanceId"]: item
+            for reservation in instances.get("Reservations", [])
+            for item in reservation.get("Instances", [])
+        }
+        volumes_by_id = {item["VolumeId"]: item for item in volumes.get("Volumes", [])}
+        for kind, by_id in (("instances", instances_by_id), ("volumes", volumes_by_id)):
+            history = inventory[kind]
+            for resource_id, item in by_id.items():
+                if {"Key": "CkcNodeRole", "Value": "warmup"} in item.get("Tags", []):
+                    entry = history.setdefault(resource_id, {})
+                    entry["resource"] = item
+                    if kind == "volumes" or item["State"]["Name"] != "terminated":
+                        entry["last_active_observed_at"] = observed_at
+                        entry.pop("inactive_observed_at", None)
+            for resource_id, entry in history.items():
+                item = by_id.get(resource_id)
+                if item is None or (kind == "instances" and item["State"]["Name"] == "terminated"):
+                    entry.setdefault("inactive_observed_at", observed_at)
+        self.save()
+
+    def sample_warmup_resources(self) -> None:
+        if not self.config.get("terraform_lab_inputs", {}).get("warmup_node_group_enabled"):
+            return
+        filters = [
+            "--region", self.config["region"], "--filters",
+            f"Name=tag:SessionId,Values={self.config['session_id']}", "Name=tag:CkcNodeRole,Values=warmup",
+        ]
+        try:
+            instances = self.aws_json(["ec2", "describe-instances", *filters], attempts=1) or {}
+            volumes = self.aws_json(["ec2", "describe-volumes", *filters], attempts=1) or {}
+            self.observe_warmup_resources(instances, volumes)
+        except CommandError as error:
+            self.state["warmup_node_inventory_error"] = str(error)
+            self.save()
+
+    def on_demand_price(self, unit: str, *, usage_type_suffix: str | None = None, **attributes: str) -> dict[str, Any]:
+        filters = [
+            f"Type=TERM_MATCH,Field={key},Value={value}"
+            for key, value in {"regionCode": self.config["region"], **attributes}.items()
+        ]
+        response = self.aws_json([
+            "pricing", "get-products", "--region", "us-east-1",
+            "--service-code", "AmazonEC2", "--filters", *filters,
+        ])
+        prices = []
+        for raw in response.get("PriceList", []):
+            product = json.loads(raw)
+            usage_type = product["product"].get("attributes", {}).get("usagetype")
+            if usage_type_suffix and not re.fullmatch(rf"(?:[A-Z0-9]+-)?{re.escape(usage_type_suffix)}", usage_type or ""):
+                continue
+            for term in product["terms"].get("OnDemand", {}).values():
+                for dimension in term["priceDimensions"].values():
+                    if dimension["unit"] == unit and dimension["beginRange"] == "0":
+                        prices.append({
+                            "sku": product["product"]["sku"],
+                            "rate_code": dimension["rateCode"],
+                            "effective_date": term["effectiveDate"],
+                            "unit": unit,
+                            "usd": dimension["pricePerUnit"]["USD"],
+                            "usage_type": usage_type,
+                        })
+        if len(prices) != 1:
+            raise RuntimeError(f"Expected a single on-demand AWS price for {attributes}, got {len(prices)}")
+        return prices[0]
+
+    def estimate_warmup_cost(self) -> dict[str, Any]:
+        inventory = self.state.get("warmup_node_inventory", {})
+        result: dict[str, Any] = {
+            "source": "AWS Price List and EC2 inventory",
+            "region": self.config["region"],
+            "currency": "USD",
+            "status": "unavailable",
+            "inventory": inventory,
+            "lifetime_end": "First observation of termination or deletion",
+            "ebs_estimate_month_days": 30,
+        }
+        try:
+            if not inventory.get("instances") or not inventory.get("volumes"):
+                raise ValueError("Missing EC2 launch or EBS creation evidence for the warm-up node")
+            charges = []
+            for kind, start_key in (("instances", "LaunchTime"), ("volumes", "CreateTime")):
+                for resource_id, entry in inventory[kind].items():
+                    resource = entry["resource"]
+                    start = parse_utc(resource[start_key])
+                    end = parse_utc(entry.get("inactive_observed_at"))
+                    if start is None or end is None or end < start:
+                        raise ValueError(f"Incomplete lifetime for {resource_id}")
+                    seconds = (end - start).total_seconds()
+                    billed_seconds = Decimal(str(max(60, seconds)))
+                    if kind == "instances":
+                        price = self.on_demand_price(
+                            "Hrs", instanceType=resource["InstanceType"], operatingSystem="Linux",
+                            tenancy="Shared", preInstalledSw="NA", capacitystatus="Used",
+                            operation="RunInstances",
+                        )
+                        quantity = billed_seconds / 3600
+                    else:
+                        price = self.on_demand_price(
+                            "GB-Mo", productFamily="Storage", volumeApiName=resource["VolumeType"],
+                            usage_type_suffix=f"EBS:VolumeUsage.{resource['VolumeType']}",
+                        )
+                        quantity = resource["Size"] * billed_seconds / (30 * 86400)
+                    charges.append({
+                        "resource_id": resource_id, "kind": kind, "started_at": utc_text(start),
+                        "ended_by": utc_text(end), "lifetime_seconds": seconds, "price": price,
+                        "estimated_usd": str((quantity * Decimal(price["usd"])).quantize(Decimal("0.000001"))),
+                    })
+            result.update(
+                status="available", charges=charges,
+                total_estimated_usd=str(sum(Decimal(charge["estimated_usd"]) for charge in charges)),
+            )
+        except (CommandError, RuntimeError, ValueError, KeyError) as error:
+            result["reason"] = str(error)
+        return result
 
     def wait_for_runner(self, instance_id: str, timeout_seconds: int = 900) -> None:
         region = self.config["region"]
@@ -701,10 +829,12 @@ class SessionController:
             self.config["availability_zones"] = available_zones[:3]
         self.save()
         self.ensure_ecr()
+        warmup_enabled = self.config.get("terraform_lab_inputs", {}).get("warmup_node_group_enabled", False)
         if build_images:
             self.run([
                 str(self.repo / "demo/infra/aws/scripts/libexec/build-and-push.sh"),
                 self.config["region"], self.config["image_environment"],
+                str(warmup_enabled).lower(),
             ])
         prefix = f"ckc-load-lab-{self.config['image_environment']}"
         self.state["images"] = {
@@ -717,24 +847,31 @@ class SessionController:
                 ],
                 capture=True,
             )
-            for image in ("demo", "demo-stubs", "load-test")
+            for image in ("demo", "demo-stubs", "load-test") + (("warmup-kafka",) if warmup_enabled else ())
         }
+        if warmup_enabled and not re.fullmatch(r"sha256:[0-9a-f]{64}", self.state["images"]["warmup-kafka"]):
+            raise RuntimeError("The warmup-kafka image must be published to ECR before the experiment")
         self.save()
 
     def ensure_ecr(self) -> None:
         region = self.config["region"]
         environment = self.config["image_environment"]
         repository_names = [f"ckc-load-lab-{environment}/{name}" for name in ("demo", "demo-stubs", "load-test")]
+        warmup_repository = f"ckc-load-lab-{environment}/warmup-kafka"
+        warmup_enabled = self.config.get("terraform_lab_inputs", {}).get("warmup_node_group_enabled", False)
         visible_names = self.aws_json([
             "ecr", "describe-repositories", "--region", region,
             "--query", "repositories[].repositoryName",
         ]) or []
         existing = [name for name in repository_names if name in visible_names]
-        if len(existing) == len(repository_names):
+        complete = len(existing) == len(repository_names)
+        if warmup_enabled:
+            repository_names.append(warmup_repository)
+        if complete and (not warmup_enabled or warmup_repository in visible_names):
             self.state["persistent_ecr"] = {"repositories": repository_names, "created": False}
             self.save()
             return
-        if existing:
+        if existing and not complete:
             missing = sorted(set(repository_names) - set(existing))
             raise RuntimeError(f"ECR repository set is incomplete; existing={existing}, missing={missing}")
 
@@ -747,11 +884,15 @@ class SessionController:
         module = self.repo / "demo/infra/aws/terraform/ecr"
         tf_env = {"TF_DATA_DIR": str(data_path)}
         self.run(["terraform", f"-chdir={module}", "init", "-input=false"], env=tf_env)
+        # Older installations may manage the existing repositories in another checkout.
+        # Only add the new repository to the local ECR state in that case.
+        targets = ["-target=aws_ecr_repository.warmup_kafka"] if complete else []
         self.run(
             [
                 "terraform", f"-chdir={module}", "apply", "-auto-approve", "-input=false",
                 f"-state={state_path}", f"-var=aws_region={region}", f"-var=environment={environment}",
                 f"-var=owner={self.config['owner']}",
+                *targets,
             ],
             env=tf_env,
         )
@@ -854,6 +995,7 @@ class SessionController:
             "eks": config["eks"],
         })
         self.terraform("lab", lab_module, "apply", lab_variables, [])
+        self.sample_warmup_resources()
         lab_outputs = self.terraform_outputs("lab", lab_module)
         self.configure_lab_on_runner(lab_outputs, runner_outputs)
         self.phase("LAB_READY")
@@ -878,6 +1020,8 @@ class SessionController:
             for key in ("runner_instance_type", "runner_root_volume_size"):
                 if key in previous_outputs:
                     lab_outputs[key] = previous_outputs[key]
+        if warmup_digest := self.state.get("images", {}).get("warmup-kafka"):
+            lab_outputs["warmup_kafka_image_digest"] = warmup_digest
         context_path = self.session_dir / "provisioned-lab.json"
         json_write(context_path, lab_outputs)
         context_key = f"sessions/{session_id}/provisioned-lab.json"
@@ -1571,6 +1715,13 @@ class SessionController:
                     self.verify_manifest(result_dir)
                 except Exception as error:
                     target_collection_errors.append(f"{target['name']} artifact manifest: {error}")
+                if config.get("terraform_lab_inputs", {}).get("warmup_node_group_enabled"):
+                    try:
+                        definition = yaml.safe_load(Path(target["local_definition"]).read_text(encoding="utf-8"))
+                        if definition["deployment"].get("warmup_kafka", {}).get("enabled"):
+                            self.verify_warmup_metrics(result_dir)
+                    except (OSError, ValueError, KeyError, RuntimeError, yaml.YAMLError) as error:
+                        target_collection_errors.append(f"{target['name']} warm-up broker metrics: {error}")
             else:
                 target_collection_errors.append(
                     f"{target['name']} runner artifact export: {export_invocation.get('Status', 'unknown')}"
@@ -1582,8 +1733,8 @@ class SessionController:
         self.state["local_result_dirs"] = local_results
         self.state["local_result_dir"] = next(iter(local_results.values())) if len(local_results) == 1 else str(result_root)
         self.state["artifacts_verified"] = not collection_errors
-        if collection_errors:
-            self.state["artifact_collection_errors"] = collection_errors
+        self.state["artifact_collection_status"] = "incomplete" if collection_errors else "complete"
+        self.state["artifact_collection_errors"] = collection_errors
         self.save()
         if collection_errors:
             raise CommandError("AWS artifact collection was incomplete:\n- " + "\n- ".join(collection_errors))
@@ -1604,6 +1755,56 @@ class SessionController:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if digest != item["sha256"] or path.stat().st_size != item["size"]:
                 raise RuntimeError(f"Artifact verification failed: {item['path']}")
+
+    @staticmethod
+    def verify_warmup_metrics(result_dir: Path) -> None:
+        evidence = result_dir / "warmup-kafka"
+        evidence.mkdir(exist_ok=True)
+        coverage_path = evidence / "metrics-coverage.json"
+        coverage: dict[str, Any] = {"status": "incomplete", "max_gap_seconds": WARMUP_METRICS_MAX_GAP_SECONDS}
+        failures: list[str] = []
+        try:
+            run = json.loads((result_dir / "run-status.json").read_text(encoding="utf-8"))
+            startup_pods = evidence / "startup-pods.json"
+            pod_evidence = startup_pods if startup_pods.is_file() else evidence / "pods.json"
+            first_start = parse_utc(warmup_broker_start(json.loads(pod_evidence.read_text(encoding="utf-8"))))
+            start = parse_utc(run.get("warmup_broker_started_at"))
+            end = parse_utc(run.get("ended_at"))
+            if first_start is None or start != first_start:
+                raise ValueError("Cannot verify the first broker container start from Kubernetes pod status")
+            if end is None or end <= first_start:
+                raise ValueError("Missing or invalid run end timestamp")
+            coverage.update(start=utc_text(first_start), end=utc_text(end))
+            start_epoch, end_epoch = first_start.timestamp(), end.timestamp()
+            for name in ("warmup_broker_cpu", "warmup_broker_memory"):
+                try:
+                    series = json.loads((evidence / f"{name}.json").read_text(encoding="utf-8"))
+                    points = sorted({
+                        timestamp / 1000
+                        for row in series
+                        for timestamp, value in zip(row["timestamps"], row["values"], strict=True)
+                        if math.isfinite(value) and start_epoch <= timestamp / 1000 <= end_epoch
+                    })
+                    gaps = [later - earlier for earlier, later in zip(points, points[1:])]
+                    if len(points) < 2:
+                        raise ValueError(f"expected at least two samples, found {len(points)}")
+                    gap = max(points[0] - start_epoch, end_epoch - points[-1], *gaps)
+                    coverage[name] = {
+                        "sample_timestamps": len(points),
+                        "first_sample_at": utc_text(datetime.fromtimestamp(points[0], timezone.utc)),
+                        "last_sample_at": utc_text(datetime.fromtimestamp(points[-1], timezone.utc)),
+                        "longest_gap_seconds": round(gap, 3),
+                    }
+                    if gap > WARMUP_METRICS_MAX_GAP_SECONDS:
+                        failures.append(f"{name}: {gap:.1f}s without samples")
+                except (OSError, TypeError, KeyError, ValueError) as error:
+                    failures.append(f"{name}: {error}")
+        except (OSError, TypeError, ValueError) as error:
+            failures.append(str(error))
+        coverage.update(status="incomplete" if failures else "complete", failures=failures)
+        json_write(coverage_path, coverage)
+        if failures:
+            raise RuntimeError("; ".join(failures))
 
     def cleanup_remote_lab(self) -> None:
         if not self.state.get("runner_instance_id") or not self.state.get("terraform", {}).get("lab", {}).get("created"):
@@ -1637,6 +1838,7 @@ class SessionController:
         except CommandError:
             return
         nodegroups = response.get("nodegroups", [])
+        self.sample_warmup_resources()
         for nodegroup in nodegroups:
             self.run([
                 "aws", "eks", "delete-nodegroup", "--region", region,
@@ -1649,6 +1851,7 @@ class SessionController:
             ]) or {}
             remaining = set(response.get("nodegroups", []))
             nodegroups = [nodegroup for nodegroup in nodegroups if nodegroup in remaining]
+            self.sample_warmup_resources()
             if not nodegroups:
                 break
             if time.monotonic() >= deadline:
@@ -1845,6 +2048,8 @@ class SessionController:
                 "--filters", f"Name=tag:SessionId,Values={config['session_id']}",
             ]) or {}
             active_ec2["volumes"] = sorted(volume["VolumeId"] for volume in volumes.get("Volumes", []))
+            if config.get("terraform_lab_inputs", {}).get("warmup_node_group_enabled"):
+                self.observe_warmup_resources(instances, volumes)
 
             ec2_inventories = {
                 "subnets": (
@@ -2287,8 +2492,9 @@ class SessionController:
 
     def finalize_canonical_artifacts(self, status: str) -> None:
         reports = [Path(value) for value in self.state.get("experiment_reports", [])]
-        configured_result = self.state.get("local_result_dir")
-        result_root = Path(configured_result) if configured_result and Path(configured_result).is_dir() else self.session_dir
+        result_root = self.session_dir / "result"
+        if not result_root.is_dir():
+            result_root = self.session_dir
         report_dir = reports[0].parent if reports else self.session_dir / "missing-report"
         canonical = finalize_artifacts(
             result_root=result_root,
@@ -2588,11 +2794,12 @@ def main() -> None:
         try:
             controller.collect()
         except BaseException as error:
+            controller.state["artifacts_verified"] = False
+            controller.state["artifact_collection_status"] = "incomplete"
+            controller.state["artifact_collection_failure"] = {"at": utc_text(), "message": str(error)}
             if primary_error is None:
                 primary_error = error
-            else:
-                controller.state["artifact_collection_failure"] = {"at": utc_text(), "message": str(error)}
-                controller.save()
+            controller.save()
     except BaseException as error:
         primary_error = primary_error or error
         controller.state["failure"] = {"at": utc_text(), "message": str(error)}

@@ -1734,6 +1734,19 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                     )
         else:
             row("Availability", same(str(cost_evidence.get("reason") or "Cost data is not available yet.")))
+        warmup = cost_evidence.get("warmup_node_estimate")
+        if isinstance(warmup, dict):
+            section("Dedicated warm-up node cost")
+            if warmup.get("status") == "available":
+                row("EC2 and EBS estimate", same(f"{warmup['total_estimated_usd']} USD"))
+                for charge in warmup["charges"]:
+                    row(
+                        f"{charge['resource_id']} · {'EC2' if charge['kind'] == 'instances' else 'EBS'}",
+                        same(f"{charge['estimated_usd']} USD · {charge['lifetime_seconds']:,.0f} s"),
+                    )
+                row("Basis", same("Regional on-demand rates through first observed termination or deletion"))
+            else:
+                row("Availability", same(str(warmup.get("reason") or "Warm-up node estimate unavailable")))
 
     lines.extend(["</tbody></table>", ""])
     if targets:
