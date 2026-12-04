@@ -368,17 +368,25 @@ def build_restore(
         copy_portable_tree(source / "provisioning", implementation / "provisioning", replacements)
         copy_portable(source / "start-grafana.sh", destination.parent / "start-grafana.sh", replacements)
         copy_portable(source / "stop-grafana.sh", destination.parent / "stop-grafana.sh", replacements)
-    dashboard = result_root / "config/ckc-experiment.json"
-    copy_portable(dashboard, destination / "dashboard/ckc-experiment.json", replacements)
+    run_dirs = run_directories(result_root)
+    metrics_path = "metrics/victoriametrics-data.tar.gz"
+    metrics_root = next(
+        (root for root in (result_root, *run_dirs) if (root / metrics_path).is_file()),
+        result_root,
+    )
+    dashboard_path = "config/ckc-experiment.json"
+    for root in (result_root, metrics_root, *run_dirs):
+        if copy_portable(root / dashboard_path, destination / "dashboard/ckc-experiment.json", replacements):
+            break
     root_loki = sorted((result_root / "logs/loki").glob("*.jsonl"))
     if root_loki:
         for source in root_loki:
             copy_portable(source, destination / "loki" / source.name, replacements)
     else:
-        for run_dir in run_directories(result_root):
+        for run_dir in run_dirs:
             for source in sorted((run_dir / "logs/loki").glob("*.jsonl")):
                 copy_portable(source, destination / "loki" / f"{run_dir.name}-{source.name}", replacements)
-    metrics_archive = result_root / "metrics/victoriametrics-data.tar.gz"
+    metrics_archive = metrics_root / metrics_path
     if metrics_archive.is_file():
         copy_portable(metrics_archive, destination / "victoriametrics-data.tar.gz", replacements)
     else:
@@ -442,12 +450,23 @@ def build_diagnostics(result_root: Path, destination: Path, replacements: dict[s
         copy_portable_tree(diagnostics / "thread-stats", target / "thread-stats", replacements)
         copy_portable_tree(diagnostics / "tcpdump", target / "tcpdump", replacements)
         copy_portable_tree(diagnostics / "pcap-analysis", target / "pcap-analysis", replacements)
+        warmup = run_dir / "warmup-kafka"
+        if warmup.is_dir():
+            copy_portable_tree(warmup, target / "warmup-kafka", replacements)
+            for broker_log in sorted((run_dir / "logs").glob("ckc-app-ckc-warmup-kafka-*.log")):
+                copy_portable(broker_log, target / "warmup-kafka" / broker_log.name, replacements)
+            for previous_log in sorted((run_dir / "cluster-diagnostics/previous-logs").glob("ckc-app-ckc-warmup-kafka-*.log")):
+                copy_portable(previous_log, target / "warmup-kafka/previous-logs" / previous_log.name, replacements)
 
 
 def build_lab(result_root: Path, destination: Path, environment: str, replacements: dict[str, str]) -> None:
     if environment == "aws":
         session = result_root.parent if result_root.name == "result" else result_root
         copy_portable(session / "commands.log", destination / "commands.log", replacements)
+        cost_destination = destination / "warmup-node-cost.json"
+        if not copy_portable(session / "cost-evidence/warmup-node.json", cost_destination, replacements):
+            copy_portable(result_root / "cost/warmup-node.json", cost_destination, replacements)
+        copy_portable(session / "cleanup-report.json", destination / "cleanup-report.json", replacements)
         repository = repository_root()
         if repository is None:
             raise RuntimeError("AWS evidence finalization requires a repository checkout")

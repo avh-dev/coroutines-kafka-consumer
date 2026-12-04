@@ -508,7 +508,7 @@ class CanonicalExperimentContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires warmup_kafka.coordinated_shutdown"):
             validate_canonical_experiment(experiment, self.source, environment="internal-lab")
 
-    def test_warmup_kafka_rejects_wrong_namespace_and_non_internal_environment(self) -> None:
+    def test_warmup_kafka_rejects_wrong_namespace_and_implicit_aws_placement(self) -> None:
         experiment = canonical_experiment()
         experiment["environments"] = {"internal-lab": {
             "lab": {"profile": "installed"},
@@ -521,7 +521,7 @@ class CanonicalExperimentContractTest(unittest.TestCase):
         experiment["environments"]["aws"]["warmup_kafka"] = {
             "topics": ["ckc.traffic-warmup.v6.control"],
         }
-        with self.assertRaisesRegex(ValueError, "only by internal-lab"):
+        with self.assertRaisesRegex(ValueError, "placement must be"):
             validate_canonical_experiment(experiment, self.source, environment="aws")
 
 if __name__ == "__main__":

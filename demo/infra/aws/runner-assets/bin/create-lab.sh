@@ -482,6 +482,16 @@ data:
       }
 
       rule {
+        source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+        target_label  = "app"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_ckc_test_definition"]
+        target_label  = "test_definition"
+      }
+
+      rule {
         source_labels = ["__meta_kubernetes_pod_label_ckc_dev_test_run_id"]
         target_label  = "run_id"
       }
@@ -1112,6 +1122,7 @@ NODE_DESIRED_SIZE="$(infra_output node_desired_size)"
 NODE_DISK_SIZE="$(infra_output node_disk_size)"
 DEDICATED_NODE_GROUPS="$(infra_output dedicated_node_groups)"
 NODE_GROUPS="$(infra_output node_groups)"
+WARMUP_KAFKA_IMAGE_DIGEST="$(infra_output warmup_kafka_image_digest 2>/dev/null || true)"
 CLUSTER_AUTOSCALER_IMAGE="$(infra_output cluster_autoscaler_image)"
 CLUSTER_AUTOSCALER_VERSION="${CLUSTER_AUTOSCALER_IMAGE##*:}"
 CLUSTER_AUTOSCALER_VERSION="${CLUSTER_AUTOSCALER_VERSION#v}"
@@ -1294,6 +1305,10 @@ context = {
     "redis_mode": "${REDIS_MODE}",
     "redis_host": "${REDIS_HOST}",
     "registry": "${REGISTRY}",
+    "warmup_kafka_image": (
+        "${REGISTRY}/warmup-kafka@${WARMUP_KAFKA_IMAGE_DIGEST}"
+        if "${WARMUP_KAFKA_IMAGE_DIGEST}" else None
+    ),
     "prometheus_bridge_enabled": False,
     "remote_write_url": "${REMOTE_WRITE_URL}",
     "autoscaling_metrics_url": "http://${RUNNER_PRIVATE_IP}:8428",

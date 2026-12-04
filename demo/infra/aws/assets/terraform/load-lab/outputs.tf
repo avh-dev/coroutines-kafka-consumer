@@ -63,7 +63,17 @@ output "node_groups" {
         disk_size_gib  = var.node_disk_size
         autoscaling    = false
       }
-    }
+    },
+    var.warmup_node_group_enabled ? {
+      warmup = {
+        instance_types = ["t4g.small"]
+        desired_size   = 1
+        min_size       = 1
+        max_size       = 1
+        disk_size_gib  = 20
+        autoscaling    = false
+      }
+    } : {}
   )
 }
 

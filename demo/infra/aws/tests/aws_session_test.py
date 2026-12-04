@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -54,6 +55,206 @@ finalize_result_module = load_module(
 
 
 class AwsSessionTest(unittest.TestCase):
+    def test_warmup_broker_rollout_failure_prevents_application_deploy(self) -> None:
+        warmup = {"enabled": True, "bootstrap_timeout_seconds": 120, "prewarm_timeout_seconds": 180}
+        with patch.object(run_test_module, "run", side_effect=["", SystemExit(1)]) as command:
+            with self.assertRaisesRegex(RuntimeError, "preparation failed"):
+                run_test_module.deploy_workloads(Path("project.yaml"), warmup)
+        self.assertEqual(2, command.call_count)
+        self.assertIn("ckc.dev/component=warmup-kafka", command.call_args_list[0].args[0])
+        self.assertIn("deployment/ckc-warmup-kafka", command.call_args_list[1].args[0])
+
+    def test_estimate_uses_separate_instance_and_ebs_lifetimes(self) -> None:
+        def price(sku: str, usage_type: str, unit: str, usd: str) -> str:
+            return json.dumps({
+                "product": {"sku": sku, "attributes": {"usagetype": usage_type}},
+                "terms": {"OnDemand": {"term": {
+                    "effectiveDate": "2026-12-01T00:00:00Z",
+                    "priceDimensions": {sku: {
+                        "unit": unit, "beginRange": "0", "rateCode": f"{sku}.rate",
+                        "pricePerUnit": {"USD": usd},
+                    }},
+                }}},
+            })
+
+        with tempfile.TemporaryDirectory() as directory:
+            controller = self.controller(Path(directory))
+            controller.config["region"] = "eu-central-1"
+            tags = [{"Key": "CkcNodeRole", "Value": "warmup"}]
+            instances = {"Reservations": [{"Instances": [{
+                "InstanceId": "i-warmup", "InstanceType": "t4g.small", "Tags": tags,
+                "State": {"Name": "running"}, "LaunchTime": "2026-12-03T10:00:00Z",
+            }]}]}
+            volumes = {"Volumes": [{
+                "VolumeId": "vol-warmup", "VolumeType": "gp3", "Size": 20, "Tags": tags,
+                "CreateTime": "2026-12-03T10:00:00Z",
+            }]}
+            with patch.object(session_module, "utc_text", return_value="2026-12-03T10:30:00Z"):
+                controller.observe_warmup_resources(instances, volumes)
+            with patch.object(session_module, "utc_text", return_value="2026-12-03T11:00:00Z"):
+                controller.observe_warmup_resources({}, volumes)
+            with patch.object(session_module, "utc_text", return_value="2026-12-03T12:00:00Z"):
+                controller.observe_warmup_resources({}, {})
+            with patch.object(controller, "aws_json", side_effect=[
+                {"PriceList": [price("instance", "EUC1-BoxUsage:t4g.small", "Hrs", "0.02")]},
+                {"PriceList": [
+                    price("multi-az", "EUC1-EBS:VolumeUsage.gp3.multi-az-1", "GB-Mo", "0.1904"),
+                    price("regional-gp3", "EUC1-EBS:VolumeUsage.gp3", "GB-Mo", "0.0952"),
+                ]},
+            ]):
+                estimate = controller.estimate_warmup_cost()
+        self.assertEqual("available", estimate["status"])
+        self.assertEqual([3600, 7200], [item["lifetime_seconds"] for item in estimate["charges"]])
+        self.assertEqual("regional-gp3", estimate["charges"][1]["price"]["sku"])
+        self.assertEqual("0.025289", estimate["total_estimated_usd"])
+
+    def test_collection_requires_warmup_metrics_coverage_independently_of_workload_result(self) -> None:
+        start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+        covered = list(range(5, 120, 15))
+        cases = {
+            "complete": (covered, covered),
+            "empty_cpu": ([], covered),
+            "memory_export_failed": (covered, None),
+            "late_cpu": ([65, 80, 95, 110], covered),
+            "short_memory": (covered, [5, 20, 35, 50]),
+            "interior_gap": (covered, [5, 20, 95, 110]),
+        }
+        for case, (cpu, memory) in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                controller = self.controller(root)
+                definition = root / "resolved-test.yaml"
+                definition.write_text("deployment: {warmup_kafka: {enabled: true}}\n")
+                target = {"id": "ckc", "name": "ckc", "run_id": "run-ckc", "local_definition": str(definition)}
+                controller.config.update(
+                    experiment_name="warmup", targets=[target],
+                    terraform_lab_inputs={"warmup_node_group_enabled": True},
+                )
+                controller.state.update(test_status="Success", target_results=[{**target, "status": "Success"}])
+                run = root / "result/runs/run-ckc"
+                evidence = run / "warmup-kafka"
+                evidence.mkdir(parents=True)
+                (run / "COMPLETE").touch()
+                (run / "run-status.json").write_text(json.dumps({
+                    "warmup_broker_started_at": start.isoformat(), "ended_at": "2026-12-03T10:02:00Z",
+                }))
+                (evidence / "pods.json").write_text(json.dumps({"items": [{"status": {"containerStatuses": [{
+                    "name": "kafka", "restartCount": 0, "state": {"running": {"startedAt": start.isoformat()}},
+                }]}}]}))
+                for name, offsets in (("warmup_broker_cpu", cpu), ("warmup_broker_memory", memory)):
+                    if offsets is None:
+                        (evidence / f"{name}-error.txt").write_text("VictoriaMetrics timed out")
+                        continue
+                    rows = [{
+                        "timestamps": [int((start.timestamp() + offset) * 1000) for offset in offsets],
+                        "values": [1.0] * len(offsets),
+                    }] if offsets else []
+                    (evidence / f"{name}.json").write_text(json.dumps(rows))
+                files = [
+                    {"path": str(path.relative_to(run)), "size": path.stat().st_size,
+                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                    for path in run.rglob("*") if path.is_file()
+                ]
+                (run / "artifact-manifest.json").write_text(json.dumps({"files": files}))
+                with (
+                    patch.object(controller, "ssm", return_value={"Status": "Success"}),
+                    patch.object(controller, "run"),
+                    patch.object(controller, "materialize_target_audit_stream"),
+                    patch.object(controller, "materialize_target_telemetry_stream"),
+                ):
+                    if case == "complete":
+                        controller.collect()
+                    else:
+                        with self.assertRaisesRegex(session_module.CommandError, "warm-up broker metrics"):
+                            controller.collect()
+                expected = "complete" if case == "complete" else "incomplete"
+                coverage = json.loads((evidence / "metrics-coverage.json").read_text())
+                self.assertEqual(expected, coverage["status"])
+                self.assertEqual(expected, controller.state["artifact_collection_status"])
+                self.assertEqual(case == "complete", controller.state["artifacts_verified"])
+                self.assertEqual("Success", controller.state["test_status"])
+
+    def test_incomplete_aws_evidence_preserves_target_grafana_restore_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            controller = self.controller(root)
+            controller.config["experiment_name"] = "warmup"
+            controller.state.update(artifact_collection_status="incomplete", artifacts_verified=False)
+            run = root / "result/runs/run-ckc"
+            (run / "metrics").mkdir(parents=True)
+            (run / "config").mkdir()
+            (run / "warmup-kafka").mkdir()
+            snapshot = run / "metrics/victoriametrics-data.tar.gz"
+            with tarfile.open(snapshot, "w:gz") as archive:
+                marker = tarfile.TarInfo("prometheus/")
+                marker.type = tarfile.DIRTYPE
+                archive.addfile(marker)
+            (run / "config/ckc-experiment.json").write_text('{"title":"CKC run-ckc"}')
+            (run / "warmup-kafka/metrics-coverage.json").write_text('{"status":"incomplete"}')
+
+            controller.finalize_canonical_artifacts("failed")
+
+            evidence = Path(controller.state["canonical_artifacts"]["evidence"])
+            with tarfile.open(evidence, "r:gz") as archive:
+                prefix = evidence.name.removesuffix("-evidence.tar.gz")
+                with archive.extractfile(f"{prefix}/restore/victoriametrics-data.tar.gz") as metrics:
+                    self.assertEqual(snapshot.read_bytes(), metrics.read())
+                with archive.extractfile(f"{prefix}/restore/dashboard/ckc-experiment.json") as dashboard:
+                    self.assertEqual("CKC run-ckc", json.load(dashboard)["title"])
+                with archive.extractfile(f"{prefix}/diagnostics/targets/run-ckc/warmup-kafka/metrics-coverage.json") as coverage:
+                    self.assertEqual("incomplete", json.load(coverage)["status"])
+            self.assertFalse(controller.state["artifacts_verified"])
+            self.assertEqual("incomplete", controller.state["artifact_collection_status"])
+
+    def test_warmup_coverage_requires_evidence_of_the_first_container_attempt(self) -> None:
+        first = "2026-12-03T10:00:00Z"
+        second = "2026-12-03T10:02:00Z"
+        third = "2026-12-03T10:04:00Z"
+
+        def pods(restarts: int, current: str, previous: str | None = None) -> dict:
+            return {"items": [{"status": {"containerStatuses": [{
+                "name": "kafka", "restartCount": restarts, "state": {"running": {"startedAt": current}},
+                "lastState": {"terminated": {"startedAt": previous}} if previous else {},
+            }]}}]}
+
+        self.assertEqual(first, run_test_module.warmup_broker_start(pods(0, first)))
+        self.assertEqual(first, run_test_module.warmup_broker_start(pods(1, second, first)))
+        self.assertIsNone(run_test_module.warmup_broker_start(pods(1, second)))
+        self.assertIsNone(run_test_module.warmup_broker_start(pods(2, third, second)))
+        for scenario in ("missing_startup", "known_startup", "retry_empty_startup"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                run = Path(directory)
+                evidence = run / "warmup-kafka"
+                evidence.mkdir()
+                (evidence / "pods.json").write_text(json.dumps(pods(2, third, second)))
+                startup_snapshot = pods(0, first)
+                if scenario == "retry_empty_startup":
+                    with patch.object(run_test_module, "kubectl_json", side_effect=[{}, startup_snapshot]) as read_pods:
+                        startup_snapshot = run_test_module.warmup_broker_pods()
+                    self.assertEqual(2, read_pods.call_count)
+                    (evidence / "pods.json").write_text(json.dumps(pods(0, first)))
+                if scenario != "missing_startup":
+                    (evidence / "startup-pods.json").write_text(json.dumps(startup_snapshot))
+                reported_start = second if scenario == "missing_startup" else first
+                ended_at = second if scenario == "retry_empty_startup" else "2026-12-03T10:06:00Z"
+                (run / "run-status.json").write_text(json.dumps({
+                    "warmup_broker_started_at": reported_start, "ended_at": ended_at,
+                }))
+                start = int(session_module.parse_utc(reported_start).timestamp())
+                end = int(session_module.parse_utc(ended_at).timestamp())
+                timestamps = [epoch * 1000 for epoch in range(start, end + 1, 15)]
+                samples = [{"timestamps": timestamps, "values": [1.0] * len(timestamps)}]
+                for metric in ("warmup_broker_cpu", "warmup_broker_memory"):
+                    (evidence / f"{metric}.json").write_text(json.dumps(samples))
+
+                if scenario == "missing_startup":
+                    with self.assertRaisesRegex(RuntimeError, "Cannot verify the first broker container start"):
+                        session_module.SessionController.verify_warmup_metrics(run)
+                else:
+                    session_module.SessionController.verify_warmup_metrics(run)
+                coverage = json.loads((evidence / "metrics-coverage.json").read_text())
+                self.assertEqual("incomplete" if scenario == "missing_startup" else "complete", coverage["status"])
+
     def controller(self, directory: Path) -> object:
         state = {
             "schema_version": 1,
