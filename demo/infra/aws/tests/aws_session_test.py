@@ -36,6 +36,7 @@ def load_module(name: str, path: Path):
 
 
 session_module = load_module("ckc_aws_session", AWS_ROOT / "scripts" / "run-experiment.py")
+warmup_comparison = load_module("ckc_aws_warmup_comparison", AWS_ROOT / "scripts" / "compare-warmup-placement.py")
 run_test_module = load_module(
     "ckc_aws_run_test",
     REPO_ROOT / "demo" / "infra" / "shared" / "test-orchestration" / "run-test.py",
@@ -55,6 +56,86 @@ finalize_result_module = load_module(
 
 
 class AwsSessionTest(unittest.TestCase):
+    def test_hourly_warmup_candidate_stretches_the_control_and_only_changes_intended_inputs(self) -> None:
+        experiments = REPO_ROOT / "demo/infra/experiments"
+        control = yaml.safe_load((experiments / "aws-ckc-hpa-50k-30m.yaml").read_text())
+        candidate = yaml.safe_load((experiments / "aws-ckc-hpa-50k-arm-warmup-60m.yaml").read_text())
+        self.assertEqual(60, candidate["targets"][0]["application"]["hpa"]["target_cpu_utilization_percentage"])
+        self.assertEqual(
+            control["workload"]["load"]["load_profile"].replace("(5m,", "(10m,"),
+            candidate["workload"]["load"]["load_profile"],
+        )
+        self.assertEqual(
+            [{"name": "steady-state", "start": "50m", "duration": "10m"}],
+            candidate["workload"]["measurement_windows"],
+        )
+        broker = candidate["environments"]["aws"].pop("warmup_kafka")
+        self.assertTrue(broker["enabled"])
+        self.assertEqual("warmup", broker["placement"])
+        self.assertEqual("512Mi", broker["heap"])
+        self.assertEqual({"cpu": "300m", "memory": "768Mi"}, broker["resources"]["requests"])
+        self.assertEqual({"cpu": "1", "memory": "1Gi"}, broker["resources"]["limits"])
+        for definition in (control, candidate):
+            definition.pop("name")
+            definition.pop("description")
+            definition["workload"].pop("measurement_windows")
+            definition["workload"]["load"].pop("load_profile")
+            target, = definition["targets"]
+            target.pop("annotation_label")
+            target["application"]["hpa"].pop("target_cpu_utilization_percentage")
+        self.assertEqual(control, candidate)
+
+    def test_warmup_comparison_uses_closed_cloudwatch_buckets_and_per_broker_initial_balance(self) -> None:
+        phases = {name: datetime.fromisoformat(value) for name, value in {
+            "ramp start": "2026-12-03T10:00:30+00:00",
+            "plateau start": "2026-12-03T10:50:30+00:00",
+            "plateau end": "2026-12-03T11:00:30+00:00",
+        }.items()}
+        timestamps = ["2026-12-03T11:00:00Z", "2026-12-03T10:59:00Z", "2026-12-03T10:49:00Z", "2026-12-03T09:59:00Z"]
+        rows = [
+            {"Id": f"b1_{metric}", "StatusCode": "Complete", "Timestamps": timestamps, "Values": series}
+            for metric, series in {"cpu_user": [100, 8, 12, 2], "cpu_system": [100, 3, 5, 1], "credits": [100, 3, 4, 6]}.items()
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "cloudwatch.json"
+            cache.write_text(json.dumps({"MetricDataResults": rows}))
+            data = warmup_comparison.cloudwatch(cache, False, "eu-central-1", "msk", 2, phases)
+        end = data["1"]["plateau end"]
+        self.assertEqual(11, end["cpu_percent"])
+        self.assertEqual(3, end["credits"]["value"])
+        self.assertEqual(-90, end["credits"]["offset_s"])
+        self.assertEqual(-3, end["credit_net_change"])
+        self.assertEqual(-6, end["phase_credit_change_per_hour"])
+        self.assertIsNone(data["2"]["plateau end"]["credits"])
+
+    def test_warmup_comparison_reports_separate_broker_startup_and_session_peaks(self) -> None:
+        start = datetime.fromisoformat("2026-12-03T10:00:00+00:00")
+        timestamps = [int(start.timestamp() + offset) * 1000 for offset in range(0, 76, 15)]
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            (run / "logs").mkdir()
+            (run / "warmup-kafka").mkdir()
+            (run / "run-status.json").write_text(json.dumps({"warmup_broker_started_at": start.isoformat()}))
+            (run / "logs/ckc-app-ckc-warmup-kafka-test.log").write_text(
+                "2026-12-03T10:00:30Z event=broker_prewarm_completed\n"
+            )
+            for name, values in (
+                ("cpu", [0, 12, 18, 19, 28, 29]),
+                ("memory", [512, 700, 600, 400, 800, 700]),
+            ):
+                if name == "memory":
+                    values = [value * 2**20 for value in values]
+                (run / f"warmup-kafka/warmup_broker_{name}.json").write_text(
+                    json.dumps([{"timestamps": timestamps, "values": values}])
+                )
+            warmup_session = (
+                datetime.fromisoformat("2026-12-03T10:00:45+00:00"),
+                datetime.fromisoformat("2026-12-03T10:01:15+00:00"),
+            )
+            peaks = warmup_comparison.warmup_peaks(run, [warmup_session])
+
+        self.assertEqual({"startup_cpu": 0.8, "startup_memory": 700.0, "sessions_cpu": 0.6, "sessions_memory": 800.0}, peaks)
+
     def test_warmup_broker_rollout_failure_prevents_application_deploy(self) -> None:
         warmup = {"enabled": True, "bootstrap_timeout_seconds": 120, "prewarm_timeout_seconds": 180}
         with patch.object(run_test_module, "run", side_effect=["", SystemExit(1)]) as command:
@@ -641,6 +722,12 @@ class AwsSessionTest(unittest.TestCase):
         self.assertEqual("FAIL", coverage["status"])
         self.assertEqual(["ckc-demo", "ckc-demo-stubs"], coverage["missing_applications"])
         self.assertEqual({"ckc-load-test": 1}, persisted["records_by_application"])
+
+    def test_archived_log_timestamps_preserve_kubectl_nanoseconds(self) -> None:
+        parse = finalize_result_module.line_timestamp_ns
+        self.assertEqual(1796375875855665981, parse("2026-12-04T09:17:55.855665981Z broker started"))
+        self.assertEqual(1796375875855000000, parse("2026-12-04T09:17:55.855Z broker started"))
+        self.assertEqual(1796375875000000000, parse("2026-12-04T09:17:55Z broker started"))
 
     def test_archived_file_logs_have_filterable_loki_labels(self) -> None:
         labels = finalize_result_module.log_labels(

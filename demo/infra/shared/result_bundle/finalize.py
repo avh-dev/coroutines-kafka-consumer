@@ -453,6 +453,7 @@ def build_diagnostics(result_root: Path, destination: Path, replacements: dict[s
         warmup = run_dir / "warmup-kafka"
         if warmup.is_dir():
             copy_portable_tree(warmup, target / "warmup-kafka", replacements)
+            copy_portable(run_dir / "cluster-diagnostics/pod-health.json", target / "pod-health.json", replacements)
             for broker_log in sorted((run_dir / "logs").glob("ckc-app-ckc-warmup-kafka-*.log")):
                 copy_portable(broker_log, target / "warmup-kafka" / broker_log.name, replacements)
             for previous_log in sorted((run_dir / "cluster-diagnostics/previous-logs").glob("ckc-app-ckc-warmup-kafka-*.log")):

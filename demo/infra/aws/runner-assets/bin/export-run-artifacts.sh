@@ -32,12 +32,16 @@ if docker inspect prometheus >/dev/null 2>&1; then
   tar -C "${RUNNER_HOME}" -czf "${RUN_DIR}/metrics/victoriametrics-data.tar.gz" prometheus
 fi
 
+# Preserve raw diagnostics even if formatting the logs or dashboard fails.
+aws s3 sync "${RUN_DIR}/" "s3://${BUCKET}/${PREFIX}/" --region "${REGION}" --only-show-errors \
+  --exclude COMPLETE --exclude artifact-manifest.json
+
 python3 "${REPO_DIR}/demo/infra/shared/result_bundle/prepare.py" \
   "${RUN_DIR}" --repo-root "${REPO_DIR}" --environment aws
 python3 "${REPO_DIR}/demo/infra/aws/runner-assets/bin/build-artifact-manifest.py" \
   "${RUN_DIR}" --run-id "${RUN_ID}"
 
-aws s3 sync "${RUN_DIR}/" "s3://${BUCKET}/${PREFIX}/" --region "${REGION}" --only-show-errors
+aws s3 sync "${RUN_DIR}/" "s3://${BUCKET}/${PREFIX}/" --region "${REGION}" --only-show-errors --exclude COMPLETE
 printf 'complete\n' > "${RUN_DIR}/COMPLETE"
 aws s3 cp "${RUN_DIR}/COMPLETE" "s3://${BUCKET}/${PREFIX}/COMPLETE" --region "${REGION}" --only-show-errors
 

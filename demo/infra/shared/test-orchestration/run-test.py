@@ -702,6 +702,13 @@ def summarize_cluster_pod_health(items: list[dict[str, Any]]) -> dict[str, Any]:
             "name": name,
             "phase": phase,
             "node": item.get("spec", {}).get("nodeName"),
+            "created_at": metadata.get("creationTimestamp"),
+            "started_at": status.get("startTime"),
+            "ready_since": next((
+                condition.get("lastTransitionTime")
+                for condition in status.get("conditions", [])
+                if condition.get("type") == "Ready" and condition.get("status") == "True"
+            ), None),
             "containers": container_rows,
         })
     return {"status": "PASS" if not failures else "FAIL", "pods": pods, "failures": failures}

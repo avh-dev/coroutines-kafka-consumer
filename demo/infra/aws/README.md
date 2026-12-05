@@ -258,6 +258,53 @@ directory:
 ./demo/infra/aws/scripts/run-experiment.sh cleanup <session-id>
 ```
 
+### Hourly CKC warm-up placement comparison
+
+The candidate uses one CKC target with a 50-minute ramp and a 10-minute plateau
+at 50,000 publications/s. The application uses native CPU HPA at 60%, 1–6 pods
+and 850m CPU request per pod. It retains the 150-second warm-up with at most
+300 in-flight delegations per donor. The dedicated Kafka broker uses the AWS
+ARM configuration documented above. The control is the completed MSK warm-up
+session `s-20261203-141332-9d5fce`.
+
+From the repository root, authenticate the AWS process profile and run the
+candidate with the normal image build. The first run publishes the ARM image.
+
+```bash
+AWS_PROFILE=ckc-lab-operator-sso-process demo/infra/run-experiment.sh \
+  demo/infra/experiments/aws-ckc-hpa-50k-arm-warmup-60m.yaml --environment aws --build-images
+```
+
+Track provisioning and run phases in
+`.demo-infra/experiments/aws/<candidate-session-id>/commands.log`. After the
+session has exported evidence and verified cleanup, run the comparison from
+the repository root. Set `CKC_CANDIDATE_SESSION` to the session ID printed by
+the controller.
+
+```bash
+AWS_PROFILE=ckc-lab-operator-sso-process python3 demo/infra/aws/scripts/compare-warmup-placement.py \
+  .demo-infra/experiments/aws/s-20261203-141332-9d5fce \
+  ".demo-infra/experiments/aws/${CKC_CANDIDATE_SESSION:?set to the candidate session ID}" \
+  --output .demo-infra/experiments/aws/warmup-placement-comparison --fetch-aws
+```
+
+The comparison reads the saved audit report and restores the metrics snapshot
+locally. It reads uncached CloudWatch, CloudTrail and AWS Price List data with
+the current AWS profile. Run it within the CloudWatch one-minute retention
+window to capture the original broker sample times. The output directory
+contains the Markdown report, machine-readable measurements and cached AWS
+data. Omitting the candidate gives a control-only report. Omitting
+`--fetch-aws` reuses cached values offline.
+
+Check all three brokers for source timestamps and available samples, the six-pod
+readiness time, the plateau publication rate and per-topic latency limits, the
+audit, and the cleanup report. The comparison shows both the modeled plateau
+capacity rate and the session cost amortized over one plateau hour once billing
+data is available. If Cost Explorer is still pending, refresh the session cost
+using the command below and regenerate the comparison. The doubled phase
+durations and lower HPA target must be considered when interpreting any change
+in MSK credits.
+
 ### Cost evidence
 
 Every AWS session records its exact creation-to-collection interval and queries
