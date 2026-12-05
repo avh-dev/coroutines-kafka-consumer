@@ -1,13 +1,21 @@
 package avh.ckc.warmup.kafka
 
+import avh.ckc.warmup.protocol.MainConsumerGroup
+import avh.ckc.warmup.protocol.MainGroupOverload
+import avh.ckc.warmup.protocol.SessionAccepted
+import avh.ckc.warmup.protocol.SessionEnded
+import avh.ckc.warmup.protocol.WarmupSessionEndState
 import avh.ckc.warmup.protocol.WarmupControlCodec
 import avh.ckc.warmup.protocol.WarmupControlMessage
 import avh.ckc.warmup.protocol.WarmupControlMessageHandler
 import avh.ckc.warmup.protocol.WarmupControlNamespace
+import avh.ckc.warmup.protocol.WarmupControlRecord
+import avh.ckc.warmup.protocol.WarmupDonorMapping
 import avh.ckc.warmup.protocol.WarmupInstanceId
 import avh.ckc.warmup.protocol.WarmupParticipantId
 import avh.ckc.warmup.protocol.WarmupRequested
 import avh.ckc.warmup.protocol.WarmupSessionId
+import avh.ckc.warmup.protocol.WarmupSourcePartition
 import avh.ckc.warmup.protocol.WarmupTopicMapping
 import avh.ckc.warmup.protocol.normalizedAdmissionBudget
 import java.time.Duration as JavaDuration
@@ -21,6 +29,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
@@ -28,7 +37,9 @@ import kotlinx.coroutines.withTimeout
 import org.apache.kafka.clients.consumer.Consumer
 import org.apache.kafka.clients.consumer.ConsumerConfig
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener
+import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.clients.consumer.ConsumerRecords
+import org.apache.kafka.clients.consumer.OffsetAndTimestamp
 import org.apache.kafka.clients.producer.Callback
 import org.apache.kafka.clients.producer.Producer
 import org.apache.kafka.clients.producer.ProducerConfig
@@ -337,6 +348,45 @@ class WarmupControlTransportTest {
     }
 
     @Test
+    fun `dispatch finishes replay before a live handler sends a reply from the same poll`() = runBlocking {
+        val now = System.currentTimeMillis()
+        val historical = request(namespace, "historical")
+        val overload = MainGroupOverload(
+            SessionEnded(namespace, WarmupSessionId("overload"), local, WarmupSessionEndState.COMPLETED,
+                null, "overload", now + 10_000),
+            MainConsumerGroup("cluster", "group"), WarmupParticipantId("orders"), now, 0.9
+        )
+        val live = SessionAccepted(
+            namespace, WarmupSessionId("live"), WarmupInstanceId("recipient"), local,
+            listOf(WarmupDonorMapping(mapping, setOf(WarmupSourcePartition(0, 1)))),
+            normalizedAdmissionBudget(listOf(mapping)), "configuration-fingerprint", now + 10_000
+        )
+        val consumer = tailConsumer(
+            listOf(historical, overload, live), end = 2,
+            releaseRecords = AtomicBoolean(true), replayStart = 0
+        )
+        val handled = mutableListOf<WarmupControlMessage>()
+        val replied = CompletableDeferred<Unit>()
+        lateinit var transport: WarmupControlTransport
+        transport = recoveringTransport(
+            { consumer }, { acknowledgingProducer() }, overloadLookback = 20.seconds
+        ) { record ->
+            handled += record.message
+            if (record.message == live) {
+                transport.send(request(namespace, "reply"))
+                replied.complete(Unit)
+            }
+        }
+        try {
+            transport.start()
+            withTimeout(3.seconds) { replied.await() }
+            assertEquals(listOf(overload, live), handled)
+        } finally {
+            transport.stop()
+        }
+    }
+
+    @Test
     fun `assignment-detected topic recreation replaces both control clients`() = runBlocking {
         val clock = AtomicLong()
         val partition = TopicPartition("control", 0)
@@ -347,16 +397,15 @@ class WarmupControlTransportTest {
             revokeAtNanos = 20.milliseconds.inWholeNanoseconds,
             replacementAssignmentAtNanos = 100.milliseconds.inWholeNanoseconds
         )
-        val secondConsumer = assignmentLifecycleConsumer(
-            clock = clock,
-            initialAssignmentAtNanos = 110.milliseconds.inWholeNanoseconds
-        )
+        val firstNewRecord = request(namespace, "first-new-record")
+        val secondConsumer = tailConsumer(listOf(firstNewRecord), end = 0, releaseRecords = AtomicBoolean(true))
         val consumers = listOf(firstConsumer, secondConsumer)
         val consumerCreations = AtomicInteger()
         val firstProducer = mock<Producer<String, ByteArray>>()
         val secondProducer = acknowledgingProducer()
         val producers = listOf(firstProducer, secondProducer)
         val producerCreations = AtomicInteger()
+        val received = CompletableDeferred<WarmupControlRecord>()
         val transport = recoveringTransport(
             consumerFactory = { consumers[consumerCreations.getAndIncrement()] },
             producerFactory = { producers[producerCreations.getAndIncrement()] },
@@ -366,14 +415,14 @@ class WarmupControlTransportTest {
                 override fun read(topic: String, timeout: kotlin.time.Duration): String =
                     if (identityReads.incrementAndGet() == 1) "old-topic-id" else "new-topic-id"
             }
-        ) { }
+        ) { received.complete(it) }
 
         try {
             transport.start()
             transport.awaitReady()
-            withTimeout(1.seconds) {
-                while (consumerCreations.get() < 2) kotlinx.coroutines.yield()
-            }
+            val record = withTimeout(1.seconds) { received.await() }
+            assertEquals(0L, record.offset)
+            assertEquals(firstNewRecord, record.message)
 
             transport.send(request(namespace, "after-recreation"))
             assertEquals(2, producerCreations.get())
@@ -608,6 +657,7 @@ class WarmupControlTransportTest {
         topicIdentityCheckInterval: kotlin.time.Duration = 5.seconds,
         nanoTime: () -> Long = System::nanoTime,
         topicIdentity: WarmupControlTopicIdentity = fixedTopicIdentity(),
+        overloadLookback: kotlin.time.Duration = kotlin.time.Duration.ZERO,
         handler: WarmupControlMessageHandler
     ) = WarmupControlTransport(
         configuration = WarmupControlTransportConfiguration(
@@ -619,7 +669,8 @@ class WarmupControlTransportTest {
             pollTimeout = 1.milliseconds,
             assignmentTimeout = assignmentTimeout,
             topicIdentityCheckInterval = topicIdentityCheckInterval,
-            recoveryRetryBackoff = recoveryRetryBackoff
+            recoveryRetryBackoff = recoveryRetryBackoff,
+            overloadLookback = overloadLookback
         ),
         handler = handler,
         parentContext = Dispatchers.Default,
@@ -721,7 +772,8 @@ class WarmupControlTransportTest {
         end: Long,
         releaseRecords: AtomicBoolean,
         metadataPartitions: List<Int> = listOf(0),
-        pollFailuresAfterAssignment: Int = 0
+        pollFailuresAfterAssignment: Int = 0,
+        replayStart: Long? = null
     ): Consumer<String, ByteArray> {
         val consumer = mock<Consumer<String, ByteArray>>()
         val listener = AtomicReference<ConsumerRebalanceListener>()
@@ -739,7 +791,13 @@ class WarmupControlTransportTest {
         whenever(consumer.endOffsets(listOf(partition))).thenReturn(mapOf(partition to end))
         whenever(consumer.position(partition)).thenReturn(end)
         whenever(consumer.assignment()).thenReturn(setOf(partition))
-        whenever(consumer.position(org.mockito.kotlin.eq(partition), any<JavaDuration>())).thenReturn(end)
+        whenever(consumer.position(org.mockito.kotlin.eq(partition), any<JavaDuration>())).thenAnswer {
+            if (delivered.get()) (replayStart ?: end) + messages.size else replayStart ?: end
+        }
+        if (replayStart != null) {
+            whenever(consumer.offsetsForTimes(any(), any<JavaDuration>()))
+                .thenReturn(mapOf(partition to OffsetAndTimestamp(replayStart, 0)))
+        }
         whenever(consumer.endOffsets(org.mockito.kotlin.eq(setOf(partition)), any<JavaDuration>()))
             .thenReturn(mapOf(partition to end))
         doAnswer {
@@ -755,10 +813,9 @@ class WarmupControlTransportTest {
                 releaseRecords.get() && delivered.compareAndSet(false, true) -> ConsumerRecords(
                     mapOf(
                         partition to messages.mapIndexed { index, message ->
-                            org.apache.kafka.clients.consumer.ConsumerRecord(
-                                "control", 0, end + index, message.sessionId.value,
-                                WarmupControlCodec.encode(message)
-                            )
+                            val encoded = WarmupControlCodec.producerRecord("control", message)
+                            ConsumerRecord("control", 0, (replayStart ?: end) + index, encoded.key(), encoded.value())
+                                .apply { encoded.headers().forEach { headers().add(it) } }
                         }
                     )
                 )

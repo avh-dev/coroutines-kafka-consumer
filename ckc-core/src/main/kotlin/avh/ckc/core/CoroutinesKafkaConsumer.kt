@@ -400,6 +400,12 @@ class CoroutinesKafkaConsumer<K, V> internal constructor(
     val runtimeControl: ConsumerRuntimeControl = object : ConsumerRuntimeControl {
         override fun start() = startRuntime()
         override suspend fun awaitReady() = awaitRuntimeReady()
+        override suspend fun awaitFirstPartitionAssignment() = select {
+            partitionRegistry.firstAssignment.onAwait { it }
+            termination.onAwait {
+                throw it ?: CancellationException("Consumer stopped without a partition assignment")
+            }
+        }
         override suspend fun stop() = stopRuntime()
         override suspend fun abort(cause: Throwable) = abortRuntime(cause)
         override suspend fun awaitTermination() = awaitRuntimeTermination()

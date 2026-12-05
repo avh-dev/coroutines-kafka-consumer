@@ -25,6 +25,27 @@ internal sealed interface WarmupControlMessage {
     val expiresAtEpochMillis: Long
 }
 
+internal data class MainConsumerGroup(val clusterId: String, val groupId: String) {
+    init {
+        require(clusterId.isNotBlank() && groupId.isNotBlank()) { "Main Kafka cluster and group are required" }
+    }
+}
+
+/** An expiring report from one main consumer. A missing fill fraction clears only that report. */
+internal data class MainGroupOverload(
+    val envelope: SessionEnded,
+    val group: MainConsumerGroup,
+    val source: WarmupParticipantId,
+    val detectedAtMillis: Long,
+    val queueFillFraction: Double?
+) : WarmupControlMessage by envelope {
+    init {
+        require(envelope.state == WarmupSessionEndState.COMPLETED && envelope.reasonCode == null)
+        require(detectedAtMillis in 1..expiresAtEpochMillis)
+        require(queueFillFraction == null || queueFillFraction in 0.0..1.0)
+    }
+}
+
 /** Immutable per-mapping quota carried by every offer and acceptance. */
 internal data class WarmupMappingQuota(
     val profile: WarmupQuotaProfile,

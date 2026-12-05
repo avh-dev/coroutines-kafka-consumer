@@ -19,9 +19,14 @@ internal object WarmupControlCodec {
 
     private const val LIVENESS_CAPABILITY = "ckc.warmup.liveness.supported"
     private const val LIVENESS_PROBE = "ckc.warmup.liveness.probe"
+    const val GROUP_OVERLOAD_HEADER = "ckc.warmup.group.overload"
 
     fun producerRecord(topic: String, message: WarmupControlMessage): ProducerRecord<String, ByteArray> {
-        val envelope = if (message is WarmupLivenessProbe) message.envelope else message
+        val envelope = when (message) {
+            is WarmupLivenessProbe -> message.envelope
+            is MainGroupOverload -> message.envelope
+            else -> message
+        }
         return ProducerRecord(topic, message.sessionId.value, encode(envelope)).apply {
             when (message) {
                 is WarmupLivenessProbe -> headers().add(
@@ -31,6 +36,18 @@ internal object WarmupControlCodec {
                     headers().add(LIVENESS_CAPABILITY, byteArrayOf(1))
                 }
                 is ControlRecordCompleted -> headers().setWarmupDelegationId(message.completed.delegationId)
+                is MainGroupOverload -> {
+                    // Older peers see a completed session with no matching donor state.
+                    val payload = SizeLimitedByteArrayOutputStream(MAX_MESSAGE_BYTES)
+                    DataOutputStream(payload).use {
+                        it.writeString(message.group.clusterId)
+                        it.writeString(message.group.groupId)
+                        it.writeString(message.source.value)
+                        it.writeLong(message.detectedAtMillis)
+                        it.writeDouble(message.queueFillFraction ?: -1.0)
+                    }
+                    headers().add(GROUP_OVERLOAD_HEADER, payload.toByteArray())
+                }
                 else -> Unit
             }
         }
@@ -38,6 +55,19 @@ internal object WarmupControlCodec {
 
     fun decode(bytes: ByteArray, headers: Headers): WarmupControlMessage {
         val envelope = decode(bytes)
+        headers.lastHeader(GROUP_OVERLOAD_HEADER)?.let { header ->
+            require(envelope is SessionEnded) { "Invalid warm-up overload envelope" }
+            val payload = requireNotNull(header.value())
+            require(payload.size <= MAX_MESSAGE_BYTES) { "Warm-up overload header is too large" }
+            return DataInputStream(ByteArrayInputStream(payload)).use {
+                val group = MainConsumerGroup(it.readString(), it.readString())
+                val source = WarmupParticipantId(it.readString())
+                val detectedAt = it.readLong()
+                val fill = it.readDouble().takeUnless { value -> value == -1.0 }
+                require(it.available() == 0) { "Warm-up overload header contains trailing bytes" }
+                MainGroupOverload(envelope, group, source, detectedAt, fill)
+            }
+        }
         val probe = headers.lastHeader(LIVENESS_PROBE)
         if (probe != null) {
             val stamp = requireNotNull(probe.value())
@@ -89,6 +119,7 @@ internal object WarmupControlCodec {
                 is WarmupCompletionRequested,
                 is DonorClosed -> Unit
                 is WarmupLivenessProbe -> error("Encode a probe as a Kafka record")
+                is MainGroupOverload -> error("Encode an overload report as a Kafka record")
                 is SessionEnded -> {
                     data.writeByte(message.state.ordinal)
                     data.writeNullableString(message.reasonCode)
@@ -212,6 +243,7 @@ internal object WarmupControlCodec {
         is DonorClosed -> TYPE_DONOR_CLOSED
         is SessionEnded -> TYPE_SESSION_ENDED
         is WarmupLivenessProbe -> error("Encode a probe as a Kafka record")
+        is MainGroupOverload -> error("Encode an overload report as a Kafka record")
     }
 
     private fun DataOutputStream.writeMapping(mapping: WarmupTopicMapping) {

@@ -74,7 +74,8 @@ internal class WarmupControlTransportConfiguration(
     val topicIdentityCheckInterval: Duration = 5.seconds,
     val recoveryRetryBackoff: Duration = 500.milliseconds,
     val commandBufferCapacity: Int = 1_024,
-    val preserveSendOrder: Boolean = false
+    val preserveSendOrder: Boolean = false,
+    val overloadLookback: Duration = Duration.ZERO
 ) {
     val producerProperties: Map<String, Any?> = immutableProperties(producerProperties)
     val consumerProperties: Map<String, Any?> = immutableProperties(consumerProperties)
@@ -138,7 +139,7 @@ internal interface WarmupControlChannel {
     suspend fun stop()
 }
 
-/** Starts at the current end of the one-partition control topic and never replays protocol history. */
+/** Starts at the log end after recovering only the recent overload reports needed for admission. */
 internal class WarmupControlTransport(
     private val configuration: WarmupControlTransportConfiguration,
     private val handler: WarmupControlMessageHandler,
@@ -156,6 +157,7 @@ internal class WarmupControlTransport(
     private sealed interface DispatchItem {
         data class Record(val record: WarmupControlRecord) : DispatchItem
         data class Invalid(val key: String?, val error: Throwable) : DispatchItem
+        data object InitialReplayComplete : DispatchItem
     }
 
     private val lifecycleJob = SupervisorJob(parentContext[Job])
@@ -208,11 +210,10 @@ internal class WarmupControlTransport(
         check(message.namespace == configuration.namespace) {
             "Control message namespace must match the configured namespace"
         }
-        awaitReady()
-        check(!stopping.get()) { "Warm-up control transport is stopping" }
-        failure.get()?.let { throw it }
-        val record = WarmupControlCodec.producerRecord(configuration.topic, message)
         return withTimeoutOrNull(configuration.sendTimeout) {
+            awaitReady()
+            check(!stopping.get()) { "Warm-up control transport is stopping" }
+            val record = WarmupControlCodec.producerRecord(configuration.topic, message)
             val acknowledgement = CompletableDeferred<RecordMetadata>()
             runInterruptible(dispatcher) {
                 requireNotNull(producer).send(record) { metadata, error ->
@@ -275,6 +276,10 @@ internal class WarmupControlTransport(
                     is WarmupControlTopicRecreatedException -> {
                         read.expectedTopicIdentity = recovery.currentIdentity
                         read.nextOffset = null
+                        if (read.initialReplay != null) {
+                            read.initialReplay = null
+                            read.finishReadinessOnAssignment = true
+                        }
                         consumer = null
                         replaceProducerAfterTopicRecreation()
                     }
@@ -299,6 +304,7 @@ internal class WarmupControlTransport(
                 val records = pollControlRecords(activeConsumer) ?: break
                 checkAssignmentCallback(read)
                 dispatchReadRecords(read, records)
+                checkInitialReplay(activeConsumer, read)
                 checkAssignmentAndSentinel(read)
             }
         } finally {
@@ -354,18 +360,26 @@ internal class WarmupControlTransport(
         ) { timeout ->
             topicIdentity.read(configuration.topic, timeout.toMillis().milliseconds)
         }
-        if (!readiness.isCompleted) {
-            read.expectedTopicIdentity = currentTopicIdentity
+        if (read.expectedTopicIdentity == null) {
             val end = withinAssignmentDeadline(awaiting, "reading the initial log end") { timeout ->
                 activeConsumer.endOffsets(partitions.toSet(), timeout).getValue(partition)
             }
-            activeConsumer.seek(partition, end)
-            withinAssignmentDeadline(awaiting, "initializing the initial position") { timeout ->
+            val start = if (configuration.overloadLookback.isPositive() && end > 0) {
+                withinAssignmentDeadline(awaiting, "looking up recent overload reports") { timeout ->
+                    activeConsumer.offsetsForTimes(
+                        mapOf(partition to System.currentTimeMillis() - configuration.overloadLookback.inWholeMilliseconds),
+                        timeout
+                    )[partition]?.offset()?.coerceAtMost(end) ?: end
+                }
+            } else end
+            activeConsumer.seek(partition, start)
+            read.nextOffset = withinAssignmentDeadline(awaiting, "initializing the initial position") { timeout ->
                 activeConsumer.position(partition, timeout)
             }
-            read.nextOffset = end
+            read.expectedTopicIdentity = currentTopicIdentity
             initialBoundary = end - 1
-            readiness.complete(Unit)
+            if (start == end) readiness.complete(Unit)
+            else read.initialReplay = InitialOverloadReplay(partition, end, awaiting)
         } else {
             val expectedIdentity = requireNotNull(read.expectedTopicIdentity)
             if (currentTopicIdentity != expectedIdentity) {
@@ -376,6 +390,11 @@ internal class WarmupControlTransport(
             read.nextOffset?.let { activeConsumer.seek(partition, it) }
             withinAssignmentDeadline(awaiting, "initializing the replacement position") { timeout ->
                 activeConsumer.position(partition, timeout).also { read.nextOffset = it }
+            }
+            read.initialReplay = read.initialReplay?.copy(deadline = awaiting)
+            if (read.finishReadinessOnAssignment) {
+                read.finishReadinessOnAssignment = false
+                enqueue(DispatchItem.InitialReplayComplete)
             }
         }
         read.assignment = activeAssignment()
@@ -416,6 +435,12 @@ internal class WarmupControlTransport(
     ) {
         records.forEach { record ->
             read.nextOffset = maxOf(read.nextOffset ?: 0L, record.offset() + 1)
+            read.initialReplay?.let { replay ->
+                if (record.offset() >= replay.endOffset) finishInitialReplay(read)
+                else if (record.headers().lastHeader(WarmupControlCodec.GROUP_OVERLOAD_HEADER) == null) {
+                    return@forEach
+                }
+            }
             val message = try {
                 WarmupControlCodec.decode(record.value(), record.headers()).also { decoded ->
                     require(record.key() == decoded.sessionId.value) {
@@ -430,6 +455,23 @@ internal class WarmupControlTransport(
                 enqueue(DispatchItem.Record(WarmupControlRecord(record.offset(), message)))
             }
         }
+    }
+
+    private fun checkInitialReplay(activeConsumer: Consumer<String, ByteArray>, read: WarmupControlReadState) {
+        val replay = read.initialReplay ?: return
+        if (read.assignment !is WarmupControlAssignmentState.Active) return
+        val position = withinAssignmentDeadline(replay.deadline, "reading recent overload reports") { timeout ->
+            activeConsumer.position(replay.partition, timeout)
+        }
+        read.nextOffset = position
+        if (position >= replay.endOffset) finishInitialReplay(read)
+    }
+
+    private fun finishInitialReplay(read: WarmupControlReadState) {
+        if (read.initialReplay == null) return
+        read.initialReplay = null
+        // Live handlers can send replies, so mark readiness after history and before live dispatch.
+        enqueue(DispatchItem.InitialReplayComplete)
     }
 
     private suspend fun checkAssignmentAndSentinel(read: WarmupControlReadState) {
@@ -527,6 +569,7 @@ internal class WarmupControlTransport(
             when (item) {
                 is DispatchItem.Record -> handler.onMessage(item.record)
                 is DispatchItem.Invalid -> invalidRecordHandler.onInvalidRecord(item.key, item.error)
+                DispatchItem.InitialReplayComplete -> readiness.complete(Unit)
             }
         }
     }
@@ -675,7 +718,15 @@ private class WarmupControlReadState {
     var assignment: WarmupControlAssignmentState? = null
     var nextOffset: Long? = null
     var expectedTopicIdentity: String? = null
+    var initialReplay: InitialOverloadReplay? = null
+    var finishReadinessOnAssignment = false
 }
+
+private data class InitialOverloadReplay(
+    val partition: TopicPartition,
+    val endOffset: Long,
+    val deadline: WarmupControlAssignmentState.Awaiting
+)
 
 /** Uses a dedicated Admin client for assignment and sentinel topic ID checks. */
 internal class KafkaWarmupControlTopicIdentity(

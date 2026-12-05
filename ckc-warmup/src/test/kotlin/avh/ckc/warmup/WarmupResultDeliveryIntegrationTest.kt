@@ -11,6 +11,7 @@ import avh.ckc.warmup.protocol.SessionEnded
 import avh.ckc.warmup.protocol.WarmupControlCodec
 import avh.ckc.warmup.protocol.WarmupLivenessProbe
 import avh.ckc.warmup.protocol.WarmupSessionEndState
+import avh.ckc.warmup.protocol.WarmupSessionId
 import java.time.Duration as JavaDuration
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration.Companion.milliseconds
@@ -239,19 +240,19 @@ internal class WarmupResultDeliveryIntegrationTest : WarmupContextKafkaFixture()
             donor.start()
             withTimeout(15.seconds) { donor.awaitReady() }
             recipient.start()
-            // A probe reply establishes that the donor has processed readiness and activated its lanes.
+            // Wait for a probe reply from the donor for each group's independent recipient session.
             val controlProperties = consumerProperties(unique("inflight-control-observer"), ByteArrayDeserializer::class.java)
             KafkaConsumer<String, ByteArray>(controlProperties).use { observer ->
                 val partition = TopicPartition(control, 0)
                 observer.assign(listOf(partition))
                 observer.seekToBeginning(listOf(partition))
                 withTimeout(15.seconds) {
-                    while (true) {
-                        val active = observer.poll(JavaDuration.ofMillis(100)).any { record ->
+                    val activeSessions = mutableSetOf<WarmupSessionId>()
+                    while (activeSessions.size < 2) {
+                        observer.poll(JavaDuration.ofMillis(100)).forEach { record ->
                             val message = WarmupControlCodec.decode(record.value(), record.headers())
-                            message is WarmupLivenessProbe && message.reply
+                            if (message is WarmupLivenessProbe && message.reply) activeSessions += message.sessionId
                         }
-                        if (active) break
                         yield()
                     }
                 }
@@ -333,7 +334,6 @@ internal class WarmupResultDeliveryIntegrationTest : WarmupContextKafkaFixture()
         val group = unique("late-result-ack-group")
         val siblingSource = unique("late-result-sibling-source")
         val siblingWarmup = unique("late-result-sibling-warmup")
-        val siblingGroup = unique("late-result-sibling-group")
         val stopSibling = cleanup == LateResultCleanup.STOP_PARTICIPANT
         if (stopSibling) createTopics(source, warmup, control, siblingSource, siblingWarmup)
         else createTopics(source, warmup, control)
@@ -350,7 +350,7 @@ internal class WarmupResultDeliveryIntegrationTest : WarmupContextKafkaFixture()
             donorContext, "records", source, warmup, group, CopyOnWriteArrayList(), consumerMetrics = donorMetrics
         )
         val siblingDonor = if (stopSibling) stringConsumer(
-            donorContext, "sibling", siblingSource, siblingWarmup, siblingGroup, CopyOnWriteArrayList()
+            donorContext, "sibling", siblingSource, siblingWarmup, group, CopyOnWriteArrayList()
         ) else null
         val donors = consumerContainer(*listOfNotNull(donor, siblingDonor).toTypedArray())
         val resultSent = CompletableDeferred<Unit>()
@@ -413,7 +413,7 @@ internal class WarmupResultDeliveryIntegrationTest : WarmupContextKafkaFixture()
             recipientContext, "records", source, warmup, group, CopyOnWriteArrayList(), consumerMetrics = recipientMetrics
         )
         val siblingRecipient = if (stopSibling) stringConsumer(
-            recipientContext, "sibling", siblingSource, siblingWarmup, siblingGroup, CopyOnWriteArrayList()
+            recipientContext, "sibling", siblingSource, siblingWarmup, group, CopyOnWriteArrayList()
         ) else null
         val recipients = consumerContainer(*listOfNotNull(recipient, siblingRecipient).toTypedArray())
         try {

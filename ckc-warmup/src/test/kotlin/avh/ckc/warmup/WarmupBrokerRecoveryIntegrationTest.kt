@@ -1210,7 +1210,6 @@ internal class WarmupBrokerRecoveryIntegrationTest : WarmupContextKafkaFixture()
         val group = unique("drain-held-ack-group")
         val siblingSource = unique("drain-held-ack-sibling-source")
         val siblingWarmup = unique("drain-held-ack-sibling-warmup")
-        val siblingGroup = unique("drain-held-ack-sibling-group")
         val epoch = UUID.randomUUID().toString()
         createTopics(source, warmup, control, lifecycle)
         if (stopSibling) createTopics(siblingSource, siblingWarmup)
@@ -1278,10 +1277,10 @@ internal class WarmupBrokerRecoveryIntegrationTest : WarmupContextKafkaFixture()
             recipientContext, "records", source, warmup, group, recipientHandled, consumerMetrics = recipientMetrics
         )
         val siblingDonor = if (stopSibling) stringConsumer(
-            donorContext, "sibling", siblingSource, siblingWarmup, siblingGroup, CopyOnWriteArrayList()
+            donorContext, "sibling", siblingSource, siblingWarmup, group, CopyOnWriteArrayList()
         ) else null
         val siblingRecipient = if (stopSibling) stringConsumer(
-            recipientContext, "sibling", siblingSource, siblingWarmup, siblingGroup, CopyOnWriteArrayList()
+            recipientContext, "sibling", siblingSource, siblingWarmup, group, CopyOnWriteArrayList()
         ) else null
         val donors = consumerContainer(*listOfNotNull(donor, siblingDonor).toTypedArray())
         val recipients = consumerContainer(*listOfNotNull(recipient, siblingRecipient).toTypedArray())

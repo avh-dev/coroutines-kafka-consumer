@@ -113,6 +113,7 @@
 | [CORE-114](#core-114) | Expose completed and unmarked offsets ahead of the commit frontier. | DONE |
 | [CORE-115](#core-115) | Audit intentional freshness-first discards when partition ownership or the consumer runtime ends. | DONE |
 | [CORE-116](#core-116) | Persist at-least-once processing progress behind an open offset gap. | DONE |
+| [CORE-117](#core-117) | Skip or complete traffic warm-up when a main consumer group is overloaded. | DONE |
 | [DEMO-1](#demo-1) | Add a Spring Boot demo application with shared protobuf contracts, local docker-compose environment, Prometheus endpoint, and order query API for comparing CKC and Spring Kafka consumers.           | DONE |
 | [DEMO-2](#demo-2) | README added to `ckc-demo` and `ckc-demo-contracts`                                                                                                       | DONE |
 | [DEMO-3](#demo-3) | Extend the local demo environment with Grafana/Prometheus provisioning, a prebuilt CKC dashboard, local LT-oriented stub support, and improve CKC demo failure visibility in logs.                    | DONE |
@@ -7622,3 +7623,18 @@ Use Kafka lag thresholds of 5,000, 5,000, and 2,500 records for order, batch, an
 Keep the Spring scale-down policy and restore CKC's 65% Thread Stats trigger (552.5m per replica). CKC retains dedicated ARM warm-up Kafka.
 Carry forward the Python 3.9 import and nanosecond timestamp fixes and preserve raw runner files before dashboard preparation.
 Include pod health in the evidence bundle for both targets.
+
+<a id="core-117"></a>
+### CORE-117 - Skip or complete warm-up when a main consumer group is overloaded
+
+_Date: 2026-12-05_
+
+Detect sustained local work-queue pressure and share expiring overload signals per main Kafka consumer group.
+Check overload before discovery and complete active warm-up through the existing delegation drain protocol.
+Measure the overload decision and time to the first main partition assignment, and assess the December 4 and 5 archives for a possible earlier CPU and traffic signal.
+Complete control replay before dispatching live commands and reset replay on topic recreation. Retry unresolved cluster IDs as soon as control is ready, retain recent reports until the cluster is verified, and let overload interrupt broker admission and the participant startup wait.
+
+Archive replay used the CKC targets from `s-20261204-083400-975e5c` and `s-20261205-104747-d86e04`. Use the mean 30-second Thread Stats CPU rate excluding `native-jit` for pods already at `MAIN_READY`. Combine CPU above 552.5m with the 60-second rate of acknowledged Kafka publications at least 5% above its value one minute earlier. Require three consecutive observations 15 seconds apart. Evaluate at five-second intervals during each logged warm-up.
+On December 5, the rule would have triggered for the third pod at 13:12:55 UTC, about 3s into warming and 117s before the first archived 80% queue sample at 13:14:51.813. It would have triggered in all ten warm-ups across both days, including all seven whose observed per-topic p99 stayed at or below 2s through assignment. Raising the CPU threshold by 20% to 663m gave the same early signal for the third pod and triggered nine of ten warm-ups, including six of the seven within SLA. December 4's native HPA CPU metric and 510m target also triggered all five of that day's warm-ups. Keep the queue detector as the runtime policy.
+The third pod first received real partitions at 13:15:28.121 UTC, 36.3s after the first archived 80% sample. The fourth started warming at 13:15:30.956 and first received real partitions at 13:18:07.652. A one-second VictoriaMetrics query using a 15-second histogram rate over 13:14:30–13:16:40 found 64s above 2s on at least one main topic and a 21.6s order p99 peak. The Grafana reference peak was 20.4s. Compare candidate and control using the same histogram and step settings.
+The library changes passed the normal, skip, early drain, and control recovery checks. A comparable AWS load run is pending. For a direct replay use the CKC target of `demo/infra/experiments/aws-spring-ckc-autoscaling-50k-shakedown.yaml` and its full ramp. Compare first non-empty assignment timestamps per pod, peak order p99, and the union of per-topic SLA breach seconds during the corresponding overload episode. Verify the audit and `cleanup-report.json` before accepting the result.

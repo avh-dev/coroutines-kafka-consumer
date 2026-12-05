@@ -49,6 +49,9 @@ internal class BoundMicrometerConsumerMetrics<K, V>(
     override fun extensionTimer(suffix: String, vararg tags: Pair<String, String>): Timer =
         timer(suffix, tags(*tags))
 
+    override fun extensionSummary(suffix: String, vararg tags: Pair<String, String>): DistributionSummary =
+        summary(suffix, tags(*tags))
+
     override fun runtimeBinding(bindingId: String): ConsumerMetrics<K, V> {
         require(bindingId.isNotBlank()) { "Metrics runtime binding id must not be blank" }
         return BoundMicrometerConsumerMetrics(

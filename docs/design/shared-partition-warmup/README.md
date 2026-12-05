@@ -172,7 +172,8 @@ fields match.
 
 ## Recipient lifecycle
 
-The context owns one recipient lifecycle:
+The context owns a recipient lifecycle per main consumer group and shares its control transport
+and donor admission budget across those lifecycles:
 
 ```text
 NEW
@@ -190,20 +191,23 @@ NEW
 
 The steps are:
 
-1. Start one control consumer at the current end of the v6 control topic.
+1. Start one control consumer, recover recent overload reports, and follow the v6 control topic
+   from its captured end offset. Expired reports are discarded and historical session messages
+   are skipped. A group with an active report starts its main consumers directly.
 2. Generate a session ID and publish `WarmupRequested` with every required mapping.
 3. Collect offers until the discovery deadline.
 4. Select exactly one donor for every mapping. Prefer complete coverage and stable ordering; do not
    treat an offer as a reservation.
 5. Send targeted acceptances. Each donor atomically checks limits and source ownership before
    replying.
-6. Require a complete accepted donor set. One rejection, timeout, or parameter mismatch fails the
-   complete context rather than dropping a mapping.
+6. Require a complete accepted donor set. A rejection, timeout, or parameter mismatch falls back
+   for that recipient attempt.
 7. Create every warm-up consumer with a session-specific group ID. Independently assign partition
    zero of each destination, seek to the captured current end, and wait for assignment/position
    readiness.
 8. Only after all consumers are ready, publish `RecipientReady` for the exact accepted set.
-9. Run the normal handler runtime until the recipient's warm-up completion condition fires.
+9. Run the normal handler runtime until the warm-up duration elapses or the main group reports
+   overload. The same completion path handles either condition.
 10. Request completion from every donor, keep consumers and result publication active, wait for all
     `DonorClosed` acknowledgements, then stop consumers, flush outcomes, and start main consumers.
 

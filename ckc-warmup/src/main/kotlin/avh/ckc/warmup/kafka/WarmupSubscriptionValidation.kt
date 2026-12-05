@@ -38,16 +38,7 @@ internal class WarmupSubscriptionValidation(
                 runInterruptible(dispatcher) {
                     val clusterIds = mutableMapOf<Map<String, Any?>, String>()
                     fun clusterId(properties: Map<String, Any?>): String =
-                        clusterIds.getOrPut(properties) {
-                            val admin = adminFactory(properties)
-                            try {
-                                val id = admin.describeCluster().clusterId().get()
-                                check(!id.isNullOrBlank()) { "Kafka returned no cluster ID" }
-                                id
-                            } finally {
-                                admin.close(JavaDuration.ZERO)
-                            }
-                        }
+                        clusterIds.getOrPut(properties) { kafkaClusterId(properties, adminFactory) }
 
                     candidates.any {
                         candidate = it
@@ -85,5 +76,17 @@ internal class WarmupSubscriptionValidation(
         override fun toString(): String =
             "participant '${sender.participantId.value}', mapping '$sourceTopic' -> '$warmupTopic', " +
                 "main subscription '${subscriber.participantId.value}' to '$warmupTopic'"
+    }
+}
+
+/** Reads the stable cluster identity shared by different bootstrap addresses for the same cluster. */
+internal fun kafkaClusterId(properties: Map<String, Any?>, adminFactory: (Map<String, Any?>) -> Admin): String {
+    val admin = adminFactory(properties)
+    try {
+        val id = admin.describeCluster().clusterId().get()
+        check(!id.isNullOrBlank()) { "Kafka returned no cluster ID" }
+        return id
+    } finally {
+        admin.close(JavaDuration.ZERO)
     }
 }

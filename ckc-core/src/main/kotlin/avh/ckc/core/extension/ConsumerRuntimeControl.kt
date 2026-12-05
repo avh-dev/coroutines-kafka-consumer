@@ -14,6 +14,9 @@ interface ConsumerRuntimeControl {
     /** Waits for every poll loop's first assignment and initial positions, or throws its failure. */
     suspend fun awaitReady()
 
+    /** Waits for the first non-empty partition assignment and returns its epoch timestamp in milliseconds. */
+    suspend fun awaitFirstPartitionAssignment(): Long
+
     /** Requests graceful cleanup and waits for it. A cancelled caller can resume waiting later. */
     suspend fun stop()
 
