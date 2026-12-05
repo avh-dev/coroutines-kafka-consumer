@@ -13,6 +13,8 @@ data class CkcWarmupProperties(
         var controlTopic: String = "",
         var controlCluster: String = "",
         var warmupDuration: Duration? = null,
+        var overloadQueueFillThreshold: Double? = null,
+        var overloadSustainDuration: Duration? = null,
         var offerWindow: Duration? = null,
         var participantStartTimeout: Duration? = null,
         var preparationTimeout: Duration? = null,

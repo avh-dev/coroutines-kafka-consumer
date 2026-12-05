@@ -57,6 +57,12 @@ class TrafficWarmupContextConfiguration {
     /** Positive warming period after recipient readiness, 90 seconds by default, before completion begins. */
     var warmupDuration: Duration = 90.seconds
 
+    /** Queue fill fraction that must persist for [overloadSustainDuration] before signaling. */
+    var overloadQueueFillThreshold: Double = 0.8
+
+    /** Time a working consumer's queue must stay above the threshold, 5 seconds by default. */
+    var overloadSustainDuration: Duration = 5.seconds
+
     /**
      * Positive offer collection window, 2 seconds by default, measured from request construction.
      * If offers cannot cover every mapping when it expires, the context starts cold.
@@ -281,6 +287,10 @@ enum class TrafficWarmupLifecyclePhase {
     WARMUP_INTERRUPTED,
     /** The context is draining the recipient session and delivering results. */
     COMPLETING,
+    /** An active overload signal caused the recipient to skip or finish warming. */
+    OVERLOAD_DECISION,
+    /** The participant received its first non-empty main assignment following an overload decision. */
+    OVERLOAD_MAIN_ASSIGNED,
     /** The recipient selected cold startup after cleanup. */
     COLD_FALLBACK,
     /** A participant's main runtime completed Kafka readiness. */
@@ -311,8 +321,23 @@ data class TrafficWarmupLifecycleEvent(
     val durationMillis: Long? = null,
     val processedRecords: Long? = null,
     /** Elapsed time between observing a warm-up interruption and this participant becoming MAIN_READY. */
-    val recoveryDurationMillis: Long? = null
+    val recoveryDurationMillis: Long? = null,
+    val overload: TrafficWarmupOverloadEvent? = null,
+    /** Participants sharing the recipient attempt for a group-scoped event. */
+    val participantIds: Set<String> = emptySet()
 )
+
+/** Details of an overload transition. Assignment latency is measured from detection at the source. */
+data class TrafficWarmupOverloadEvent(
+    val sourceInstanceId: String,
+    val sourceParticipantId: String,
+    val groupId: String,
+    val queueFillFraction: Double,
+    val decision: TrafficWarmupOverloadDecision,
+    val assignmentDelayMillis: Long? = null
+)
+
+enum class TrafficWarmupOverloadDecision { SKIP, COMPLETE_EARLY }
 
 /**
  * Kafka coordinates of a confirmed forwarding append. [sessionId] correlates within one

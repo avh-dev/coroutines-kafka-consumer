@@ -3,6 +3,7 @@ package avh.ckc.warmup.micrometer
 import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.core.metrics.LifecycleOutcome
 import avh.ckc.core.metrics.micrometer.MicrometerConsumerMeterBinding
+import avh.ckc.warmup.TrafficWarmupOverloadEvent
 import avh.ckc.warmup.WarmupFallbackReason
 import avh.ckc.warmup.WarmupMetrics
 import avh.ckc.warmup.WarmupResultDeliveryFailureReason
@@ -73,6 +74,32 @@ internal class MicrometerWarmupMetrics<K, V>(
         binding.extensionTimer(WARMUP_RESULT_DRAIN_DURATION, "outcome" to outcome.name.lowercase())
             .record(durationNanos, TimeUnit.NANOSECONDS)
     }
+
+    override fun onWarmupOverloadSignal(groupId: String, sourceInstanceId: String, queueFillFraction: Double?, active: Boolean) {
+        val group = "group" to groupId
+        val state = "state" to if (active) "active" else "cleared"
+        val instance = "source_instance" to sourceInstanceId
+        binding.extensionCounter("warmup.overload.signal", group, state, instance).increment()
+        queueFillFraction?.let {
+            binding.extensionSummary("warmup.overload.signal.queue.fill", group, state, instance).record(it)
+        }
+    }
+
+    override fun onWarmupOverloadDecision(event: TrafficWarmupOverloadEvent) {
+        binding.extensionSummary("warmup.overload.decision.queue.fill", *event.tags()).record(event.queueFillFraction)
+    }
+
+    override fun onWarmupOverloadAssignment(event: TrafficWarmupOverloadEvent) {
+        binding.extensionTimer("warmup.overload.assignment.duration", *event.tags())
+            .record(checkNotNull(event.assignmentDelayMillis), TimeUnit.MILLISECONDS)
+    }
+
+    private fun TrafficWarmupOverloadEvent.tags() = arrayOf(
+        "group" to groupId,
+        "source_instance" to sourceInstanceId,
+        "source_consumer" to sourceParticipantId,
+        "decision" to decision.name.lowercase()
+    )
 
     companion object {
         fun <K, V> bind(metrics: ConsumerMetrics<K, V>): WarmupMetrics<K, V>? =

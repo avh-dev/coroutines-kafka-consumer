@@ -146,8 +146,8 @@ Set `ckc.observability.mdc.enabled=false` to keep the record processing path dir
 
 ## Traffic Warm-Up
 
-Enable traffic warm-up with `ckc.warmup.enabled: true`. Each referenced context coordinates one
-recipient attempt for all its participants. A consumer joins by setting `warmup.context`. Its
+Enable traffic warm-up with `ckc.warmup.enabled: true`. Each referenced context coordinates a
+recipient attempt per main Kafka consumer group. A consumer joins by setting `warmup.context`. Its
 `@CkcKafkaConsumer` name is the participant ID. Use explicit `topics` for those consumers.
 With warm-up disabled, the starter runs the existing main consumers without creating warm-up contexts.
 
@@ -229,6 +229,13 @@ uses the control cluster unless `broker-lifecycle.cluster` is set. Set
 `broker-lifecycle.operation-timeout` to override the journal I/O timeout.
 Omitted tuning parameters, including `donor-liveness-timeout`, `max-aggregate-quota-per-second`,
 `service-thread-limit`, and `service-thread-idle-timeout`, inherit the warm-up DSL defaults.
+
+`ckc.warmup.contexts.<name>.overload-queue-fill-threshold` defaults to `0.8` and
+`ckc.warmup.contexts.<name>.overload-sustain-duration` defaults to `5s`. A main consumer with
+assigned partitions reports persistent pressure to the group's peers. An active report skips
+discovery or starts the normal drain for an existing warm-up. The `OVERLOAD_DECISION` and
+`OVERLOAD_MAIN_ASSIGNED` events expose the decision and assignment timing independently of
+the consumer's Actuator readiness phase.
 
 The starter registers all participants before calling their first `start()`, including consumers
 with `auto-startup: false`. Start those consumers through `CkcConsumerRegistry` within the shared

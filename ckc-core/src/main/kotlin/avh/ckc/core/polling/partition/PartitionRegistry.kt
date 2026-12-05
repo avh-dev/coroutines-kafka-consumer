@@ -5,6 +5,8 @@ import avh.ckc.core.metrics.RecordHandoffReason
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.common.TopicPartition
 import java.util.IdentityHashMap
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlin.arrayOfNulls
 import kotlin.math.max
@@ -42,6 +44,9 @@ internal class PartitionRegistry(
     private val maxTrackedOffsetsPerPartition: Int = 1_048_576,
     private val tracksProcessedOffsets: Boolean = true
 ) {
+    private val firstAssignmentResult = CompletableDeferred<Long>()
+    val firstAssignment: Deferred<Long> get() = firstAssignmentResult
+    private var recordedFirstAssignment = false
     private val recordLeases = IdentityHashMap<ConsumerRecord<*, *>, PartitionLease>()
     private val activeJobs = IdentityHashMap<ConsumerRecord<*, *>, Job>()
     private val cancellationRequested = IdentityHashMap<ConsumerRecord<*, *>, Boolean>()
@@ -80,7 +85,7 @@ internal class PartitionRegistry(
         val assignedPartitionStates = mutableListOf<PartitionState>()
         val maxPartitionsByTopic = calcMaxPartitionByTopic(partitions)
 
-        synchronized(this) {
+        val firstAssignmentTime = synchronized(this) {
             val newTopicPartitionStateMap = copyAndEnsureCapacity(maxPartitionsByTopic)
 
             for (tp in partitions) {
@@ -96,7 +101,12 @@ internal class PartitionRegistry(
                 assignedPartitionStates += partitionState
             }
             topicPartitionStateMap = newTopicPartitionStateMap
+            if (recordedFirstAssignment) null else {
+                recordedFirstAssignment = true
+                System.currentTimeMillis()
+            }
         }
+        firstAssignmentTime?.let(firstAssignmentResult::complete)
         return assignedPartitionStates
     }
 

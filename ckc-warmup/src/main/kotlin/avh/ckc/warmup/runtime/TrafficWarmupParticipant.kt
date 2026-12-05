@@ -5,6 +5,7 @@ import avh.ckc.core.extension.ConsumerRuntimeFactory
 import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.warmup.TrafficWarmupConsumerConfiguration
 import avh.ckc.warmup.TrafficWarmupForwardedEvent
+import avh.ckc.warmup.TrafficWarmupOverloadEvent
 import avh.ckc.warmup.WarmupMetrics
 import avh.ckc.warmup.dataplane.KafkaWarmupRecordSender
 import avh.ckc.warmup.dataplane.WarmupCompletionOutbox
@@ -38,6 +39,7 @@ import org.apache.kafka.clients.CommonClientConfigs
 import org.apache.kafka.clients.consumer.ConsumerConfig
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.clients.producer.ProducerConfig
+import org.slf4j.LoggerFactory
 
 /** The payload-independent operations that the context needs from one typed participant. */
 internal interface RegisteredTrafficWarmupParticipant {
@@ -62,6 +64,9 @@ internal interface RegisteredTrafficWarmupParticipant {
     suspend fun awaitMainReady()
     suspend fun stopMain()
     suspend fun awaitMainTermination()
+    fun recordOverloadSignal(groupId: String, sourceInstanceId: String, fill: Double?, active: Boolean) = Unit
+    fun recordOverloadDecision(event: TrafficWarmupOverloadEvent) = Unit
+    fun recordOverloadAssignment(event: TrafficWarmupOverloadEvent) = Unit
 }
 
 /** Owns the typed main runtime and builds its mapping-local donor and recipient resources. */
@@ -76,7 +81,7 @@ internal class TrafficWarmupParticipant<K, V>(
     override val mainConsumer: CoroutinesKafkaConsumer<K, V>,
     private val dataPlane: WarmupParticipantDataPlane<K, V>,
     private val metrics: ConsumerMetrics<K, V>,
-    warmupMetrics: WarmupMetrics<K, V>,
+    private val warmupMetrics: WarmupMetrics<K, V>,
     private val delegationTimeoutMillis: Long,
     private val inflightDelegations: Semaphore,
     private val canDelegate: () -> Boolean,
@@ -84,6 +89,7 @@ internal class TrafficWarmupParticipant<K, V>(
     private val serviceDispatcher: CoroutineDispatcher,
     private val forwardingObserver: (TrafficWarmupForwardedEvent) -> Unit
 ) : RegisteredTrafficWarmupParticipant {
+    private val log = LoggerFactory.getLogger(javaClass)
     private val metricsObserver = WarmupMetricsObserver(warmupMetrics)
     private val resultDeliveryMetricsObserver = WarmupResultDeliveryMetricsObserver(warmupMetrics)
     private val observer = object : WarmupDataPlaneObserver<K, V> by metricsObserver {
@@ -184,6 +190,26 @@ internal class TrafficWarmupParticipant<K, V>(
     override suspend fun stopMain() = mainConsumer.runtimeControl.stop()
     override suspend fun awaitMainTermination() = mainConsumer.runtimeControl.awaitTermination()
 
+    override fun recordOverloadSignal(groupId: String, sourceInstanceId: String, fill: Double?, active: Boolean) = recordOverloadMetric {
+        onWarmupOverloadSignal(groupId, sourceInstanceId, fill, active)
+    }
+
+    override fun recordOverloadDecision(event: TrafficWarmupOverloadEvent) = recordOverloadMetric {
+        onWarmupOverloadDecision(event)
+    }
+
+    override fun recordOverloadAssignment(event: TrafficWarmupOverloadEvent) = recordOverloadMetric {
+        onWarmupOverloadAssignment(event)
+    }
+
+    private inline fun recordOverloadMetric(record: WarmupMetrics<K, V>.() -> Unit) {
+        try {
+            warmupMetrics.record()
+        } catch (error: Exception) {
+            log.warn("Warm-up overload metrics callback failed", error)
+        }
+    }
+
     private fun WarmupForwardedEvent.toPublicEvent() = TrafficWarmupForwardedEvent(
         sessionId = sessionId.value,
         sourceTopic = sourceTopicPartition.topic(),
@@ -242,7 +268,7 @@ internal fun mappingFingerprint(
     ).joinToString("\u0000").toByteArray(Charsets.UTF_8)
 ).toString()
 
-private fun bootstrapIdentity(value: Any?): String = when (value) {
+internal fun bootstrapIdentity(value: Any?): String = when (value) {
     is Iterable<*> -> value.map(Any?::toString)
     is Array<*> -> value.map(Any?::toString)
     else -> value.toString().split(',')

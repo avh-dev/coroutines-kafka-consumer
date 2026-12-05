@@ -52,6 +52,15 @@ interface WarmupMetrics<K, V> {
 
     /** Reports elapsed [durationNanos] and [outcome] for the observed result-delivery drain. */
     fun onWarmupResultDrain(durationNanos: Long, outcome: LifecycleOutcome) = Unit
+
+    /** Reports local detection or clearance of sustained main work-queue pressure. */
+    fun onWarmupOverloadSignal(groupId: String, sourceInstanceId: String, queueFillFraction: Double?, active: Boolean) = Unit
+
+    /** Reports a recipient's overload decision with the source and its observed queue fill. */
+    fun onWarmupOverloadDecision(event: TrafficWarmupOverloadEvent) = Unit
+
+    /** Reports the first non-empty main assignment after an overload decision. */
+    fun onWarmupOverloadAssignment(event: TrafficWarmupOverloadEvent) = Unit
 }
 
 /** Recipient processing result observed by the donor. */

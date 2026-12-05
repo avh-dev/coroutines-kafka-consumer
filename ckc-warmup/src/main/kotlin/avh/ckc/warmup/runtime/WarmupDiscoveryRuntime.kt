@@ -12,6 +12,7 @@ import avh.ckc.warmup.protocol.ControlRecordCompleted
 import avh.ckc.warmup.protocol.DonorAccepted
 import avh.ckc.warmup.protocol.DonorClosed
 import avh.ckc.warmup.protocol.DonorOffered
+import avh.ckc.warmup.protocol.MainGroupOverload
 import avh.ckc.warmup.protocol.RecipientReady
 import avh.ckc.warmup.protocol.SessionAccepted
 import avh.ckc.warmup.protocol.SessionEnded
@@ -107,7 +108,8 @@ internal class WarmupDiscoveryRuntime<S : WarmupDonorSessionLifecycle>(
     private val donorAcceptanceTimeout: Duration,
     private val donorCompletionTimeout: Duration = donorAcceptanceTimeout,
     private val donorLivenessTimeout: Duration = 10.seconds,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val recipientOnly: Boolean = false
 ) : WarmupControlMessageHandler, AutoCloseable {
     private val lock = Any()
     private val recipientSignal = Channel<Unit>(Channel.CONFLATED)
@@ -159,6 +161,7 @@ internal class WarmupDiscoveryRuntime<S : WarmupDonorSessionLifecycle>(
     suspend fun discoverAndPrepare(
         recipient: WarmupRecipientSession,
         brokerDrain: Deferred<WarmupBrokerDrain>? = null,
+        completeEarly: Deferred<*>? = null,
         onPublishingReadiness: () -> Unit = {}
     ): WarmupDiscoveryResult {
         val request = recipient.request
@@ -208,19 +211,20 @@ internal class WarmupDiscoveryRuntime<S : WarmupDonorSessionLifecycle>(
             return when (val preparation = recipient.prepareConsumers()) {
                 is WarmupRecipientPreparationResult.Ready -> {
                     onPublishingReadiness()
-                    if (brokerDrain == null) {
+                    if (brokerDrain == null && completeEarly == null) {
                         preparation.messages.forEach { channel.send(it) }
                     } else supervisorScope {
                         val publish = async { preparation.messages.forEach { channel.send(it) } }
                         try {
                             select {
-                                brokerDrain.onAwait { }
+                                brokerDrain?.onAwait { }
+                                completeEarly?.onAwait { }
                                 publish.onAwait { }
                             }
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
-                            if (!brokerDrain.isCompleted) throw error
+                            if (brokerDrain?.isCompleted != true && completeEarly?.isCompleted != true) throw error
                         } finally {
                             publish.cancel()
                         }
@@ -437,18 +441,21 @@ internal class WarmupDiscoveryRuntime<S : WarmupDonorSessionLifecycle>(
         val message = record.message
         if (message.namespace != namespace) return
         when (message) {
-            is WarmupRequested -> if (donorSessionManager.isAdmissionOpen()) {
+            is WarmupRequested -> if (!recipientOnly && donorSessionManager.isAdmissionOpen()) {
                 donorDiscovery.offer(message, System.currentTimeMillis())?.let { channel.send(it) }
             }
-            is SessionAccepted -> if (message.targetInstanceId == localInstanceId && donorSessionManager.isAdmissionOpen()) {
+            is SessionAccepted -> if (!recipientOnly && message.targetInstanceId == localInstanceId &&
+                donorSessionManager.isAdmissionOpen()
+            ) {
                 val response = donorSessionManager.accept(message)
                 channel.send(response)
                 if (response is DonorAccepted) donorSessionManager.startPreparation(message.sessionId)
             }
-            is RecipientReady -> donorSessionManager.onRecipientReady(message)
-            is ControlRecordCompleted -> donorSessionManager.onRecordCompleted(message)
-            is WarmupCompletionRequested -> donorSessionManager.onCompletionRequested(message)
-            is SessionEnded -> donorSessionManager.onSessionEnded(message)
+            is RecipientReady -> if (!recipientOnly) donorSessionManager.onRecipientReady(message)
+            is ControlRecordCompleted -> if (!recipientOnly) donorSessionManager.onRecordCompleted(message)
+            is WarmupCompletionRequested -> if (!recipientOnly) donorSessionManager.onCompletionRequested(message)
+            is SessionEnded -> if (!recipientOnly) donorSessionManager.onSessionEnded(message)
+            is MainGroupOverload -> Unit // The context tracks group reports.
             is DonorOffered -> withRecipient(message.sessionId) { it.onOffer(message) }
             is DonorAccepted -> withRecipient(message.sessionId) { it.onDonorAccepted(message) }
             is SessionRejected -> withRecipient(message.sessionId) {
@@ -465,7 +472,7 @@ internal class WarmupDiscoveryRuntime<S : WarmupDonorSessionLifecycle>(
             }
             is WarmupLivenessProbe -> if (message.reply) {
                 donorLiveness?.onReply(message)
-            } else {
+            } else if (!recipientOnly) {
                 // The recipient retries if the bounded reply queue is full.
                 probesToReply.trySend(message)
             }

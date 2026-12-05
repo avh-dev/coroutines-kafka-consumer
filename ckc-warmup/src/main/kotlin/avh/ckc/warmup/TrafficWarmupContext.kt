@@ -16,6 +16,8 @@ import avh.ckc.warmup.kafka.WarmupControlChannel
 import avh.ckc.warmup.kafka.WarmupControlTransport
 import avh.ckc.warmup.kafka.WarmupControlTransportConfiguration
 import avh.ckc.warmup.kafka.WarmupSubscriptionValidation
+import avh.ckc.warmup.protocol.MainConsumerGroup
+import avh.ckc.warmup.protocol.MainGroupOverload
 import avh.ckc.warmup.protocol.SessionAccepted
 import avh.ckc.warmup.protocol.WarmupControlMessageHandler
 import avh.ckc.warmup.protocol.WarmupControlNamespace
@@ -26,8 +28,14 @@ import avh.ckc.warmup.recipient.WarmupRecipientAttempt
 import avh.ckc.warmup.runtime.RegisteredTrafficWarmupParticipant
 import avh.ckc.warmup.runtime.WarmupDiscoveryRuntime
 import avh.ckc.warmup.runtime.WarmupExecutionDispatchers
+import avh.ckc.warmup.runtime.OVERLOAD_SIGNAL_TTL
+import avh.ckc.warmup.runtime.WarmupGroupOverloadPublisher
+import avh.ckc.warmup.runtime.WarmupGroupOverloadReports
+import avh.ckc.warmup.runtime.bootstrapIdentity
+import avh.ckc.warmup.runtime.resolveMainConsumerGroups
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -39,18 +47,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.apache.kafka.clients.CommonClientConfigs
 import org.apache.kafka.clients.admin.Admin
+import org.apache.kafka.clients.consumer.ConsumerConfig
 import org.slf4j.LoggerFactory
 
 /**
- * Coordinates one recipient attempt for the consumers registered through [trafficWarmup] and
+ * Coordinates a recipient attempt per main consumer group for consumers registered through [trafficWarmup] and
  * keeps the shared transport available to serve donor sessions afterward.
  *
  * Build all participants before the first start. Use individual consumer operations or
@@ -81,6 +90,9 @@ class TrafficWarmupContext internal constructor(
      */
     private class ParticipantState(val participant: RegisteredTrafficWarmupParticipant) {
         val ready = CompletableDeferred<Unit>()
+        val groupId = participant.mainProperties[ConsumerConfig.GROUP_ID_CONFIG]?.toString()?.takeIf(String::isNotBlank)
+        val mainGroup = CompletableDeferred<MainConsumerGroup>()
+        var groupLookup: Job? = null
         var startRequested = false
         var stopRequested = false
         var mainLaunchClaimed = false
@@ -88,6 +100,8 @@ class TrafficWarmupContext internal constructor(
         var mainReady = false
         var mainLaunchFinished: CompletableDeferred<Unit>? = null
         var terminationMonitorStarted = false
+        var overloadMonitor: Job? = null
+        var recipientAttempt: WarmupRecipientAttempt? = null
         var stopAttempt: CompletableDeferred<Unit>? = null
         // A terminal consumer error may be reported after both protocol and runtime resources are released.
         var stopCompleted = false
@@ -115,22 +129,33 @@ class TrafficWarmupContext internal constructor(
         configuration.parentContext.minusKey(Job) + execution.coordination + lifecycleJob +
             CoroutineName("TrafficWarmupContext")
     )
-    private val startSignal = Channel<Unit>(Channel.CONFLATED)
+    private val allStartsRequested = CompletableDeferred<Unit>()
     private val participants = linkedMapOf<WarmupParticipantId, ParticipantState>()
     private var registrationFrozen = false
     private var sharedClosed = false
-    private var recipientAttempt: WarmupRecipientAttempt? = null
+    private val recipientAttempts = linkedMapOf<WarmupRecipientAttempt, List<ParticipantState>>()
     private var brokerCleanup: Deferred<Set<String>>? = null
     private var brokerLifecycle: WarmupBrokerLifecycle? = null
     private var protocolStartup: Deferred<String?>? = null
+    private var mainGroups = emptyMap<WarmupParticipantId, MainConsumerGroup>()
+    private val overloadReports = WarmupGroupOverloadReports()
+    private var overloadPublisher: WarmupGroupOverloadPublisher? = null
 
     private lateinit var transport: WarmupControlChannel
     private lateinit var donorStore: LogicalWarmupDonorSessionStore
     private lateinit var donorSessionManager: WarmupDonorSessionManager<LogicalWarmupDonorSession>
     private lateinit var runtime: WarmupDiscoveryRuntime<LogicalWarmupDonorSession>
+    private val additionalRecipientRuntimes = mutableListOf<WarmupDiscoveryRuntime<LogicalWarmupDonorSession>>()
+    private var recipientRuntimeFactory: (() -> WarmupDiscoveryRuntime<LogicalWarmupDonorSession>)? = null
 
     init {
         require(configuration.controlTopic.isNotBlank()) { "Warm-up control topic must not be blank" }
+        require(configuration.overloadQueueFillThreshold > 0 && configuration.overloadQueueFillThreshold <= 1) {
+            "overloadQueueFillThreshold must be greater than zero and at most one"
+        }
+        require(configuration.overloadSustainDuration.isFinite() && configuration.overloadSustainDuration.isPositive()) {
+            "overloadSustainDuration must be finite and positive"
+        }
         listOf(
             "warmupDuration" to configuration.warmupDuration,
             "offerWindow" to configuration.offerWindow,
@@ -188,7 +213,7 @@ class TrafficWarmupContext internal constructor(
 
     private fun requestStart(state: ParticipantState) {
         var startupToStart: Job? = null
-        var workflowToStart: Job? = null
+        var workflowsToStart = emptyList<Job>()
         var launchCold = false
         var terminalFailure: Throwable? = null
         synchronized(lock) {
@@ -203,37 +228,19 @@ class TrafficWarmupContext internal constructor(
                     if (error.isFatalJvmError()) throw error
                     log.warn("Traffic warm-up protocol initialization failed; using cold start", error)
                 }
-                val attempt = WarmupRecipientAttempt(
-                    configuration = configuration,
-                    instanceId = instanceId,
-                    namespace = namespace,
-                    participants = participants.values.map(ParticipantState::participant),
-                    scope = scope,
-                    blockingDispatcher = execution.blocking,
-                    lock = lock,
-                    runtime = if (::runtime.isInitialized) runtime else null,
-                    transport = if (::transport.isInitialized) transport else null,
-                    brokerLifecycle = brokerLifecycle,
-                    protocolStartup = protocolStartup,
-                    awaitParticipants = ::awaitAllParticipantsStarted,
-                    observe = ::observe,
-                    onCompleted = ::launchRequestedMainRuntimes,
-                    onCleanupIncomplete = ::failParticipantReadiness
-                )
-                recipientAttempt = attempt
                 startupToStart = protocolStartup
-                workflowToStart = attempt.prepareWorkflow()
+                workflowsToStart = createRecipientWorkflows()
             } else {
-                recipientAttempt?.outcome()?.let { outcome ->
+                state.recipientAttempt?.outcome()?.let { outcome ->
                     terminalFailure = outcome.cleanupFailure
                     launchCold = terminalFailure == null
                 }
             }
         }
         observe(TrafficWarmupLifecyclePhase.WAITING_FOR_PARTICIPANTS, state.participant.participantId)
-        startSignal.trySend(Unit)
+        if (allParticipantsStarted()) allStartsRequested.complete(Unit)
         startupToStart?.start()
-        workflowToStart?.start()
+        workflowsToStart.forEach(Job::start)
         terminalFailure?.let { state.ready.completeExceptionally(it) }
         if (launchCold) scope.launch { startMain(state) }
     }
@@ -241,13 +248,13 @@ class TrafficWarmupContext internal constructor(
     private suspend fun requestStop(state: ParticipantState) {
         val attempt: CompletableDeferred<Unit>
         val ownsAttempt: Boolean
-        val recipient: WarmupRecipientAttempt?
+        val recipients: List<WarmupRecipientAttempt>
         val launchFinished: CompletableDeferred<Unit>?
         synchronized(lock) {
             state.stopAttempt?.let {
                 attempt = it
                 ownsAttempt = false
-                recipient = null
+                recipients = emptyList()
                 launchFinished = null
                 return@synchronized
             }
@@ -255,7 +262,7 @@ class TrafficWarmupContext internal constructor(
             state.stopAttempt = attempt
             ownsAttempt = true
             state.stopRequested = true
-            recipient = recipientAttempt
+            recipients = recipientAttempts.keys.toList()
             launchFinished = state.mainLaunchFinished
             if (!state.ready.isCompleted) {
                 state.ready.completeExceptionally(ParticipantStoppedBeforeMainReady())
@@ -273,8 +280,10 @@ class TrafficWarmupContext internal constructor(
             if (current == null) failure = error else current.addSuppressed(error)
         }
         try {
-            recipient?.stopForParticipant()
+            synchronized(lock) { state.groupLookup }?.cancelAndJoin()
+            recipients.forEach { it.stopForParticipant() }
             launchFinished?.await()
+            synchronized(lock) { state.overloadMonitor }?.cancelAndJoin()
         } catch (error: Throwable) {
             recordFailure(error)
         }
@@ -286,7 +295,7 @@ class TrafficWarmupContext internal constructor(
             recordFailure(error)
         }
         try {
-            synchronized(lock) { recipientAttempt }?.retryIncompleteCleanup()
+            recipients.forEach { it.retryIncompleteCleanup() }
         } catch (error: Throwable) {
             recordFailure(error)
         }
@@ -344,7 +353,9 @@ class TrafficWarmupContext internal constructor(
 
     private fun initializeProtocolLocked() {
         check(participants.isNotEmpty()) { "Warm-up context has no registered participants" }
-        val registered = participants.values.map(ParticipantState::participant)
+        val states = participants.values.toList()
+        val registered = states.map(ParticipantState::participant)
+        val groupIds = states.mapNotNullTo(mutableSetOf(), ParticipantState::groupId)
         val mappings = registered.flatMap(RegisteredTrafficWarmupParticipant::mappings)
         require(mappings.map { it.warmupTopic }.distinct().size == mappings.size) {
             "Warm-up destination topics must be unique within the context namespace"
@@ -359,12 +370,20 @@ class TrafficWarmupContext internal constructor(
                 consumerProperties = configuration.controlConsumerProperties,
                 sendTimeout = configuration.preparationTimeout,
                 metadataTimeout = configuration.preparationTimeout,
-                preserveSendOrder = configuration.brokerLifecycleConfiguration != null
+                preserveSendOrder = configuration.brokerLifecycleConfiguration != null,
+                overloadLookback = OVERLOAD_SIGNAL_TTL * 2
             ),
             newRouter,
             scope,
             execution.blocking
         )
+        newRouter.register { record ->
+            val report = record.message as? MainGroupOverload ?: return@register
+            // Retain matching IDs during lookup, but require cluster identity before taking action.
+            if (report.group.groupId !in groupIds) return@register
+            overloadReports.update(report)
+            notifyOverloadedAttempts()
+        }
         val newDonorStore = LogicalWarmupDonorSessionStore(
             configuration.maxDonorSessions,
             configuration.maxAggregateQuotaPerSecond
@@ -386,19 +405,23 @@ class TrafficWarmupContext internal constructor(
             drainTimeout = configuration.completionTimeout,
             admissionInitiallyOpen = configuration.brokerLifecycleConfiguration == null
         )
-        val newRuntime = WarmupDiscoveryRuntime(
+        val donorDiscovery = StatelessWarmupDonorDiscovery(instanceId, namespace, mappings, eligibility)
+        fun createRuntime(recipientOnly: Boolean) = WarmupDiscoveryRuntime(
             instanceId,
             namespace,
             newRouter,
             newTransport,
-            StatelessWarmupDonorDiscovery(instanceId, namespace, mappings, eligibility),
+            donorDiscovery,
             newDonorSessionManager,
             configuration.offerWindow,
             configuration.preparationTimeout,
             configuration.completionTimeout,
             configuration.donorLivenessTimeout,
-            scope
+            scope,
+            recipientOnly
         )
+        val newRuntime = createRuntime(recipientOnly = false)
+        recipientRuntimeFactory = { createRuntime(recipientOnly = true).also(additionalRecipientRuntimes::add) }
         transport = newTransport
         donorStore = newDonorStore
         donorSessionManager = newDonorSessionManager
@@ -413,19 +436,98 @@ class TrafficWarmupContext internal constructor(
                 configuration.preparationTimeout, execution.blocking, subscriptionAdminFactory
             )
             validation.failureReason(registered)?.let { return@async it }
+            mainGroups = resolveMainConsumerGroups(
+                registered, configuration.preparationTimeout, execution.blocking, subscriptionAdminFactory
+            )
 
             // Participant stop may cancel the recipient attempt while this context still serves donors.
             ensureActive()
             brokerLifecycle?.start()
-            if (newRuntime.startControl()) null else "control_unavailable"
+            if (!newRuntime.startControl()) return@async "control_unavailable"
+            overloadPublisher = WarmupGroupOverloadPublisher(
+                newTransport, namespace, instanceId, configuration.overloadQueueFillThreshold,
+                configuration.overloadSustainDuration
+            )
+            states.forEach(::startMainGroupLookup)
+            null
+        }
+    }
+
+    private fun createRecipientWorkflows(): List<Job> {
+        val byGroup = participants.values.groupBy { state ->
+            val properties = state.participant.mainProperties
+            val bootstrap = bootstrapIdentity(properties[CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG])
+            properties[ConsumerConfig.GROUP_ID_CONFIG]?.toString() to bootstrap
+        }
+        return byGroup.values.mapIndexed { index, states ->
+            val participantIds = states.mapTo(linkedSetOf()) { it.participant.participantId.value }
+            val recipientRuntime = if (index == 0) {
+                if (::runtime.isInitialized) runtime else null
+            } else recipientRuntimeFactory?.invoke()
+            val attempt = WarmupRecipientAttempt(
+                configuration = configuration,
+                instanceId = instanceId,
+                namespace = namespace,
+                participants = states.map(ParticipantState::participant),
+                scope = scope,
+                blockingDispatcher = execution.blocking,
+                lock = lock,
+                runtime = recipientRuntime,
+                transport = if (::transport.isInitialized) transport else null,
+                awaitBrokerAdmission = brokerLifecycle?.let { lifecycle ->
+                    { lifecycle.awaitInitialAdmission(configuration.preparationTimeout) }
+                },
+                protocolStartup = protocolStartup,
+                awaitParticipants = ::awaitAllParticipantsStarted,
+                observe = { event -> observe(event.copy(participantIds = participantIds)) },
+                onCompleted = { launchRequestedMainRuntimes(states) },
+                onCleanupIncomplete = { failParticipantReadiness(states, it) },
+                activeOverload = { overloadReports.active(groupsFor(states)) },
+                onOverloadDecision = { event -> states.forEach { it.participant.recordOverloadDecision(event) } }
+            )
+            recipientAttempts[attempt] = states
+            states.forEach { it.recipientAttempt = attempt }
+            attempt.prepareWorkflow()
+        }
+    }
+
+    private fun groupsFor(states: List<ParticipantState>): Set<MainConsumerGroup> =
+        states.mapNotNullTo(mutableSetOf()) { mainGroups[it.participant.participantId] }
+
+    private fun notifyOverloadedAttempts() {
+        val attempts = synchronized(lock) { recipientAttempts.toMap() }
+        attempts.forEach { (attempt, states) ->
+            overloadReports.active(groupsFor(states))?.let(attempt::onOverload)
+        }
+    }
+
+    private fun startMainGroupLookup(state: ParticipantState) {
+        val participant = state.participant
+        val id = participant.participantId
+        mainGroups[id]?.let {
+            state.mainGroup.complete(it)
+            return
+        }
+        synchronized(lock) {
+            if (state.groupId == null || state.stopRequested) return
+            state.groupLookup = scope.launch {
+                var group: MainConsumerGroup?
+                do {
+                    delay(2.seconds)
+                    group = resolveMainConsumerGroups(
+                        listOf(participant), configuration.preparationTimeout, execution.blocking, subscriptionAdminFactory
+                    )[id]
+                } while (group == null)
+                mainGroups = mainGroups + (id to group)
+                notifyOverloadedAttempts()
+                state.mainGroup.complete(group)
+            }
         }
     }
 
     private fun fenceBrokerAdmission(reason: String, deadlineMillis: Long?): Deferred<Set<String>> = synchronized(lock) {
         brokerCleanup?.let { return@synchronized it }
         delegationAdmissionOpen.set(false)
-        val recipient = checkNotNull(recipientAttempt)
-        recipient.recordBrokerInterruption(reason)
         val drain = deadlineMillis?.let {
             WarmupBrokerDrain(
                 it,
@@ -434,10 +536,12 @@ class TrafficWarmupContext internal constructor(
             )
         }
         val sessions = donorSessionManager.closeBrokerAdmission(drain).toMutableSet()
-        val fence = recipient.fenceBrokerAdmission(reason, drain)
-        fence.sessionId?.let(sessions::add)
+        val fences = recipientAttempts.keys.associateWith { recipient ->
+            recipient.recordBrokerInterruption(reason)
+            recipient.fenceBrokerAdmission(reason, drain).also { it.sessionId?.let(sessions::add) }
+        }
         scope.async {
-            recipient.awaitBrokerCleanup(fence)
+            fences.forEach { (recipient, fence) -> recipient.awaitBrokerCleanup(fence) }
             while (donorStore.admittedSessionCount() != 0) delay(10)
             // Detachment releases admission before the close job can finish or retain a failed resource.
             donorSessionManager.awaitBrokerCloseSends()
@@ -453,7 +557,7 @@ class TrafficWarmupContext internal constructor(
             (cleanup != null && (!cleanup.isCompleted || cleanup.isCancelled))
         ) return@synchronized false
         brokerCleanup = null
-        recipientAttempt?.recordBrokerInterruption(null)
+        recipientAttempts.keys.forEach { it.recordBrokerInterruption(null) }
         donorSessionManager.openBrokerAdmission()
         delegationAdmissionOpen.set(true)
         true
@@ -491,15 +595,15 @@ class TrafficWarmupContext internal constructor(
      * Only schedules the main runtimes. Their readiness is participant-local and must not extend
      * the recipient attempt or another participant's stop.
      */
-    private fun launchRequestedMainRuntimes() {
+    private fun launchRequestedMainRuntimes(states: List<ParticipantState>) {
         val requested = synchronized(lock) {
-            participants.values.filter { it.startRequested && !it.stopRequested }
+            states.filter { it.startRequested && !it.stopRequested }
         }
         requested.forEach { state -> scope.launch { startMain(state) } }
     }
 
-    private fun failParticipantReadiness(failure: Throwable) = synchronized(lock) {
-        participants.values.filter { it.startRequested && !it.ready.isCompleted }
+    private fun failParticipantReadiness(states: List<ParticipantState>, failure: Throwable) = synchronized(lock) {
+        states.filter { it.startRequested && !it.ready.isCompleted }
             .forEach { it.ready.completeExceptionally(failure) }
     }
 
@@ -515,6 +619,15 @@ class TrafficWarmupContext internal constructor(
             state.participant.startMainRuntime()
             synchronized(lock) { state.mainRuntimeOwned = true }
             launchFinished.complete(Unit)
+            val attempt = synchronized(lock) { checkNotNull(state.recipientAttempt) }
+            if (attempt.madeOverloadDecision()) scope.launch {
+                val timestamp = try {
+                    state.participant.mainConsumer.runtimeControl.awaitFirstPartitionAssignment()
+                } catch (_: Exception) {
+                    return@launch // The main runtime reports startup failures independently.
+                }
+                attempt.recordFirstMainAssignment(state.participant, timestamp)
+            }
             state.participant.awaitMainReady()
             val publishReady = synchronized(lock) {
                 if (state.stopRequested) false
@@ -524,9 +637,9 @@ class TrafficWarmupContext internal constructor(
                 }
             }
             if (publishReady) {
-                val attempt = synchronized(lock) { checkNotNull(recipientAttempt) }
                 observe(attempt.mainReadyEvent(state.participant.participantId))
                 monitorMainTermination(state)
+                startOverloadMonitor(state)
             }
         } catch (error: Throwable) {
             launchFinished.complete(Unit)
@@ -540,6 +653,19 @@ class TrafficWarmupContext internal constructor(
                 }
             }
             state.ready.completeExceptionally(error)
+        }
+    }
+
+    private fun startOverloadMonitor(state: ParticipantState) {
+        val publisher = overloadPublisher ?: return
+        val participant = state.participant
+        if (state.groupId == null) return
+        synchronized(lock) {
+            if (state.stopRequested) return
+            state.overloadMonitor = scope.launch {
+                val group = state.mainGroup.await()
+                publisher.monitor(participant, group) { synchronized(lock) { !state.stopRequested } }
+            }
         }
     }
 
@@ -566,6 +692,10 @@ class TrafficWarmupContext internal constructor(
             } finally {
                 val unexpectedlyUnavailable = synchronized(lock) { !state.stopRequested }
                 if (unexpectedlyUnavailable && ::donorSessionManager.isInitialized) {
+                    synchronized(lock) {
+                        state.groupLookup?.cancel()
+                        state.overloadMonitor?.cancel()
+                    }
                     donorSessionManager.onParticipantUnavailable(state.participant.participantId)
                 }
             }
@@ -574,8 +704,8 @@ class TrafficWarmupContext internal constructor(
 
     private suspend fun awaitAllParticipantsStarted(): Boolean =
         withTimeoutOrNull(configuration.participantStartTimeout) {
-            while (!allParticipantsStarted()) startSignal.receive()
-            true
+            allStartsRequested.await()
+            allParticipantsStarted()
         } == true
 
     private fun allParticipantsStarted(): Boolean = synchronized(lock) {
@@ -605,6 +735,7 @@ class TrafficWarmupContext internal constructor(
                 runtime.stop()
                 runtime.close()
             }
+            additionalRecipientRuntimes.forEach { it.close() }
             brokerLifecycle?.leave(configuration.completionTimeout)
             lifecycleJob.cancelAndJoin()
             check(execution.close(configuration.completionTimeout)) {

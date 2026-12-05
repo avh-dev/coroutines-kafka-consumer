@@ -194,6 +194,22 @@ val consumer = coroutinesKafkaConsumer<String, String>(kafkaProperties) {
 Provision the control topic and a single-partition destination topic before starting the consumer.
 Instances that share a namespace use the same participant IDs and mappings.
 
+A main consumer with assigned partitions reports overload when its work queue stays at or above
+80% capacity for five seconds. Set `overloadQueueFillThreshold` (a fraction in `(0, 1]`) and
+`overloadSustainDuration` on the context to tune the detector. It reads queue state locally.
+Reports are scoped by control namespace, Kafka cluster ID, and main group ID. The source clears
+its report when the queue recovers. Reports are refreshed while pressure persists and expire
+after ten seconds without renewal.
+
+An active report skips discovery for that group's new recipients. During warm-up it starts the
+normal donor drain and preserves in-flight record processing before the main consumers join.
+Participants with the same configured bootstrap endpoints and group ID share a recipient attempt.
+The lifecycle events `OVERLOAD_DECISION` and `OVERLOAD_MAIN_ASSIGNED` identify the source,
+observed fill, and decision. The latter records elapsed time from source detection to the first
+non-empty main assignment. Micrometer exposes these through `warmup.overload.signal`,
+`warmup.overload.signal.queue.fill`, `warmup.overload.decision.queue.fill`, and
+`warmup.overload.assignment.duration` under the consumer's configured prefix.
+
 A donor staggers quota windows for concurrent recipient sessions that use the same
 `quotaInterval`. For a one-second interval, the first three recipients get window starts
 at 0, 500, and 250 ms within each second of the donor's schedule. The first can delegate

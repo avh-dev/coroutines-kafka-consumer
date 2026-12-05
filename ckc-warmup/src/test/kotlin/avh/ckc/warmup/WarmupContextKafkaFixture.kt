@@ -267,7 +267,7 @@ internal abstract class WarmupContextKafkaFixture {
         val batchesHandled = CopyOnWriteArrayList<ByteArray>()
         val telemetryHandled = CopyOnWriteArrayList<Long>()
         val order = coroutinesKafkaConsumer<String, String>(
-            consumerProperties("$namespace-orders", StringDeserializer::class.java)
+            consumerProperties(namespace, StringDeserializer::class.java)
         ) {
             topics(topics.orders)
             metrics = orderMetrics
@@ -283,7 +283,7 @@ internal abstract class WarmupContextKafkaFixture {
             }
         }
         val batch = coroutinesKafkaConsumer<String, ByteArray>(
-            consumerProperties("$namespace-batches", ByteArrayDeserializer::class.java)
+            consumerProperties(namespace, ByteArrayDeserializer::class.java)
         ) {
             topics(topics.batches)
             metrics = batchMetrics
@@ -299,7 +299,7 @@ internal abstract class WarmupContextKafkaFixture {
             }
         }
         val telemetry = coroutinesKafkaConsumer<String, Long>(
-            consumerProperties("$namespace-telemetry", LongDeserializer::class.java)
+            consumerProperties(namespace, LongDeserializer::class.java)
         ) {
             topics(topics.telemetry)
             metrics = telemetryMetrics

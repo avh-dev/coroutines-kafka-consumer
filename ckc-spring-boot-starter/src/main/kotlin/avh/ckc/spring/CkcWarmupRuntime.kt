@@ -72,6 +72,7 @@ internal class CkcWarmupContext(
 ) {
     private val destinations = mutableMapOf<String, String>()
     private val participantPhases = ConcurrentHashMap<String, TrafficWarmupLifecyclePhase>()
+    private val groupPhases = ConcurrentHashMap<String, TrafficWarmupLifecyclePhase>()
 
     @Volatile
     private var contextPhase: TrafficWarmupLifecyclePhase? = null
@@ -85,6 +86,8 @@ internal class CkcWarmupContext(
             controlConsumerProperties = control
             controlProducerProperties = control
             settings.warmupDuration?.let { warmupDuration = it.toKotlinDuration() }
+            settings.overloadQueueFillThreshold?.let { overloadQueueFillThreshold = it }
+            settings.overloadSustainDuration?.let { overloadSustainDuration = it.toKotlinDuration() }
             settings.offerWindow?.let { offerWindow = it.toKotlinDuration() }
             settings.participantStartTimeout?.let { participantStartTimeout = it.toKotlinDuration() }
             settings.preparationTimeout?.let { preparationTimeout = it.toKotlinDuration() }
@@ -121,9 +124,13 @@ internal class CkcWarmupContext(
     }
 
     fun recordPhase(event: TrafficWarmupLifecycleEvent) {
+        if (event.phase == TrafficWarmupLifecyclePhase.OVERLOAD_DECISION ||
+            event.phase == TrafficWarmupLifecyclePhase.OVERLOAD_MAIN_ASSIGNED
+        ) return
         val participant = event.participantId
         if (participant == null) {
-            contextPhase = event.phase
+            if (event.participantIds.isEmpty()) contextPhase = event.phase
+            else event.participantIds.forEach { groupPhases[it] = event.phase }
         } else {
             participantPhases.compute(participant) { _, previous ->
                 when {
@@ -139,7 +146,8 @@ internal class CkcWarmupContext(
         val participantPhase = participantPhases[consumer]
         val phase = when (participantPhase) {
             null -> "REGISTERED"
-            TrafficWarmupLifecyclePhase.WAITING_FOR_PARTICIPANTS -> (contextPhase ?: participantPhase).name
+            TrafficWarmupLifecyclePhase.WAITING_FOR_PARTICIPANTS ->
+                (groupPhases[consumer] ?: contextPhase ?: participantPhase).name
             else -> participantPhase.name
         }
         return CkcWarmupStateSnapshot(name, phase, participantPhase == TrafficWarmupLifecyclePhase.MAIN_READY)

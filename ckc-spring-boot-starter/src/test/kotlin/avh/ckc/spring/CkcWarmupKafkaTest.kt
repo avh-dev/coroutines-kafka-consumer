@@ -310,6 +310,8 @@ class CkcWarmupKafkaTest {
                 "ckc.clusters.main.kafka-properties[bootstrap.servers]=${main.bootstrapServers}",
                 "ckc.clusters.control.kafka-properties[bootstrap.servers]=${control.bootstrapServers}",
                 "ckc.clusters.destination.kafka-properties[bootstrap.servers]=${destination.bootstrapServers}",
+                "ckc.consumers.orders.group-id=${topics.orders}",
+                "ckc.consumers.batches.group-id=${topics.orders}",
                 "ckc.warmup.contexts.shared.instance-id=$instance"
             )
 

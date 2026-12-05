@@ -264,10 +264,10 @@ internal class WarmupSubscriptionValidationIntegrationTest : WarmupContextKafkaF
             withTimeout(20.seconds) { recipient.awaitReady() }
             awaitFor { handled.isNotEmpty() }
             assertEquals(listOf("value"), handled.toList())
-            assertEquals(
-                listOf(expectedReason, expectedReason),
-                events.filter { it.phase == TrafficWarmupLifecyclePhase.COLD_FALLBACK }.map { it.reasonCode }
-            )
+            val rejected = events.filter { it.phase == TrafficWarmupLifecyclePhase.COLD_FALLBACK }
+            val expectedParticipants = if (neighborTopic == null) setOf("orders") else setOf("orders", "neighbor")
+            assertEquals(expectedParticipants.associate { setOf(it) to 2 }, rejected.groupingBy { it.participantIds }.eachCount())
+            assertTrue(rejected.all { it.reasonCode == expectedReason })
             assertTrue(events.none { it.phase == TrafficWarmupLifecyclePhase.DISCOVERING })
             assertTrue(forwarded.isEmpty())
             assertEquals(if (source == destination) 1L else 0L, endOffset(kafkaConnection(), destination))

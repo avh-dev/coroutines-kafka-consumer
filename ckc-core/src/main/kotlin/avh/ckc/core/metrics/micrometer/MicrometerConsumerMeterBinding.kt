@@ -1,6 +1,7 @@
 package avh.ckc.core.metrics.micrometer
 
 import io.micrometer.core.instrument.Counter
+import io.micrometer.core.instrument.DistributionSummary
 import io.micrometer.core.instrument.Timer
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -13,6 +14,8 @@ interface MicrometerConsumerMeterBinding {
     fun extensionCounter(suffix: String, vararg tags: Pair<String, String>): Counter
     /** Registers or reuses a timer by suffix and additional tags. */
     fun extensionTimer(suffix: String, vararg tags: Pair<String, String>): Timer
+    /** Registers or reuses a distribution summary by suffix and additional tags. */
+    fun extensionSummary(suffix: String, vararg tags: Pair<String, String>): DistributionSummary
 
     /** Returns the shared writable value sampled by the gauge, creating the meter on first access. */
     fun extensionGaugeValue(suffix: String): AtomicInteger
