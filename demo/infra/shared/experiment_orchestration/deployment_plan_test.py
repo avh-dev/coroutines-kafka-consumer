@@ -939,6 +939,48 @@ class DeploymentPlanTest(unittest.TestCase):
             thread_stats["metadata"]["query"],
         )
 
+    def test_aws_autoscaling_shakedown_renders_separate_triggers_and_warmup_broker(self) -> None:
+        source = REPO_ROOT / "demo/infra/experiments/aws-spring-ckc-autoscaling-50k-shakedown.yaml"
+        resolved = resolve_experiment_definition(source, environment="aws")
+        root = Path(self.temp.name) / source.stem
+        spring, ckc = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
+        bindings = DeploymentBindings(
+            run_id="shakedown", application_image="demo:latest", stubs_image="stubs:latest",
+            load_test_image="load:latest", kafka_bootstrap="msk:9094", kafka_security_protocol="SSL",
+            redis_host="redis", audit_host="audit", autoscaling_metrics_url="http://metrics:8428",
+            warmup_node_selector={"ckc.dev/role": "warmup", "kubernetes.io/arch": "arm64"},
+            warmup_tolerations=({"key": "dedicated", "effect": "NoSchedule", "value": "warmup"},),
+        )
+        manifests = []
+        for target in (spring, ckc):
+            definition = yaml.safe_load(target.definition_path.read_text())
+            load = definition["load_test"]
+            self.assertEqual(
+                [{"name": "steady-state", "start_seconds": 3000, "duration_seconds": 600}],
+                load["measurement_windows"],
+            )
+            self.assertEqual(6, load["load_profile"].count("(10m,"))
+            self.assertTrue(load["load_profile"].endswith("(10m, steady) -> 100"))
+            self.assertEqual(3, len(definition["deployment"]["kafka_topics"]))
+            plan = yaml.safe_load(target.deployment_plan_path.read_text())
+            manifests.append(render_project_manifests(plan, bindings))
+
+        spring_manifests, ckc_manifests = manifests
+        self.assertFalse(any(item["metadata"]["name"] == "ckc-warmup-kafka" for item in spring_manifests))
+        self.assertTrue(any(item["metadata"]["name"] == "ckc-warmup-kafka" for item in ckc_manifests))
+        self.assertEqual(
+            {"ckc-demo-order": "5000", "ckc-demo-batch": "5000", "ckc-demo-telemetry": "2500"},
+            {item["metadata"]["name"]: trigger["metadata"]["lagThreshold"]
+             for item in spring_manifests if item["kind"] == "ScaledObject"
+             for trigger in item["spec"]["triggers"] if trigger["type"] == "kafka"},
+        )
+        scaler, = (item for item in ckc_manifests if item["kind"] == "ScaledObject")
+        trigger, = scaler["spec"]["triggers"]
+        self.assertEqual((1, 6), (scaler["spec"]["minReplicaCount"], scaler["spec"]["maxReplicaCount"]))
+        self.assertEqual(("prometheus", "AverageValue"), (trigger["type"], trigger["metricType"]))
+        self.assertEqual("0.5525", trigger["metadata"]["threshold"])
+        self.assertIn('group!="native-jit"', trigger["metadata"]["query"])
+
     def test_short_aws_ckc_qualification_uses_native_cpu_hpa_and_main_kafka_warmup(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hpa-50k-30m.yaml"
         resolved = resolve_experiment_definition(source, environment="aws")
@@ -1591,6 +1633,7 @@ class DeploymentPlanTest(unittest.TestCase):
                 "aws-ckc-hpa-50k-30m.yaml",
                 "aws-ckc-hpa-50k-arm-warmup-60m.yaml",
                 "aws-hourly-50k-tls-qualification.yaml",
+                "aws-spring-ckc-autoscaling-50k-shakedown.yaml",
                 "aws-long-50k-tls-two-peaks.yaml",
             } else "4.1.x.kraft")
             for name, _ in definitions
