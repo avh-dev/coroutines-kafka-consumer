@@ -605,6 +605,7 @@
 | [INFRA-395](#infra-395) | Preserve historical metrics when restoring evidence. | DONE |
 | [INFRA-396](#infra-396) | Support a dedicated ARM warm-up Kafka broker in AWS. | DONE |
 | [INFRA-397](#infra-397) | Compare MSK and dedicated EKS warm-up placement in an AWS CKC 50k test. | DONE |
+| [INFRA-398](#infra-398) | Prepare an AWS Spring and CKC autoscaling shakedown at 50k. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7609,3 +7610,15 @@ Session `s-20261204-083400-975e5c` completed the workload and cleanup. The final
 Recovered the audit, metrics, dashboard, and comparison. The candidate sustained 50,002 publications/s with zero missing terminal records and plateau p99 below 2 s for all three topics.
 The dedicated node and disk cost an estimated $0.038 for their full lifetime. MSK finished with 8.67–13.66 credits per broker versus 0.42–7.44 in the control. Keep the dedicated broker as a candidate for the two-peak test. Ramp length and HPA differ between these runs.
 Exact candidate application-node termination times, original Kubernetes pod creation timestamps, and the final candidate Cost Explorer charge were unavailable during closeout.
+
+<a id="infra-398"></a>
+### INFRA-398 - Prepare an AWS Spring and CKC autoscaling shakedown at 50k
+
+_Date: 2026-12-05_
+
+Use the 50-minute ramp and 10-minute plateau. Calibrate per-topic Spring Kafka lag thresholds from the previous AWS run and restore CKC Thread Stats autoscaling excluding native JIT.
+The control is `s-20261202-205956-03bd3a`. At first scrape the second order, batch, and telemetry pods saw about 626, 396, and 365 acknowledged records/s for their respective topics.
+Use Kafka lag thresholds of 5,000, 5,000, and 2,500 records for order, batch, and telemetry. Three consecutive archived lag samples above four times these thresholds corresponded to approximately 7,311, 7,324, and 6,680 acknowledged records/s for the respective topics. This estimates the fifth replica signal under the historical workload.
+Keep the Spring scale-down policy and restore CKC's 65% Thread Stats trigger (552.5m per replica). CKC retains dedicated ARM warm-up Kafka.
+Carry forward the Python 3.9 import and nanosecond timestamp fixes and preserve raw runner files before dashboard preparation.
+Include pod health in the evidence bundle for both targets.
