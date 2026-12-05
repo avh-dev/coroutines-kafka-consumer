@@ -1589,6 +1589,7 @@ class DeploymentPlanTest(unittest.TestCase):
             name: ("3.9.x" if name in {
                 "aws-eks-1-35-autoscaling-smoke.yaml",
                 "aws-ckc-hpa-50k-30m.yaml",
+                "aws-ckc-hpa-50k-arm-warmup-60m.yaml",
                 "aws-hourly-50k-tls-qualification.yaml",
                 "aws-long-50k-tls-two-peaks.yaml",
             } else "4.1.x.kraft")

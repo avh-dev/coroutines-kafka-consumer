@@ -1,5 +1,7 @@
 """Determine the first warm-up broker container start from Kubernetes status."""
 
+from __future__ import annotations
+
 from typing import Any
 
 

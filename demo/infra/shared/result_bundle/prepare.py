@@ -56,10 +56,11 @@ def log_labels(source: Path, logs_dir: Path, run_id: str) -> dict[str, str]:
 
 
 def line_timestamp_ns(line: str) -> int | None:
-    match = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)", line)
+    match = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z", line)
     if not match:
         return None
-    return int(datetime.fromisoformat(match.group(1).replace("Z", "+00:00")).timestamp() * 1_000_000_000)
+    seconds = int(datetime.fromisoformat(match[1] + "+00:00").timestamp())
+    return seconds * 1_000_000_000 + int((match[2] or "").ljust(9, "0"))
 
 
 def build_loki_jsonl(result_dir: Path, run_id: str, start: datetime | None, end: datetime | None) -> int:

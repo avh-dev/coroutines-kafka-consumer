@@ -604,6 +604,7 @@
 | [INFRA-394](#infra-394) | Prepare a 30-minute CKC-only AWS 50k test with native CPU HPA. | DONE |
 | [INFRA-395](#infra-395) | Preserve historical metrics when restoring evidence. | DONE |
 | [INFRA-396](#infra-396) | Support a dedicated ARM warm-up Kafka broker in AWS. | DONE |
+| [INFRA-397](#infra-397) | Compare MSK and dedicated EKS warm-up placement in an AWS CKC 50k test. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7593,3 +7594,18 @@ Validated the ARM64 image, both Terraform configurations with a mock provider, a
 Review fixes select the single-AZ gp3 price by usage type, preserve cost and cleanup independently on early failures, and verify broker telemetry coverage independently of workload status.
 Incomplete runs retain the available target snapshot and Grafana dashboard. Broker telemetry coverage requires a verifiable first container start.
 Retry an empty Kubernetes pod response once after broker rollout so a transient read failure does not invalidate complete metrics.
+
+<a id="infra-397"></a>
+### INFRA-397 - Compare AWS warm-up broker placement at 50k
+
+_Date: 2026-12-04_
+
+Use completed control session `s-20261203-141332-9d5fce`.
+Run one CKC target with dedicated ARM warm-up Kafka, a 50-minute ramp, a 10-minute 50k plateau, and 60% CPU HPA.
+Compare broker credit consumption, replica readiness, throughput and SLA, audit results, and estimated infrastructure cost. Record differences in phase duration and CPU HPA.
+Prepared and materialized the candidate against the archived control. Generated the control report with source CloudWatch timestamps, CloudTrail working-node lifetimes, and refreshed Cost Explorer data.
+Session `s-20261204-072308-c0916e` stopped before workload deployment on an annotation incompatible with the runner's Python 3.9. Session-tagged cleanup passed and the runner import was corrected.
+Session `s-20261204-083400-975e5c` completed the workload and cleanup. The final export failed on a nanosecond log timestamp under Python 3.9. Preserve raw runner artifacts before dashboard preparation and parse log timestamps at nanosecond precision. Streaming audit, metrics, and Loki logs survived locally.
+Recovered the audit, metrics, dashboard, and comparison. The candidate sustained 50,002 publications/s with zero missing terminal records and plateau p99 below 2 s for all three topics.
+The dedicated node and disk cost an estimated $0.038 for their full lifetime. MSK finished with 8.67–13.66 credits per broker versus 0.42–7.44 in the control. Keep the dedicated broker as a candidate for the two-peak test. Ramp length and HPA differ between these runs.
+Exact candidate application-node termination times, original Kubernetes pod creation timestamps, and the final candidate Cost Explorer charge were unavailable during closeout.
