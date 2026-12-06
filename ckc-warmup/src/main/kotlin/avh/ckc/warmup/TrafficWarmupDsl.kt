@@ -57,11 +57,11 @@ class TrafficWarmupContextConfiguration {
     /** Positive warming period after recipient readiness, 90 seconds by default, before completion begins. */
     var warmupDuration: Duration = 90.seconds
 
-    /** Queue fill fraction that must persist for [overloadSustainDuration] before signaling. */
-    var overloadQueueFillThreshold: Double = 0.8
+    /** One-time period after the first non-empty main assignment, 15 seconds by default. */
+    var overloadStartupGrace: Duration = 15.seconds
 
-    /** Time a working consumer's queue must stay above the threshold, 5 seconds by default. */
-    var overloadSustainDuration: Duration = 5.seconds
+    /** Minimum signal duration measured from the latest qualifying backpressure pause. Defaults to 5 seconds. */
+    var overloadPauseHold: Duration = 5.seconds
 
     /**
      * Positive offer collection window, 2 seconds by default, measured from request construction.

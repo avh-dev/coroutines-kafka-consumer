@@ -11,13 +11,11 @@ import avh.ckc.warmup.protocol.WarmupParticipantId
 import avh.ckc.warmup.protocol.WarmupSessionEndState
 import avh.ckc.warmup.protocol.WarmupSessionId
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -27,21 +25,6 @@ import org.slf4j.LoggerFactory
 
 internal val OVERLOAD_SIGNAL_TTL = 10.seconds
 private val overloadRefreshInterval = 2.seconds
-private val overloadSampleInterval = 200.milliseconds
-
-/** Local, monotonic measurement independent of metrics scraping and poll-loop pause calls. */
-internal class SustainedQueuePressure(private val threshold: Double, private val sustain: Duration) {
-    private var aboveThresholdSince: TimeSource.Monotonic.ValueTimeMark? = null
-
-    fun sample(fill: Double?, now: TimeSource.Monotonic.ValueTimeMark = TimeSource.Monotonic.markNow()): Boolean {
-        if (fill == null || fill < threshold) {
-            aboveThresholdSince = null
-            return false
-        }
-        val since = aboveThresholdSince ?: now.also { aboveThresholdSince = it }
-        return now - since >= sustain
-    }
-}
 
 /** Tracks independent reports, so recovery by one consumer cannot clear another consumer's signal. */
 internal class WarmupGroupOverloadReports {
@@ -112,27 +95,24 @@ internal suspend fun resolveMainConsumerGroups(
 internal class WarmupGroupOverloadPublisher(
     private val channel: WarmupControlChannel,
     private val namespace: WarmupControlNamespace,
-    private val instanceId: WarmupInstanceId,
-    private val threshold: Double,
-    private val sustain: Duration
+    private val instanceId: WarmupInstanceId
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
     suspend fun monitor(
         participant: RegisteredTrafficWarmupParticipant,
         group: MainConsumerGroup,
+        detector: BackpressureOverloadDetector,
         stillRunning: () -> Boolean
     ) {
-        val pressure = SustainedQueuePressure(threshold, sustain)
         val reportId = WarmupSessionId.random()
-        var detectedAt: Long? = null
+        var reported: BackpressureOverloadDetector.Signal? = null
         var lastSent: TimeSource.Monotonic.ValueTimeMark? = null
-        suspend fun publish(fill: Double?) {
-            val firstDetected = detectedAt ?: return
+        suspend fun publish(signal: BackpressureOverloadDetector.Signal, fill: Double?) {
             val message = MainGroupOverload(
                 SessionEnded(namespace, reportId, instanceId, WarmupSessionEndState.COMPLETED, null,
                     "main-group-overload", System.currentTimeMillis() + OVERLOAD_SIGNAL_TTL.inWholeMilliseconds),
-                group, participant.participantId, firstDetected, fill
+                group, participant.participantId, signal.detectedAtMillis, fill
             )
             try {
                 withTimeoutOrNull(overloadRefreshInterval) { channel.send(message) }
@@ -142,47 +122,58 @@ internal class WarmupGroupOverloadPublisher(
                 log.debug("Failed to send overload report for group {}", group.groupId, error)
             }
         }
+        fun queueFill(): Double {
+            val stats = participant.mainConsumer.stateSnapshot().processing
+            return (stats.workQueueSize.toDouble() / stats.workQueueCapacity.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+        }
         suspend fun clear(fill: Double?) = withContext(NonCancellable) {
-            recordTransition(participant, group, fill, active = false)
-            publish(null)
-            detectedAt = null
+            val signal = reported ?: return@withContext
+            recordTransition(participant, group, signal, fill, active = false)
+            publish(signal, null)
+            reported = null
             lastSent = null
         }
         try {
             while (stillRunning()) {
-                val state = participant.mainConsumer.stateSnapshot()
-                if (state.stopped || state.failed) break
-                val stats = state.processing
-                val fill = if (state.assignedPartitionCount > 0 && stats.workQueueCapacity > 0) {
-                    (stats.workQueueSize.toDouble() / stats.workQueueCapacity).coerceIn(0.0, 1.0)
-                } else null
-                if (pressure.sample(fill)) {
-                    if (detectedAt == null) {
-                        detectedAt = System.currentTimeMillis()
-                        recordTransition(participant, group, fill, active = true)
-                    }
-                    if (lastSent?.elapsedNow()?.let { it < overloadRefreshInterval } != true) {
-                        publish(fill)
-                        lastSent = TimeSource.Monotonic.markNow()
-                    }
-                } else if (detectedAt != null) {
-                    clear(fill)
+                val state = detector.state()
+                val signal = state.signal
+                if (signal == null) {
+                    if (reported != null) clear(queueFill())
+                    withTimeoutOrNull(state.nextCheck) { detector.awaitChange() }
+                    continue
                 }
-                delay(overloadSampleInterval)
+                if (signal !== reported) {
+                    val fill = queueFill()
+                    reported = signal
+                    recordTransition(participant, group, signal, fill, active = true)
+                    publish(signal, fill)
+                    lastSent = TimeSource.Monotonic.markNow()
+                    continue
+                }
+                val refreshIn = lastSent?.let { overloadRefreshInterval - it.elapsedNow() } ?: Duration.INFINITE
+                if (refreshIn <= Duration.ZERO) {
+                    publish(signal, queueFill())
+                    lastSent = TimeSource.Monotonic.markNow()
+                    continue
+                }
+                withTimeoutOrNull(minOf(state.nextCheck, refreshIn)) { detector.awaitChange() }
             }
         } finally {
-            if (detectedAt != null) clear(null)
+            clear(null)
         }
     }
 
     private fun recordTransition(
         participant: RegisteredTrafficWarmupParticipant,
         group: MainConsumerGroup,
+        signal: BackpressureOverloadDetector.Signal,
         fill: Double?,
         active: Boolean
     ) {
-        log.info("Main Kafka group overload active={} group={} cluster={} source_instance={} source_consumer={} queue_fill={}",
-            active, group.groupId, group.clusterId, instanceId.value, participant.participantId.value, fill)
+        log.info("Main Kafka group overload active={} group={} cluster={} source_instance={} source_consumer={} " +
+            "first_pause_epoch_ms={} detected_epoch_ms={} queue_fill={}",
+            active, group.groupId, group.clusterId, instanceId.value, participant.participantId.value,
+            signal.firstPauseAtMillis, signal.detectedAtMillis, fill)
         participant.recordOverloadSignal(group.groupId, instanceId.value, fill, active)
     }
 }

@@ -114,6 +114,7 @@
 | [CORE-115](#core-115) | Audit intentional freshness-first discards when partition ownership or the consumer runtime ends. | DONE |
 | [CORE-116](#core-116) | Persist at-least-once processing progress behind an open offset gap. | DONE |
 | [CORE-117](#core-117) | Skip or complete traffic warm-up when a main consumer group is overloaded. | DONE |
+| [CORE-118](#core-118) | Drive warm-up admission and completion from main-consumer backpressure pauses. | DONE |
 | [DEMO-1](#demo-1) | Add a Spring Boot demo application with shared protobuf contracts, local docker-compose environment, Prometheus endpoint, and order query API for comparing CKC and Spring Kafka consumers.           | DONE |
 | [DEMO-2](#demo-2) | README added to `ckc-demo` and `ckc-demo-contracts`                                                                                                       | DONE |
 | [DEMO-3](#demo-3) | Extend the local demo environment with Grafana/Prometheus provisioning, a prebuilt CKC dashboard, local LT-oriented stub support, and improve CKC demo failure visibility in logs.                    | DONE |
@@ -7648,3 +7649,17 @@ _Date: 2026-12-05_
 Use the December 5 CKC target and AWS lab from INFRA-398. Keep the five ramp endpoints, use six-minute ramp segments, and hold 50k records/s for ten minutes.
 Compare two CKC targets with KEDA Thread Stats CPU excluding native JIT. Set the thresholds to 55% and 75% of the 850m CPU request (467.5m and 637.5m). Both retain one to six replicas and the dedicated ARM warm-up broker.
 Both targets ran CORE-117 in session `s-20261205-212737-a1324f`. The comparison report is available and the cleanup report found no remaining session resources. Batch messages exceeded the 2s E2E target 5.776% of the time at 55% and 12.483% at 75%.
+
+<a id="core-118"></a>
+### CORE-118 - Drive warm-up from main-consumer backpressure pauses
+
+_Date: 2026-12-06_
+
+Observe backpressure on the main poll loops and apply a one-time startup period from the first non-empty partition assignment.
+Retain an overload signal while any backpressure pause persists or the minimum window since the last qualifying pause is open. Reuse CORE-117 group signaling and orderly recipient completion.
+If cluster ID resolution finishes after a resumed pause's hold expires, publish no overload for that episode.
+
+The December 4 archive shows the first assignments for `psfnz` at 09:57:40.123–.126 UTC and matching increments of five pauses and five resumes by the 09:57:51.180 scrape. The December 5 INFRA-399 archive at CPU 55% shows the first nearby order pause for the already-running `8wrr5` in the interval (22:36:19.483, 22:36:34.483] UTC. CORE-117 decided at 22:37:44.453 and the first recipient partitions were assigned at 22:37:50.995. The scrape brackets the pause about 70–85s before the decision.
+Use `aws-ckc-cpu-60-50k-40m.yaml` for the candidate. Keep the 2,400-second load profile from INFRA-399, use one CKC target at 60% Thread Stats CPU (510m), and provision three `kafka.t3.small` main MSK brokers plus the dedicated `t4g.small` warm-up node. A like-for-like comparison requires a CORE-117 control using this sizing and CPU target.
+For archive context, session `s-20261205-212737-a1324f` used larger main MSK brokers and CPU targets of 55% and 75%. With a 1s step and `histogram_quantile(0.99, sum by (topic, le) (rate(demo_ckc_record_end_to_end_duration_seconds_bucket[15s])))` for the three main topics and demo pods, order and batch hit the 30s histogram ceiling in both targets. At least one topic exceeded 2s for 284 sampled seconds at 55% and 435 at 75%. Compare pause, decision, and first-assignment timestamps independently of the scrape interval in the candidate.
+Candidate session `s-20261206-073320-f05acf` completed and cleanup found no remaining resources. One replica skipped warm-up and four ended it early. The early decisions took 15–77ms from pause and first partition assignments took 4.5–5.7s. The skipped replica first received partitions 12.0s after the reported pause. Audit found zero missing terminal records and zero duplicate processed records. With the same histogram formula, peak order and batch p99 were 19.8s and 19.3s, with 198 sampled seconds above 2s on at least one topic. The matched CORE-117 control remains pending.

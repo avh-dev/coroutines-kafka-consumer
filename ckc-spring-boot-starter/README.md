@@ -230,9 +230,11 @@ uses the control cluster unless `broker-lifecycle.cluster` is set. Set
 Omitted tuning parameters, including `donor-liveness-timeout`, `max-aggregate-quota-per-second`,
 `service-thread-limit`, and `service-thread-idle-timeout`, inherit the warm-up DSL defaults.
 
-`ckc.warmup.contexts.<name>.overload-queue-fill-threshold` defaults to `0.8` and
-`ckc.warmup.contexts.<name>.overload-sustain-duration` defaults to `5s`. A main consumer with
-assigned partitions reports persistent pressure to the group's peers. An active report skips
+`ckc.warmup.contexts.<name>.overload-startup-grace` defaults to `15s` from the first non-empty
+main assignment. A backpressure pause that survives this period, or begins later, activates a
+group report. It stays active until every partition resumes and
+`ckc.warmup.contexts.<name>.overload-pause-hold` (default `5s`) elapses from the latest
+qualifying pause. An active report skips
 discovery or starts the normal drain for an existing warm-up. The `OVERLOAD_DECISION` and
 `OVERLOAD_MAIN_ASSIGNED` events expose the decision and assignment timing independently of
 the consumer's Actuator readiness phase.

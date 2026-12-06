@@ -1,6 +1,7 @@
 package avh.ckc.core.polling.partition
 
 import avh.ckc.core.VisibleForTesting
+import avh.ckc.core.extension.ConsumerBackpressureObserver
 import avh.ckc.core.metrics.RecordHandoffReason
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.common.TopicPartition
@@ -46,6 +47,8 @@ internal class PartitionRegistry(
 ) {
     private val firstAssignmentResult = CompletableDeferred<Long>()
     val firstAssignment: Deferred<Long> get() = firstAssignmentResult
+    @Volatile
+    var backpressureObserver: ConsumerBackpressureObserver? = null
     private var recordedFirstAssignment = false
     private val recordLeases = IdentityHashMap<ConsumerRecord<*, *>, PartitionLease>()
     private val activeJobs = IdentityHashMap<ConsumerRecord<*, *>, Job>()
@@ -103,6 +106,7 @@ internal class PartitionRegistry(
             topicPartitionStateMap = newTopicPartitionStateMap
             if (recordedFirstAssignment) null else {
                 recordedFirstAssignment = true
+                backpressureObserver?.onFirstAssignment()
                 System.currentTimeMillis()
             }
         }

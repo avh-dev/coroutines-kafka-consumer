@@ -26,6 +26,7 @@ import avh.ckc.warmup.protocol.WarmupInstanceId
 import avh.ckc.warmup.protocol.WarmupParticipantId
 import avh.ckc.warmup.recipient.WarmupRecipientAttempt
 import avh.ckc.warmup.runtime.RegisteredTrafficWarmupParticipant
+import avh.ckc.warmup.runtime.BackpressureOverloadDetector
 import avh.ckc.warmup.runtime.WarmupDiscoveryRuntime
 import avh.ckc.warmup.runtime.WarmupExecutionDispatchers
 import avh.ckc.warmup.runtime.OVERLOAD_SIGNAL_TTL
@@ -150,11 +151,11 @@ class TrafficWarmupContext internal constructor(
 
     init {
         require(configuration.controlTopic.isNotBlank()) { "Warm-up control topic must not be blank" }
-        require(configuration.overloadQueueFillThreshold > 0 && configuration.overloadQueueFillThreshold <= 1) {
-            "overloadQueueFillThreshold must be greater than zero and at most one"
+        require(configuration.overloadStartupGrace.isFinite() && !configuration.overloadStartupGrace.isNegative()) {
+            "overloadStartupGrace must be finite and non-negative"
         }
-        require(configuration.overloadSustainDuration.isFinite() && configuration.overloadSustainDuration.isPositive()) {
-            "overloadSustainDuration must be finite and positive"
+        require(configuration.overloadPauseHold.isFinite() && configuration.overloadPauseHold.isPositive()) {
+            "overloadPauseHold must be finite and positive"
         }
         listOf(
             "warmupDuration" to configuration.warmupDuration,
@@ -444,10 +445,7 @@ class TrafficWarmupContext internal constructor(
             ensureActive()
             brokerLifecycle?.start()
             if (!newRuntime.startControl()) return@async "control_unavailable"
-            overloadPublisher = WarmupGroupOverloadPublisher(
-                newTransport, namespace, instanceId, configuration.overloadQueueFillThreshold,
-                configuration.overloadSustainDuration
-            )
+            overloadPublisher = WarmupGroupOverloadPublisher(newTransport, namespace, instanceId)
             states.forEach(::startMainGroupLookup)
             null
         }
@@ -616,8 +614,14 @@ class TrafficWarmupContext internal constructor(
             }
         } ?: return
         try {
+            val detector = if (state.groupId != null && overloadPublisher != null) {
+                BackpressureOverloadDetector(configuration.overloadStartupGrace, configuration.overloadPauseHold).also {
+                    state.participant.mainConsumer.runtimeControl.observeBackpressure(it)
+                }
+            } else null
             state.participant.startMainRuntime()
             synchronized(lock) { state.mainRuntimeOwned = true }
+            if (detector != null) startOverloadMonitor(state, detector)
             launchFinished.complete(Unit)
             val attempt = synchronized(lock) { checkNotNull(state.recipientAttempt) }
             if (attempt.madeOverloadDecision()) scope.launch {
@@ -639,10 +643,10 @@ class TrafficWarmupContext internal constructor(
             if (publishReady) {
                 observe(attempt.mainReadyEvent(state.participant.participantId))
                 monitorMainTermination(state)
-                startOverloadMonitor(state)
             }
         } catch (error: Throwable) {
             launchFinished.complete(Unit)
+            synchronized(lock) { state.overloadMonitor }?.cancel()
             val stopped = synchronized(lock) { state.stopRequested }
             if (!stopped && synchronized(lock) { state.mainRuntimeOwned }) {
                 try {
@@ -656,15 +660,14 @@ class TrafficWarmupContext internal constructor(
         }
     }
 
-    private fun startOverloadMonitor(state: ParticipantState) {
+    private fun startOverloadMonitor(state: ParticipantState, detector: BackpressureOverloadDetector) {
         val publisher = overloadPublisher ?: return
         val participant = state.participant
-        if (state.groupId == null) return
         synchronized(lock) {
             if (state.stopRequested) return
             state.overloadMonitor = scope.launch {
                 val group = state.mainGroup.await()
-                publisher.monitor(participant, group) { synchronized(lock) { !state.stopRequested } }
+                publisher.monitor(participant, group, detector) { synchronized(lock) { !state.stopRequested } }
             }
         }
     }

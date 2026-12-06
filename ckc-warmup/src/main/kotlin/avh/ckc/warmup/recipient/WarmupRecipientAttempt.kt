@@ -112,9 +112,11 @@ internal class WarmupRecipientAttempt(
     fun recordFirstMainAssignment(participant: RegisteredTrafficWarmupParticipant, timestamp: Long) {
         val (report, decision) = overloadDecision ?: return
         val assigned = decision.copy(assignmentDelayMillis = (timestamp - report.detectedAtMillis).coerceAtLeast(0))
-        log.info("First main partitions assigned after warm-up overload decision={} group={} participant={} source_instance={} source_consumer={} queue_fill={} delay_ms={}",
+        log.info("First main partitions assigned after warm-up overload decision={} group={} participant={} " +
+            "source_instance={} source_consumer={} queue_fill={} detected_epoch_ms={} assigned_epoch_ms={} delay_ms={}",
             assigned.decision, assigned.groupId, participant.participantId.value, assigned.sourceInstanceId,
-            assigned.sourceParticipantId, assigned.queueFillFraction, assigned.assignmentDelayMillis)
+            assigned.sourceParticipantId, assigned.queueFillFraction, report.detectedAtMillis, timestamp,
+            assigned.assignmentDelayMillis)
         participant.recordOverloadAssignment(assigned)
         observe(TrafficWarmupLifecycleEvent(
             TrafficWarmupLifecyclePhase.OVERLOAD_MAIN_ASSIGNED, participant.participantId.value, overload = assigned
@@ -129,9 +131,10 @@ internal class WarmupRecipientAttempt(
             checkNotNull(report.queueFillFraction), decision
         )
         overloadDecision = report to event
-        log.info("Warm-up overload decision={} group={} cluster={} source_instance={} source_consumer={} queue_fill={}",
+        log.info("Warm-up overload decision={} group={} cluster={} source_instance={} source_consumer={} " +
+            "detected_epoch_ms={} queue_fill={}",
             decision, event.groupId, report.group.clusterId, event.sourceInstanceId, event.sourceParticipantId,
-            event.queueFillFraction)
+            report.detectedAtMillis, event.queueFillFraction)
         onOverloadDecision(event)
         observe(TrafficWarmupLifecycleEvent(TrafficWarmupLifecyclePhase.OVERLOAD_DECISION, overload = event))
     }
