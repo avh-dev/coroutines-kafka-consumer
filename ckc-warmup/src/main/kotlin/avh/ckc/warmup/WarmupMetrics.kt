@@ -53,7 +53,7 @@ interface WarmupMetrics<K, V> {
     /** Reports elapsed [durationNanos] and [outcome] for the observed result-delivery drain. */
     fun onWarmupResultDrain(durationNanos: Long, outcome: LifecycleOutcome) = Unit
 
-    /** Reports local detection or clearance of sustained main work-queue pressure. */
+    /** Reports local activation or clearance of main-consumer backpressure overload. */
     fun onWarmupOverloadSignal(groupId: String, sourceInstanceId: String, queueFillFraction: Double?, active: Boolean) = Unit
 
     /** Reports a recipient's overload decision with the source and its observed queue fill. */

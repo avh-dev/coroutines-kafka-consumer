@@ -17,6 +17,9 @@ interface ConsumerRuntimeControl {
     /** Waits for the first non-empty partition assignment and returns its epoch timestamp in milliseconds. */
     suspend fun awaitFirstPartitionAssignment(): Long
 
+    /** Installs an observer before starting this runtime. */
+    fun observeBackpressure(observer: ConsumerBackpressureObserver)
+
     /** Requests graceful cleanup and waits for it. A cancelled caller can resume waiting later. */
     suspend fun stop()
 

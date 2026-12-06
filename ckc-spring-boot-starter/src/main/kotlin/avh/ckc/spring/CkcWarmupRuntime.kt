@@ -86,8 +86,8 @@ internal class CkcWarmupContext(
             controlConsumerProperties = control
             controlProducerProperties = control
             settings.warmupDuration?.let { warmupDuration = it.toKotlinDuration() }
-            settings.overloadQueueFillThreshold?.let { overloadQueueFillThreshold = it }
-            settings.overloadSustainDuration?.let { overloadSustainDuration = it.toKotlinDuration() }
+            settings.overloadStartupGrace?.let { overloadStartupGrace = it.toKotlinDuration() }
+            settings.overloadPauseHold?.let { overloadPauseHold = it.toKotlinDuration() }
             settings.offerWindow?.let { offerWindow = it.toKotlinDuration() }
             settings.participantStartTimeout?.let { participantStartTimeout = it.toKotlinDuration() }
             settings.preparationTimeout?.let { preparationTimeout = it.toKotlinDuration() }

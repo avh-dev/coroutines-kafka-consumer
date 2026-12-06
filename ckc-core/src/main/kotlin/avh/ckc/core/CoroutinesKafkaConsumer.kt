@@ -1,5 +1,6 @@
 package avh.ckc.core
 
+import avh.ckc.core.extension.ConsumerBackpressureObserver
 import avh.ckc.core.extension.ConsumerRuntimeControl
 import avh.ckc.core.extension.ManagedConsumerLifecycle
 import avh.ckc.core.extension.RecordAdmission
@@ -405,6 +406,10 @@ class CoroutinesKafkaConsumer<K, V> internal constructor(
             termination.onAwait {
                 throw it ?: CancellationException("Consumer stopped without a partition assignment")
             }
+        }
+        override fun observeBackpressure(observer: ConsumerBackpressureObserver) {
+            check(!started) { "Backpressure observer must be installed before starting the runtime" }
+            partitionRegistry.backpressureObserver = observer
         }
         override suspend fun stop() = stopRuntime()
         override suspend fun abort(cause: Throwable) = abortRuntime(cause)

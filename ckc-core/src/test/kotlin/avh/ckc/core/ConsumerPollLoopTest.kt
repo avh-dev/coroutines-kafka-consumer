@@ -1,5 +1,6 @@
 package avh.ckc.core
 
+import avh.ckc.core.extension.ConsumerBackpressureObserver
 import avh.ckc.core.extension.RecordAdmission
 import avh.ckc.core.metrics.BackpressureAction
 import avh.ckc.core.metrics.RecordDropReason
@@ -795,8 +796,18 @@ class ConsumerPollLoopTest {
                 }
             )
 
+            val paused = CompletableDeferred<Set<TopicPartition>>()
+            val resumed = CompletableDeferred<Set<TopicPartition>>()
+            val assignments = AtomicInteger()
+            fixture.registry.backpressureObserver = object : ConsumerBackpressureObserver {
+                override fun onFirstAssignment() { assignments.incrementAndGet() }
+                override fun onPaused(pollLoopId: Int, partitions: Set<TopicPartition>) { paused.complete(partitions) }
+                override fun onResumed(pollLoopId: Int, partitions: Set<TopicPartition>) { resumed.complete(partitions) }
+            }
             val job = fixture.start()
             verify(fixture.consumer, timeout(2_000)).pause(eq(setOf(fixture.topicPartition)))
+            assertEquals(setOf(fixture.topicPartition), withTimeout(2_000) { paused.await() })
+            assertEquals(1, assignments.get())
 
             val initiallyDelivered = List(3) { withTimeout(2_000) { fixture.workChannel.receive() } }
             assertEquals(listOf(0L, 127L), initiallyDelivered.filter { it.partition() == 0 }.map { it.offset() })
@@ -809,6 +820,7 @@ class ConsumerPollLoopTest {
 
             assertEquals(128L, withTimeout(2_000) { fixture.workChannel.receive() }.offset())
             verify(fixture.consumer, timeout(2_000)).resume(eq(setOf(fixture.topicPartition)))
+            assertEquals(setOf(fixture.topicPartition), withTimeout(2_000) { resumed.await() })
 
             job.cancel()
             job.join()
@@ -1790,6 +1802,12 @@ class ConsumerPollLoopTest {
                 }
             )
 
+            val pauseEvents = AtomicInteger()
+            fixture.registry.backpressureObserver = object : ConsumerBackpressureObserver {
+                override fun onFirstAssignment() = Unit
+                override fun onPaused(pollLoopId: Int, partitions: Set<TopicPartition>) { pauseEvents.incrementAndGet() }
+                override fun onResumed(pollLoopId: Int, partitions: Set<TopicPartition>) = Unit
+            }
             val job = fixture.start()
 
             fixture.awaitPause()
@@ -1807,6 +1825,7 @@ class ConsumerPollLoopTest {
 
             withTimeout(2_000) { readyForShutdown.await() }
             verify(fixture.consumer, timeout(2_000)).wakeup()
+            assertEquals(1, pauseEvents.get())
 
             job.cancel()
             job.join()

@@ -87,6 +87,7 @@ internal class ConsumerPollLoop<K, V>(
 
     @Volatile
     private var globalPauseActive = false
+    private val backpressurePausedPartitions = mutableSetOf<TopicPartition>()
 
     @VisibleForTesting
     internal val maximumObservedStashSizeForTest: Int
@@ -345,6 +346,7 @@ internal class ConsumerPollLoop<K, V>(
                                 }
                             } catch (_: Exception) { }
                             finally {
+                                clearBackpressurePauses()
                                 assignedPartitions.forEach { state ->
                                     state.revoke()
                                     if (processingMode.isFreshnessFirst()) {
@@ -507,6 +509,7 @@ internal class ConsumerPollLoop<K, V>(
 
     private fun revokeAssignedPartitions(partitions: Collection<TopicPartition>): Set<PartitionState> {
         val requested = partitions.toSet()
+        clearBackpressurePauses(requested)
         val revoked = assignedPartitions.filterTo(mutableSetOf()) { it.topicPartition in requested }
         revoked.forEach { it.revoke() }
         assignedPartitions.removeAll(revoked)
@@ -569,6 +572,7 @@ internal class ConsumerPollLoop<K, V>(
         if (globalPauseActive || shutdownRequested) {
             try {
                 consumer.pause(partitions.toSet())
+                recordBackpressurePauses(partitions)
             } catch (e: Exception) {
                 log.warn("Error applying active pause to newly assigned partitions in manager #$id", e)
             }
@@ -705,6 +709,7 @@ internal class ConsumerPollLoop<K, V>(
                 metrics.unbindPartitionMetrics(id, it)
             }
             assignedPartitions.clear()
+            clearBackpressurePauses()
         }
     }
 
@@ -1113,6 +1118,7 @@ internal class ConsumerPollLoop<K, V>(
         if (!trackerPausedPartitions.add(partition)) return
         try {
             consumer.pause(setOf(partition))
+            recordBackpressurePauses(setOf(partition))
             metrics.onBackpressurePauseResume(BackpressureAction.PAUSE, 1)
         } catch (e: Exception) {
             trackerPausedPartitions.remove(partition)
@@ -1135,6 +1141,7 @@ internal class ConsumerPollLoop<K, V>(
         }
         try {
             consumer.resume(resumable)
+            clearBackpressurePauses(resumable)
             trackerPausedPartitions.removeAll(resumable)
             metrics.onBackpressurePauseResume(BackpressureAction.RESUME, resumable.size)
         } catch (e: Exception) {
@@ -1177,11 +1184,13 @@ internal class ConsumerPollLoop<K, V>(
         recordBackpressureMetric: Boolean = true
     ) {
         globalPauseActive = true
+        if (!recordBackpressureMetric) clearBackpressurePauses()
         try {
             val assigned = consumer.assignment()
             if (assigned.isNotEmpty()) {
                 consumer.pause(assigned)
                 if (recordBackpressureMetric) {
+                    recordBackpressurePauses(assigned)
                     metrics.onBackpressurePauseResume(BackpressureAction.PAUSE, assigned.size)
                 }
             }
@@ -1196,12 +1205,25 @@ internal class ConsumerPollLoop<K, V>(
             val resumable = consumer.assignment() - excluded
             if (resumable.isNotEmpty()) {
                 consumer.resume(resumable)
+                clearBackpressurePauses(resumable)
                 metrics.onBackpressurePauseResume(BackpressureAction.RESUME, resumable.size)
             }
             globalPauseActive = false
         } catch (e: Exception) {
             log.warn("Error resuming consumer in manager #$id", e)
         }
+    }
+
+    private fun recordBackpressurePauses(partitions: Collection<TopicPartition>) {
+        val observer = partitionStateRegistry.backpressureObserver ?: return
+        if (shutdownRequested || partitions.isEmpty()) return
+        backpressurePausedPartitions.addAll(partitions)
+        observer.onPaused(id, partitions.toSet())
+    }
+
+    private fun clearBackpressurePauses(partitions: Set<TopicPartition> = backpressurePausedPartitions.toSet()) {
+        val removed = partitions.filterTo(mutableSetOf()) { backpressurePausedPartitions.remove(it) }
+        if (removed.isNotEmpty()) partitionStateRegistry.backpressureObserver?.onResumed(id, removed)
     }
 
     /**
