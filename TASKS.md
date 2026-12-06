@@ -607,6 +607,7 @@
 | [INFRA-396](#infra-396) | Support a dedicated ARM warm-up Kafka broker in AWS. | DONE |
 | [INFRA-397](#infra-397) | Compare MSK and dedicated EKS warm-up placement in an AWS CKC 50k test. | DONE |
 | [INFRA-398](#infra-398) | Prepare an AWS Spring and CKC autoscaling shakedown at 50k. | DONE |
+| [INFRA-399](#infra-399) | Compare CKC autoscaling at 55% and 75% Thread Stats CPU on AWS. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7638,3 +7639,12 @@ Archive replay used the CKC targets from `s-20261204-083400-975e5c` and `s-20261
 On December 5, the rule would have triggered for the third pod at 13:12:55 UTC, about 3s into warming and 117s before the first archived 80% queue sample at 13:14:51.813. It would have triggered in all ten warm-ups across both days, including all seven whose observed per-topic p99 stayed at or below 2s through assignment. Raising the CPU threshold by 20% to 663m gave the same early signal for the third pod and triggered nine of ten warm-ups, including six of the seven within SLA. December 4's native HPA CPU metric and 510m target also triggered all five of that day's warm-ups. Keep the queue detector as the runtime policy.
 The third pod first received real partitions at 13:15:28.121 UTC, 36.3s after the first archived 80% sample. The fourth started warming at 13:15:30.956 and first received real partitions at 13:18:07.652. A one-second VictoriaMetrics query using a 15-second histogram rate over 13:14:30–13:16:40 found 64s above 2s on at least one main topic and a 21.6s order p99 peak. The Grafana reference peak was 20.4s. Compare candidate and control using the same histogram and step settings.
 The library changes passed the normal, skip, early drain, and control recovery checks. A comparable AWS load run is pending. For a direct replay use the CKC target of `demo/infra/experiments/aws-spring-ckc-autoscaling-50k-shakedown.yaml` and its full ramp. Compare first non-empty assignment timestamps per pod, peak order p99, and the union of per-topic SLA breach seconds during the corresponding overload episode. Verify the audit and `cleanup-report.json` before accepting the result.
+
+<a id="infra-399"></a>
+### INFRA-399 - Compare CKC autoscaling at 55% and 75% Thread Stats CPU on AWS
+
+_Date: 2026-12-05_
+
+Use the December 5 CKC target and AWS lab from INFRA-398. Keep the five ramp endpoints, use six-minute ramp segments, and hold 50k records/s for ten minutes.
+Compare two CKC targets with KEDA Thread Stats CPU excluding native JIT. Set the thresholds to 55% and 75% of the 850m CPU request (467.5m and 637.5m). Both retain one to six replicas and the dedicated ARM warm-up broker.
+Both targets ran CORE-117 in session `s-20261205-212737-a1324f`. The comparison report is available and the cleanup report found no remaining session resources. Batch messages exceeded the 2s E2E target 5.776% of the time at 55% and 12.483% at 75%.
