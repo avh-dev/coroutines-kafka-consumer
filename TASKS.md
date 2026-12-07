@@ -612,6 +612,7 @@
 | [INFRA-400](#infra-400) | Document and pin the public Evidence Bundle restore images. | DONE |
 | [INFRA-401](#infra-401) | Build a native Loki snapshot for faster Evidence Bundle restore. | DONE |
 | [INFRA-402](#infra-402) | Fix AWS report topology and warm-up Kafka attribution. | DONE |
+| [INFRA-403](#infra-403) | Fix ordering checks for audit windows and flag violations in reports. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7706,3 +7707,15 @@ Show Alloy and Kafka exporter without cards and give the warm-up workloads their
 Route the application arrow to the warm-up broker card and use dashed styling when only some targets use the dedicated broker.
 Show the recorded MSK broker version and retain load-generator Java evidence from later targets in the shared AWS diagram.
 Verified the AWS and internal-lab unit suites and refreshed all three local AWS reports from December 5–6.
+
+<a id="infra-403"></a>
+### INFRA-403 - Fix ordering checks for audit windows
+
+_Date: 2026-12-07_
+
+Use audit anomaly styling for nonzero ordering violations in shared reports.
+Flag window counts that exceed the full-run audit and refresh the AWS Spring shakedown report.
+Reproduced false window inversions on archived Spring records where the publish audit entry arrives after the completion entry.
+Index publication cohorts before replaying terminal records in audit stream order, preserving partition and key checks.
+Use a disk-backed index with TTL and report progress across indexing and analysis.
+Verified the analyzer and report test suites and both archived Spring examples. The full archived run was not replayed.

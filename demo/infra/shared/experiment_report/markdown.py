@@ -1368,10 +1368,35 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             if shared_warmup_profile:
                 row("Warm-up load profile", warmup_profiles[configured_topics[0]], show_empty=True)
 
-    def key_order_value(data: dict[str, Any]) -> Any:
+    def ordering_violation_count(data: dict[str, Any], order: str) -> int | None:
         ordering = data.get("ordering") if isinstance(data.get("ordering"), dict) else {}
-        by_key = ordering.get("by_key") if isinstance(ordering.get("by_key"), dict) else {}
-        return by_key.get("out_of_order")
+        counters = ordering.get(order)
+        return counters.get("out_of_order") if isinstance(counters, dict) else None
+
+    def ordering_violation_rows(
+        topic: str, values: list[dict[str, Any]], *, summary: bool = False, window: bool = False,
+    ) -> None:
+        contracts = [target_topic_contract(target, topic) for target in targets]
+        for guarantee, audit_key in (("per_key", "by_key"), ("per_partition", "by_partition")):
+            if not any(contract.get("ordering") == guarantee for contract in contracts):
+                continue
+            cells = []
+            for target, contract, value in zip(targets, contracts, values, strict=True):
+                count = ordering_violation_count(value, audit_key) if contract.get("ordering") == guarantee else None
+                cell = audit_count(count)
+                if window and count:
+                    full_count = ordering_violation_count(target.topic_evidence.get(topic) or {}, audit_key)
+                    if full_count is not None and count > full_count:
+                        cell += '<br><span class="delta">exceeds full-run audit count</span>'
+                cells.append(cell)
+            label = f"{guarantee.replace('_', '-')} ordering violations"
+            row(
+                label if summary else label.capitalize(),
+                cells,
+                "audit",
+                show_empty=summary,
+                topic=topic if summary else None,
+            )
 
     for topic_name in configured_topics:
         kafka_topic = next(
@@ -1569,13 +1594,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             ), "audit", topic=topic)
         if any(value.get("missing_terminal") for value in values):
             row("Lost messages", [audit_count(value.get("missing_terminal")) for value in values], "audit", topic=topic)
-        for guarantee, audit_key in (("per_key", "by_key"), ("per_partition", "by_partition")):
-            if any(contract.get("ordering") == guarantee for contract in contracts):
-                row(f"{guarantee.replace('_', '-')} ordering violations", [
-                    number(((value.get("ordering") or {}).get(audit_key) or {}).get("out_of_order"), 0)
-                    if contract.get("ordering") == guarantee else "—"
-                    for contract, value in zip(contracts, values, strict=True)
-                ], "audit", show_empty=True, topic=topic)
+        ordering_violation_rows(topic, values, summary=True)
     section("End-to-end latency")
     limits = [topic_latency_limits(target.topic_evidence, topics) for target in targets]
     aggregate_counts = []
@@ -1830,7 +1849,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         else:
             row("Adaptive thresholds", ["unavailable" for _target in targets])
 
-    def compact_topic_results(evidence: list[dict[str, Any]]) -> None:
+    def compact_topic_results(evidence: list[dict[str, Any]], *, window: bool) -> None:
         available = {topic for item in evidence for topic in item}
         diagnostic_topics = {topic for target in targets for topic in target.audit_timeline.get("diagnostic_topics") or []}
         for topic in dict.fromkeys([*topics, *sorted(available)]):
@@ -1854,12 +1873,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                     value if contract.get("semantics") == "freshness_first" else {}
                     for value, contract in zip(values, contracts, strict=True)
                 ]), "audit")
-            for guarantee, key in (("per_key", "by_key"), ("per_partition", "by_partition")):
-                row(f"{guarantee.replace('_', '-').capitalize()} ordering violations", counts([
-                    ((value.get("ordering") or {}).get(key) or {}).get("out_of_order")
-                    if contract.get("ordering") == guarantee else None
-                    for value, contract in zip(values, contracts, strict=True)
-                ]), "audit")
+            ordering_violation_rows(topic, values, window=window)
             for percentile in ("p50", "p95", "p99", "max"):
                 row(f"E2E latency {percentile}", compared([
                     (value.get("e2e_latency") or {}).get(percentile) for value in values
@@ -1910,7 +1924,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             row("Application memory average", compared([
                 value.get("application_memory_average_mib") for value in measurements
             ], 0, " MiB"), "prometheus")
-            compact_topic_results(evidence)
+            compact_topic_results(evidence, window=end is not None)
             lines.extend(["</tbody></table>", ""])
 
         for window_index, window in enumerate(measurement_windows):
@@ -1965,6 +1979,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         deliveries: list[dict[str, Any]],
         measurements: list[dict[str, Any]],
         evidence: list[dict[str, Any]],
+        *,
+        window: bool = False,
     ) -> None:
         section(title)
         subsection("Run summary")
@@ -2134,8 +2150,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                 "Conflicting terminal outcomes",
                 [unexpected_terminal_conflicts(value) for value in values],
             )
-            if topic_contract(topic).get("ordering") == "per_key":
-                row("Per-key ordering violations", counts([key_order_value(value) for value in values]), "audit")
+            ordering_violation_rows(topic, values, window=window)
             for percentile in ("p50", "p95", "p99", "max"):
                 row(f"E2E latency {percentile}", compared([(value.get("e2e_latency") or {}).get(percentile) for value in values], 0, " ms"), "audit")
             e2e_compliance_rows(values)
@@ -2153,6 +2168,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             [result.get("delivery", {}) for result in window_results],
             [result.get("measurements", {}) for result in window_results],
             [result.get("topic_evidence", {}) for result in window_results],
+            window=True,
         )
     if not measurement_windows:
         render_interval(

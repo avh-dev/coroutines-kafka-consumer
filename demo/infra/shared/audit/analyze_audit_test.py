@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import contextlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -127,6 +128,20 @@ def analyze(
         accumulator.add(analyzer.parse_record(line))
     accumulator.finish()
     return analyzer.summary_document(accumulator, {})
+
+
+def accumulate_windows(lines: list[str], windows: tuple[object, ...], **options: object):
+    with contextlib.ExitStack() as resources:
+        accumulator = analyzer.MultiWindowAuditAccumulator(
+            windows=windows,
+            publications=(analyzer.parse_record(line) for line in lines if line.startswith("P|")),
+            resources=resources,
+            **options,
+        )
+        for line in lines:
+            accumulator.add(analyzer.parse_record(line))
+        accumulator.finish()
+    return accumulator
 
 
 class AuditAnalyzerFairnessTest(unittest.TestCase):
@@ -271,26 +286,24 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
     def test_measurement_window_clips_full_completion_episodes(self) -> None:
         start_ms = 1_000_000
         window = analyzer.MeasurementWindow("load", start_ms, start_ms + 60_000)
-        accumulator = analyzer.MultiWindowAuditAccumulator(
+        lines = [
+            line
+            for offset in range(100)
+            for line in (
+                f"P|1|0|{offset + 1}|{start_ms + 58_000}|{start_ms + 58_000}|late-{offset}",
+                f"C|1|0|{offset + 1}|{start_ms + 72_000}|late-{offset}",
+            )
+        ] + [
+            f"P|2|0|1|{start_ms + 90_000}|{start_ms + 90_000}|boundary",
+            f"C|2|0|1|{start_ms + 90_100}|boundary",
+        ]
+        accumulator = accumulate_windows(
+            lines,
             open_record_ttl_ms=None,
             windows=(window,),
             scenario_start_ms=start_ms,
             latency_limits_ms={1: 2_000},
         )
-        for offset in range(100):
-            accumulator.add(analyzer.parse_record(
-                f"P|1|0|{offset + 1}|{start_ms + 58_000}|{start_ms + 58_000}|late-{offset}"
-            ))
-            accumulator.add(analyzer.parse_record(
-                f"C|1|0|{offset + 1}|{start_ms + 72_000}|late-{offset}"
-            ))
-        accumulator.add(analyzer.parse_record(
-            f"P|2|0|1|{start_ms + 90_000}|{start_ms + 90_000}|boundary"
-        ))
-        accumulator.add(analyzer.parse_record(
-            f"C|2|0|1|{start_ms + 90_100}|boundary"
-        ))
-        accumulator.finish()
 
         audit = analyzer.summary_document(accumulator, {})["audit"]
         self.assertEqual(1, len(audit["topics"]["order.events.v1"]["timeline"]["episodes"]))
@@ -302,21 +315,20 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertEqual([], window_audit["topics"]["order.events.v1"]["episode_intersections"])
 
     def test_window_totals_merge_topic_latency_including_late_completion(self) -> None:
-        accumulator = analyzer.MultiWindowAuditAccumulator(
-            open_record_ttl_ms=None,
-            windows=(analyzer.MeasurementWindow("load", 1000, 2000),),
-            scenario_start_ms=1000,
-        )
-        for line in (
+        lines = [
             "P|1|0|1|1100|1100|order",
             "P|2|0|1|1200|1200|batch",
             "C|1|0|1|1600|order",
             "P|1|0|2|2000|2000|outside-window",
             "C|2|0|1|2700|batch",
             "C|1|0|2|5000|outside-window",
-        ):
-            accumulator.add(analyzer.parse_record(line))
-        accumulator.finish()
+        ]
+        accumulator = accumulate_windows(
+            lines,
+            open_record_ttl_ms=None,
+            windows=(analyzer.MeasurementWindow("load", 1000, 2000),),
+            scenario_start_ms=1000,
+        )
 
         window, = analyzer.summary_document(accumulator, {})["audit"]["measurement_windows"]
         latency = window["totals"]["e2e_latency"]
@@ -399,24 +411,22 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertEqual(3, sum(point["published"] for point in audit["timeline"]["points"]))
         self.assertEqual(3, sum(point["processed"] for point in audit["timeline"]["points"]))
 
-    def test_single_pass_accumulates_complete_and_named_publication_windows(self) -> None:
-        accumulator = analyzer.MultiWindowAuditAccumulator(
+    def test_accumulates_complete_and_named_publication_windows(self) -> None:
+        accumulator = accumulate_windows(
+            [
+                "C|1|0|1|1500|order-a",
+                "P|1|0|1|1100|1200|order-a",
+                "P|1|0|2|2100|2200|order-between",
+                "C|1|0|2|2300|order-between",
+                "P|1|0|3|3100|3200|order-b",
+                "C|1|0|3|3500|order-b",
+            ],
             open_record_ttl_ms=None,
             windows=(
                 analyzer.MeasurementWindow("baseline", 1000, 2000),
                 analyzer.MeasurementWindow("degraded", 3000, 4000),
             ),
         )
-        for line in (
-            "C|1|0|1|1500|order-a",
-            "P|1|0|1|1100|1200|order-a",
-            "P|1|0|2|2100|2200|order-between",
-            "C|1|0|2|2300|order-between",
-            "P|1|0|3|3100|3200|order-b",
-            "C|1|0|3|3500|order-b",
-        ):
-            accumulator.add(analyzer.parse_record(line))
-        accumulator.finish()
 
         audit = analyzer.summary_document(accumulator, {})["audit"]
         self.assertEqual(3, audit["totals"]["published"])
@@ -439,6 +449,112 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertEqual(1, totals["processed"])
         self.assertEqual(0, totals["missing_terminal"])
         self.assertEqual(500, totals["e2e_latency"]["max"])
+
+    def test_window_order_uses_terminal_stream_order_across_chunks_with_late_publish(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            windows = root / "windows.json"
+            windows.write_text(
+                json.dumps([{"name": "load", "published_from_ms": 1000, "published_until_ms": 2000}]),
+                encoding="utf-8",
+            )
+            chunks = (
+                ("second.log.gz", [
+                    "C|1|79|117897|1400|order-key",
+                    "P|1|79|117870|1100|1500|order-key",
+                    "P|2|124|124806|1100|1500|batch-key",
+                ]),
+                ("first.log.gz", [
+                    "P|1|79|200000|800|900|order-key",
+                    "C|1|79|200000|950|order-key",
+                    "P|1|79|117897|1100|1200|order-key",
+                    "C|1|79|117870|1400|order-key",
+                    "P|2|124|124796|1100|1200|batch-key",
+                    "C|2|124|124806|1400|batch-key",
+                    "C|2|124|124796|1400|batch-key",
+                ]),
+            )
+            for name, lines in chunks:
+                with gzip.open(root / name, "wt", encoding="utf-8") as output:
+                    output.write("\n".join(lines) + "\n")
+            for matching in ([], ["--open-record-ttl-seconds", "30"]):
+                with self.subTest(matching=matching):
+                    completed = subprocess.run(
+                        [sys.executable, analyzer.__file__, "--input-dir", str(root),
+                         "--measurement-windows-file", str(windows), *matching],
+                        check=True, capture_output=True, text=True,
+                    )
+                    audit = yaml.safe_load(completed.stdout)["audit"]
+                    window, = audit["measurement_windows"]
+                    self.assertEqual(10, audit["records_read"])
+                    self.assertEqual(4, window["totals"]["published"])
+                    self.assertEqual(4, window["totals"]["processed"])
+                    for topic, expected in (("order.events.v1", 0), ("batch.events.v1", 1)):
+                        ordering = window["topics"][topic]["ordering"]
+                        self.assertEqual(expected, ordering["by_partition"]["out_of_order"])
+                        self.assertEqual(expected, ordering["by_key"]["out_of_order"])
+
+    def test_ttl_windows_keep_sparse_publication_membership_on_disk(self) -> None:
+        stride = analyzer.OFFSET_PAGE_SIZE
+        publications = [
+            analyzer.parse_record(f"P|1|0|{index * stride}|1100|1100|sparse") for index in range(256)
+        ]
+        windows = (
+            analyzer.MeasurementWindow("matching", 1000, 1200),
+            analyzer.MeasurementWindow("other", 1200, 1400),
+        )
+        with contextlib.ExitStack() as resources:
+            accumulator = analyzer.MultiWindowAuditAccumulator(
+                open_record_ttl_ms=1000, windows=windows, publications=iter(publications), resources=resources,
+            )
+            matching, other = accumulator.cohorts
+            self.assertIsInstance(matching, analyzer.DiskPublicationCohort)
+            self.assertIs(matching.database, other.database)
+            database_path = Path(matching.database.execute("PRAGMA database_list").fetchone()[2])
+            self.assertTrue(database_path.is_file())
+            self.assertEqual(-4096, matching.database.execute("PRAGMA cache_size").fetchone()[0])
+            last_key = publications[-1].key
+            self.assertIn(last_key, matching)
+            self.assertNotIn(last_key, other)
+            self.assertNotIn(analyzer.RecordKey(2, 0, last_key.offset), matching)
+            accumulator.add(analyzer.parse_record(f"C|1|0|{last_key.offset}|1101|sparse"))
+            accumulator.add(publications[-1])
+            accumulator.finish()
+            first, second = analyzer.summary_document(accumulator, {})["audit"]["measurement_windows"]
+            self.assertEqual(1, first["totals"]["processed"])
+            self.assertEqual(0, second["totals"]["processed"])
+        self.assertFalse(database_path.exists())
+
+    def test_single_gzip_reports_monotonic_progress_across_index_and_analysis(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            audit = root / "audit.log.gz"
+            windows = root / "windows.json"
+            windows.write_text(
+                json.dumps([{"name": "load", "published_from_ms": 1000, "published_until_ms": 2000}]),
+                encoding="utf-8",
+            )
+            with gzip.open(audit, "wt", encoding="utf-8") as output:
+                for offset in range(20_000):
+                    output.write(f"P|1|0|{offset}|1100|1100|order-{offset}\n")
+                    output.write(f"C|1|0|{offset}|1101|order-{offset}\n")
+            completed = subprocess.run(
+                [sys.executable, analyzer.__file__, "--input-file", str(audit),
+                 "--measurement-windows-file", str(windows)],
+                check=True, capture_output=True, text=True,
+            )
+            progress = [
+                (phase, int(percent))
+                for phase, percent in re.findall(
+                    r"Audit analyzer progress: phase=(\w+).*\s(\d+)%\s", completed.stderr,
+                )
+            ]
+            percentages = [percent for _, percent in progress]
+            self.assertEqual(sorted(set(percentages)), percentages)
+            self.assertTrue(any(0 < percent < 50 for phase, percent in progress if phase == "index"))
+            self.assertIn(("index", 50), progress)
+            self.assertTrue(any(50 < percent < 100 for phase, percent in progress if phase == "analysis"))
+            self.assertEqual(("analysis", 100), progress[-1])
 
     def test_reports_topic_e2e_percentiles_and_limit_exceedances(self) -> None:
         accumulator = analyzer.AuditAccumulator(open_record_ttl_ms=None, latency_limits_ms={1: 1000})
@@ -564,22 +680,19 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertEqual(1, totals["conflicting_terminal_outcomes"])
 
     def test_exact_key_order_is_reduced_from_shared_spool_for_complete_and_window(self) -> None:
-        accumulator = analyzer.MultiWindowAuditAccumulator(
+        lines = [
+            line
+            for offset, timestamp in ((10, 1000), (12, 2000), (11, 3000))
+            for line in (
+                f"P|1|0|{offset}|{timestamp}|{timestamp}|same-order",
+                f"C|1|0|{offset}|{timestamp + 100}|same-order",
+            )
+        ]
+        accumulator = accumulate_windows(
+            lines,
             open_record_ttl_ms=None,
             windows=(analyzer.MeasurementWindow("steady", 1000, 5000),),
         )
-        for offset, timestamp in ((10, 1000), (12, 2000), (11, 3000)):
-            accumulator.add(
-                analyzer.parse_record(
-                    f"P|1|0|{offset}|{timestamp}|{timestamp}|same-order"
-                )
-            )
-            accumulator.add(
-                analyzer.parse_record(
-                    f"C|1|0|{offset}|{timestamp + 100}|same-order"
-                )
-            )
-        accumulator.finish()
 
         audit = analyzer.summary_document(accumulator, {})["audit"]
         topic = audit["topics"]["order.events.v1"]
