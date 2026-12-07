@@ -305,7 +305,17 @@ def evidence_readme(identity: str, experiment: str, environment: str, status: st
 | Status | `{status}` |
 | Result | `{identity}` |
 
-Run `./start-grafana.sh` to restore the preserved report, metrics, and logs. Docker with Compose, Python 3, and curl are required. The command reports each restore phase and leaves the containers running in the background. Grafana opens without a login or password and permits Explore and ad-hoc query editing. Run `./stop-grafana.sh` when you are finished.
+Read `report/report.md` directly in a Markdown viewer. Its images are included in `report/assets/`.
+
+## Restore the Grafana dashboard
+
+Inspect `start-grafana.sh`, `stop-grafana.sh`, and `restore/_implementation/` before running the restore. If the publication provides a SHA-256 checksum, compare it with the output of `sha256sum` on the downloaded archive.
+
+The restore uses public Docker Hub images from `grafana/grafana`, `grafana/loki`, and either `prom/prometheus` or `victoriametrics/victoria-metrics`, depending on the included metrics snapshot. The Compose file and launcher specify the exact image digests. Docker needs access to the registry if those images are not already cached.
+
+Compose mounts the dashboard and service configuration read-only from the extracted bundle. It stages the preserved metrics in `restore/_implementation/.runtime/`, which also holds the writable container data. The launcher imports the bundled Loki records into the local Loki service. Grafana and Loki bind to `127.0.0.1` by default, starting at host ports `3002` and `3102`. The metrics service is reachable inside the Compose network.
+
+Run `./start-grafana.sh` to open the dashboard with preserved metrics and logs. Docker with Compose, Python 3, and curl are required. The command prints the selected Grafana URL and leaves the containers running in the background. Grafana opens without a login or password and permits Explore and ad-hoc query editing. Keep the loopback binding when using anonymous access. Run `./stop-grafana.sh` when you are finished.
 
 ## Contents
 
