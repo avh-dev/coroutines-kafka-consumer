@@ -7,10 +7,13 @@ from array import array
 import gzip
 import json
 import math
+import sqlite3
 import struct
 import sys
 import tempfile
 from collections import Counter, deque
+from collections.abc import Container, Iterable, Iterator
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -1303,7 +1306,7 @@ class AuditAccumulator:
         scenario_start_ms: int | None = None,
         latency_sla_rules: tuple[LatencySlaRule, ...] = (),
         latency_limits_ms: dict[int, int | float] | None = None,
-        cohort_keys: set[RecordKey] | None = None,
+        cohort_keys: Container[RecordKey] | None = None,
         key_order_spool: ExactKeyOrderSpool | None = None,
     ) -> None:
         self.open_record_ttl_ms = open_record_ttl_ms
@@ -1354,21 +1357,6 @@ class AuditAccumulator:
         if self.owns_key_order_spool and self.key_order_spool is not None:
             self.key_order_spool.finish()
 
-    def contains_key(self, key: RecordKey) -> bool:
-        stats = self.by_topic.get(key.topic_id)
-        return bool(
-            stats is not None
-            and (
-                key in stats.open_by_key
-                or key in stats.recent_closed_by_key
-                or bool(stats.closed_offsets.get(key))
-            )
-        )
-
-    def state_for(self, key: RecordKey) -> RecordState | None:
-        stats = self.by_topic.get(key.topic_id)
-        return stats.open_by_key.get(key) if stats is not None else None
-
     def _new_topic_stats(self, topic_id: int) -> AuditStats:
         topic_rules = tuple(
             rule for rule in self.latency_sla_rules if rule.applies_to(topic_id)
@@ -1401,6 +1389,55 @@ class MeasurementWindow:
         return self.published_from_ms <= record.audit_timestamp_ms < self.published_until_ms
 
 
+class PublicationCohort:
+    """Index published offsets with compact pages per topic."""
+
+    def __init__(self) -> None:
+        self.topics: dict[int, ClosedOffsetStore] = {}
+
+    def add(self, key: RecordKey) -> None:
+        store = self.topics.get(key.topic_id)
+        if store is None:
+            store = self.topics[key.topic_id] = ClosedOffsetStore()
+        store.set(key, PUBLISHED_FLAG)
+
+    def __contains__(self, key: RecordKey) -> bool:
+        store = self.topics.get(key.topic_id)
+        return store is not None and bool(store.get(key))
+
+
+def open_publication_database(resources: ExitStack) -> sqlite3.Connection:
+    directory = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="ckc-audit-publications-")))
+    database = resources.enter_context(closing(sqlite3.connect(directory / "cohorts.sqlite3")))
+    database.execute("PRAGMA cache_size = -4096")
+    database.execute("PRAGMA mmap_size = 0")
+    database.execute("""
+        CREATE TABLE publications (
+            window_id INTEGER NOT NULL,
+            topic_id INTEGER NOT NULL,
+            partition_id INTEGER NOT NULL,
+            record_offset INTEGER NOT NULL,
+            PRIMARY KEY (window_id, topic_id, partition_id, record_offset)
+        ) WITHOUT ROWID
+    """)
+    return database
+
+
+class DiskPublicationCohort:
+    def __init__(self, database: sqlite3.Connection, window_id: int) -> None:
+        self.database = database
+        self.window_id = window_id
+
+    def add(self, key: RecordKey) -> None:
+        self.database.execute("INSERT OR IGNORE INTO publications VALUES (?, ?, ?, ?)", (self.window_id, *key))
+
+    def __contains__(self, key: RecordKey) -> bool:
+        return self.database.execute(
+            "SELECT 1 FROM publications WHERE window_id = ? AND topic_id = ? AND partition_id = ? AND record_offset = ?",
+            (self.window_id, *key),
+        ).fetchone() is not None
+
+
 class MultiWindowAuditAccumulator:
     def __init__(
         self,
@@ -1409,7 +1446,25 @@ class MultiWindowAuditAccumulator:
         scenario_start_ms: int | None = None,
         latency_sla_rules: tuple[LatencySlaRule, ...] = (),
         latency_limits_ms: dict[int, int | float] | None = None,
+        *,
+        publications: Iterable[AuditRecord],
+        resources: ExitStack,
     ) -> None:
+        # Determine membership before processing any terminal event so the
+        # order in a window is the same as in the original audit stream.
+        database = open_publication_database(resources) if open_record_ttl_ms is not None else None
+        self.cohorts = tuple(
+            DiskPublicationCohort(database, index) if database is not None else PublicationCohort()
+            for index in range(len(windows))
+        )
+        for record in publications:
+            if record.key.partition < 0 or record.key.offset < 0:
+                continue
+            for window, cohort in zip(windows, self.cohorts, strict=True):
+                if window.contains(record):
+                    cohort.add(record.key)
+        if database is not None:
+            database.commit()
         self.key_order_spool = ExactKeyOrderSpool() if open_record_ttl_ms is None else None
         self.complete = AuditAccumulator(
             open_record_ttl_ms=open_record_ttl_ms,
@@ -1431,7 +1486,6 @@ class MultiWindowAuditAccumulator:
             )
             for window in windows
         )
-        self.pending_before_publish: dict[RecordKey, list[AuditRecord]] = {}
 
     @property
     def record_count(self) -> int:
@@ -1439,27 +1493,10 @@ class MultiWindowAuditAccumulator:
 
     def add(self, record: AuditRecord) -> None:
         self.complete.add(record)
-        if record.record_type == "P":
-            pending = self.pending_before_publish.pop(record.key, ())
-            for window, accumulator in self.windows:
-                if not window.contains(record):
-                    continue
-                for earlier in pending:
-                    accumulator.add(earlier)
+        for (window, accumulator), cohort in zip(self.windows, self.cohorts, strict=True):
+            in_window = window.contains(record) if record.record_type == "P" else record.key in cohort
+            if in_window:
                 accumulator.add(record)
-            return
-
-        matched = False
-        for _, accumulator in self.windows:
-            if accumulator.contains_key(record.key):
-                accumulator.add(record)
-                matched = True
-        if matched:
-            return
-
-        state = self.complete.state_for(record.key)
-        if state is not None and state.published is None:
-            self.pending_before_publish.setdefault(record.key, []).append(record)
 
     def finish(self) -> None:
         self.complete.finish()
@@ -1467,7 +1504,6 @@ class MultiWindowAuditAccumulator:
             accumulator.finish()
         if self.key_order_spool is not None:
             self.key_order_spool.finish()
-        self.pending_before_publish.clear()
 
 
 def parse_args() -> argparse.Namespace:
@@ -1551,103 +1587,50 @@ def open_text(path: Path) -> TextIO:
     return path.open("r", encoding="utf-8")
 
 
-def add_line(line: str, accumulator: AuditAccumulator | MultiWindowAuditAccumulator) -> int:
-    if not line.strip():
-        return 0
-    if line.startswith("S|"):
-        return 0
-    accumulator.add(parse_record(line))
-    return 1
+def add_line(line: str, accumulator: AuditAccumulator | MultiWindowAuditAccumulator) -> None:
+    if line.strip() and not line.startswith("S|"):
+        accumulator.add(parse_record(line))
 
 
-def read_gzip_path(
-    path: Path,
-    accumulator: AuditAccumulator | MultiWindowAuditAccumulator,
-    file_index: int,
-    expected_files: int,
-    progress_step_percent: int = 10,
-) -> int:
-    count = 0
-    total_bytes = path.stat().st_size
-    next_progress_percent = progress_step_percent
-    with path.open("rb") as compressed:
-        with gzip.GzipFile(fileobj=compressed, mode="rb") as file:
-            for line in file:
-                count += add_line(line.decode("utf-8"), accumulator)
-                if total_bytes <= 0 or count % 8192:
-                    continue
-                current_percent = min(100, int(compressed.tell() * 100 / total_bytes))
-                while current_percent >= next_progress_percent:
-                    print_analysis_progress(
-                        accumulator,
-                        file_index,
-                        expected_files,
-                        progress_percent=next_progress_percent,
-                    )
-                    next_progress_percent += progress_step_percent
-    while next_progress_percent <= 100:
-        print_analysis_progress(
-            accumulator,
-            file_index,
-            expected_files,
-            progress_percent=next_progress_percent,
+def audit_lines(
+    inputs: list[tuple[Path, int]], *, phase: str, start_percent: int, end_percent: int,
+) -> Iterator[bytes]:
+    total_bytes = sum(size for _, size in inputs)
+    completed_bytes = 0
+    last_percent = start_percent
+    file_index = 0
+
+    def progress(percent: int) -> None:
+        print(
+            f"Audit analyzer progress: phase={phase} files={file_index}/{len(inputs)} {percent}%",
+            file=sys.stderr,
+            flush=True,
         )
-        next_progress_percent += progress_step_percent
-    return count
 
-
-def read_plain_path(
-    path: Path,
-    accumulator: AuditAccumulator | MultiWindowAuditAccumulator,
-    file_index: int,
-    expected_files: int,
-    progress_step_percent: int = 10,
-) -> int:
-    count = 0
-    total_bytes = path.stat().st_size
-    next_progress_percent = progress_step_percent
-    processed_bytes = 0
-
-    with path.open("rb") as file:
-        for line in file:
-            processed_bytes += len(line)
-            count += add_line(line.decode("utf-8"), accumulator)
-            if total_bytes <= 0:
-                continue
-
-            current_percent = min(100, int(processed_bytes * 100 / total_bytes))
-            while current_percent >= next_progress_percent:
-                print_analysis_progress(
-                    accumulator,
-                    file_index,
-                    expected_files,
-                    progress_percent=next_progress_percent,
-                )
-                next_progress_percent += progress_step_percent
-
-    if total_bytes == 0:
-        print_analysis_progress(accumulator, file_index, expected_files, progress_percent=100)
-    return count
-
-
-def read_path(
-    path: Path,
-    accumulator: AuditAccumulator | MultiWindowAuditAccumulator,
-    file_index: int,
-    expected_files: int,
-) -> int:
-    print(f"Reading audit records from {path}.", file=sys.stderr, flush=True)
-    if path.suffix == ".gz":
-        return read_gzip_path(path, accumulator, file_index, expected_files)
-    return read_plain_path(path, accumulator, file_index, expected_files)
-
-
-def read_files(paths: list[str], accumulator: AuditAccumulator | MultiWindowAuditAccumulator) -> None:
-    for index, path_value in enumerate(paths, start=1):
-        path = Path(path_value)
-        if not path.is_file():
-            raise ValueError(f"audit input file was not found: {path}")
-        read_path(path, accumulator, index, len(paths))
+    if start_percent == 0:
+        progress(0)
+    for file_index, (path, size) in enumerate(inputs, start=1):
+        print(f"Reading audit records from {path} (phase={phase}).", file=sys.stderr, flush=True)
+        with path.open("rb") as source:
+            stream = gzip.GzipFile(fileobj=source, mode="rb") if path.suffix == ".gz" else nullcontext(source)
+            with stream as lines:
+                for line_number, line in enumerate(lines, start=1):
+                    yield line
+                    if total_bytes and line_number % 8192 == 0:
+                        percent = start_percent + (
+                            (end_percent - start_percent) * (completed_bytes + min(source.tell(), size)) // total_bytes
+                        )
+                        percent = min(percent, end_percent - 1)
+                        if percent >= last_percent + 5:
+                            progress(percent)
+                            last_percent = percent
+        completed_bytes += size
+        if total_bytes:
+            percent = start_percent + (end_percent - start_percent) * completed_bytes // total_bytes
+            if last_percent < percent < end_percent:
+                progress(percent)
+                last_percent = percent
+    progress(end_percent)
 
 
 def list_chunks(input_dir: Path, glob: str) -> list[Path]:
@@ -1656,49 +1639,10 @@ def list_chunks(input_dir: Path, glob: str) -> list[Path]:
     return sorted(path for path in input_dir.glob(glob) if path.is_file())
 
 
-def read_chunks(args: argparse.Namespace, accumulator: AuditAccumulator | MultiWindowAuditAccumulator) -> None:
-    input_dir = Path(args.input_dir)
-    chunks = list_chunks(input_dir, args.glob)
-    for index, path in enumerate(chunks, start=1):
-        read_path(path, accumulator, index, len(chunks))
-
-
-def cohort_keys(args: argparse.Namespace) -> set[RecordKey] | None:
-    if args.published_from_ms is None:
-        return None
-    paths = [Path(value) for value in args.input_file]
-    if args.input_dir:
-        paths.extend(list_chunks(Path(args.input_dir), args.glob))
-    selected: set[RecordKey] = set()
-    for path in paths:
-        with open_text(path) as file:
-            for line in file:
-                if not line.strip() or line.startswith("S|"):
-                    continue
-                record = parse_record(line)
-                if record.record_type == "P" and args.published_from_ms <= record.audit_timestamp_ms < args.published_until_ms:
-                    selected.add(record.key)
-    return selected
-
-
-def print_analysis_progress(
-    accumulator: AuditAccumulator | MultiWindowAuditAccumulator,
-    processed_files: int,
-    expected_files: int | None,
-    progress_percent: int | None = None,
-) -> None:
-    file_progress = (
-        f"files={processed_files}/{expected_files}"
-        if expected_files is not None
-        else f"files={processed_files}"
-    )
-    read_progress = f"{file_progress} {progress_percent}%" if progress_percent is not None else file_progress
-    print(
-        "Audit analyzer progress: "
-        f"{read_progress} records={accumulator.record_count}",
-        file=sys.stderr,
-        flush=True,
-    )
+def read_publications(inputs: list[tuple[Path, int]]) -> Iterator[AuditRecord]:
+    for line in audit_lines(inputs, phase="index", start_percent=0, end_percent=50):
+        if line.startswith(b"P|"):
+            yield parse_record(line.decode("utf-8"))
 
 
 def ordering_summary(stats: ProcessingOrderStats) -> dict[str, int]:
@@ -2481,27 +2425,47 @@ def main() -> int:
     measurement_windows = load_measurement_windows(args.measurement_windows_file)
     metadata = load_metadata(args.metadata_file)
     timeline_start_ms = scenario_start_ms(metadata)
-    accumulator: AuditAccumulator | MultiWindowAuditAccumulator
-    if measurement_windows:
-        accumulator = MultiWindowAuditAccumulator(
-            open_record_ttl_ms=open_record_ttl_ms,
-            windows=measurement_windows,
-            scenario_start_ms=timeline_start_ms,
-            latency_sla_rules=latency_sla_rules,
-            latency_limits_ms=latency_limits_ms,
-        )
-    else:
-        accumulator = AuditAccumulator(
-            open_record_ttl_ms=open_record_ttl_ms,
-            scenario_start_ms=timeline_start_ms,
-            latency_sla_rules=latency_sla_rules,
-            latency_limits_ms=latency_limits_ms,
-            cohort_keys=cohort_keys(args),
-        )
-    read_files(args.input_file, accumulator)
+    paths = [Path(value) for value in args.input_file]
     if args.input_dir:
-        read_chunks(args, accumulator)
-    accumulator.finish()
+        paths.extend(list_chunks(Path(args.input_dir), args.glob))
+    inputs = []
+    for path in paths:
+        if not path.is_file():
+            raise ValueError(f"audit input file was not found: {path}")
+        inputs.append((path, path.stat().st_size))
+    has_index = bool(measurement_windows) or args.published_from_ms is not None
+    with ExitStack() as resources:
+        accumulator: AuditAccumulator | MultiWindowAuditAccumulator
+        if measurement_windows:
+            accumulator = MultiWindowAuditAccumulator(
+                open_record_ttl_ms=open_record_ttl_ms,
+                windows=measurement_windows,
+                scenario_start_ms=timeline_start_ms,
+                latency_sla_rules=latency_sla_rules,
+                latency_limits_ms=latency_limits_ms,
+                publications=read_publications(inputs),
+                resources=resources,
+            )
+        else:
+            cohort_keys = None
+            if args.published_from_ms is not None:
+                database = open_publication_database(resources) if open_record_ttl_ms is not None else None
+                cohort_keys = DiskPublicationCohort(database, 0) if database is not None else set()
+                for record in read_publications(inputs):
+                    if args.published_from_ms <= record.audit_timestamp_ms < args.published_until_ms:
+                        cohort_keys.add(record.key)
+                if database is not None:
+                    database.commit()
+            accumulator = AuditAccumulator(
+                open_record_ttl_ms=open_record_ttl_ms,
+                scenario_start_ms=timeline_start_ms,
+                latency_sla_rules=latency_sla_rules,
+                latency_limits_ms=latency_limits_ms,
+                cohort_keys=cohort_keys,
+            )
+        for line in audit_lines(inputs, phase="analysis", start_percent=50 if has_index else 0, end_percent=100):
+            add_line(line.decode("utf-8"), accumulator)
+        accumulator.finish()
 
     print(f"Read {accumulator.record_count} audit records.", file=sys.stderr, flush=True)
     if args.require_records and accumulator.record_count == 0:

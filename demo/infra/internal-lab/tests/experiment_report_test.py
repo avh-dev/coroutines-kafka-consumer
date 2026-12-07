@@ -3037,8 +3037,12 @@ class ExperimentReportTest(unittest.TestCase):
         highlights = render_markdown(report).split("### Highlights", 1)[1].split("## Results timeline", 1)[0]
         rows = highlights.splitlines()
         self.assertIn("Delivery contract</th><td>NOT_EVALUATED</td><td>NOT_EVALUATED</td>", highlights)
-        self.assertTrue(next(row for row in rows if "order.events.v1</strong> · per-key" in row).endswith("<td>0</td><td>—</td></tr>"))
-        self.assertTrue(next(row for row in rows if "batch.events.v1</strong> · per-partition" in row).endswith("<td>1</td><td>1</td></tr>"))
+        self.assertTrue(next(row for row in rows if "order.events.v1</strong> · per-key" in row).endswith(
+            '<td><span class="no-issues">0</span></td><td>—</td></tr>',
+        ))
+        self.assertTrue(next(row for row in rows if "batch.events.v1</strong> · per-partition" in row).endswith(
+            '<td><span class="audit-anomaly">1</span></td><td><span class="audit-anomaly">1</span></td></tr>',
+        ))
         self.assertNotIn("batch.events.v1</strong> · per-key", highlights)
         drops = next(row for row in rows if "cauldron.events.v1</strong> · freshness-first drops" in row)
         self.assertIn("6,237 · 0.019%", drops)
@@ -3384,6 +3388,50 @@ class ExperimentReportTest(unittest.TestCase):
             )
             self.assertNotIn("Request and response sizes exclude TCP/IP and link-layer headers", markdown)
             self.assertIn("Rates use the scheduled capture duration", markdown)
+
+    def test_ordering_violations_use_contract_styling_in_every_report_section(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+        key_target = report.targets[0]
+        partition_target = deepcopy(key_target)
+        partition_target.name = "spring"
+        for target, mode in (
+            (partition_target, "AT_LEAST_ONCE_PARTITION_ORDERING"),
+            (key_target, "AT_LEAST_ONCE_KEY_ORDERING"),
+        ):
+            target.configuration["topics"] = [
+                {"name": "order", "kafka_topic": "order.events.v1", "processing_mode": mode},
+            ]
+        report.targets = [partition_target, key_target]
+        for target, key, full, window in (
+            (partition_target, "by_partition", 0, 8078),
+            (key_target, "by_key", 2, 1),
+        ):
+            target.topic_evidence = {
+                "order.events.v1": {"published": 100, "ordering": {key: {"out_of_order": full}}},
+            }
+            target.measurement_windows[0]["topic_evidence"] = {
+                "order.events.v1": {"published": 50, "ordering": {key: {"out_of_order": window}}},
+            }
+
+        for diagnostics in (False, True):
+            markdown = render_markdown(report, diagnostics=diagnostics)
+            rows = [line for line in markdown.splitlines() if "ordering violations" in line]
+            self.assertTrue(rows)
+            self.assertTrue(all('class="champion"' not in row and ">baseline<" not in row for row in rows))
+            self.assertTrue(any(
+                'Per-partition ordering violations' in row
+                and 'class="audit-anomaly">8,078</span>' in row
+                and 'exceeds full-run audit count' in row
+                for row in rows
+            ))
+            self.assertTrue(any('class="audit-anomaly">1</span>' in row for row in rows))
+            if not diagnostics:
+                self.assertTrue(any('class="no-issues">0</span>' in row for row in rows))
+                self.assertTrue(any('class="audit-anomaly">2</span>' in row for row in rows))
 
     def test_report_only_shows_internal_audit_integrity_checks_when_nonzero(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
