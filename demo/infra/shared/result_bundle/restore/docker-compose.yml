@@ -8,6 +8,7 @@ services:
     volumes:
       - ./loki.yaml:/etc/loki/loki.yaml:ro
       - ${CKC_RESTORE_WORK_DIR}/loki:/loki
+      - ${CKC_RESTORE_LOKI_DATA_DIR:-./.runtime/loki/chunks}:/loki/chunks
 
   prometheus:
     image: "${CKC_RESTORE_METRICS_IMAGE:-docker.io/victoriametrics/victoria-metrics:v1.102.1@sha256:8d34a7572df2ef57ef3e55257c112b1ba1c3ca0fecb138fea5cfed882c0cdb07}"

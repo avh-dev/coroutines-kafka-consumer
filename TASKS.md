@@ -610,6 +610,7 @@
 | [INFRA-398](#infra-398) | Prepare an AWS Spring and CKC autoscaling shakedown at 50k. | DONE |
 | [INFRA-399](#infra-399) | Compare CKC autoscaling at 55% and 75% Thread Stats CPU on AWS. | DONE |
 | [INFRA-400](#infra-400) | Document and pin the public Evidence Bundle restore images. | DONE |
+| [INFRA-401](#infra-401) | Build a native Loki snapshot for faster Evidence Bundle restore. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7683,3 +7684,12 @@ _Date: 2026-12-07_
 Add a topic-based registry with two columns, run metadata badges, and per-archive SHA-256 values.
 Use relative Markdown links to the stable experiment page and its report.
 Verified the sample registry entry and doc-to-experiment links with a strict MkDocs build.
+
+<a id="infra-401"></a>
+### INFRA-401 - Build a native Loki evidence snapshot
+
+_Date: 2026-12-07_
+
+Build Loki chunks and their TSDB index from sanitized experiment logs during evidence finalization.
+Mount the prepared Loki storage when starting the offline dashboard and retain JSONL import for legacy bundles.
+Verified queries from an extracted archive with real Loki containers and ran the shared bundle, internal-lab, and AWS unit suites.

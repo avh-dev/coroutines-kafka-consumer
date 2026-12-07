@@ -23,6 +23,13 @@ export_compose_environment() {
   export CKC_RESTORE_WORK_DIR="${WORK_DIR}"
   export CKC_RESTORE_UID="${CKC_RESTORE_UID:-$(id -u)}"
   export CKC_RESTORE_GID="${CKC_RESTORE_GID:-$(id -g)}"
+  if [ -d "${RESTORE_DIR}/loki-data" ]; then
+    export CKC_RESTORE_LOKI_DATA_DIR="${RESTORE_DIR}/loki-data"
+  else
+    export CKC_RESTORE_LOKI_DATA_DIR="${WORK_DIR}/loki/chunks"
+    mkdir -p "${CKC_RESTORE_LOKI_DATA_DIR}"
+    chmod 0777 "${CKC_RESTORE_LOKI_DATA_DIR}"
+  fi
 }
 
 load_state() {
@@ -153,9 +160,11 @@ if ! curl -fsS "http://127.0.0.1:${LOKI_PORT}/ready" >/dev/null; then
   exit 1
 fi
 
-echo "[5/7] Importing the preserved Loki records."
-if [ ! -f "${WORK_DIR}/.loki-imported" ]; then
-  mapfile -t LOKI_FILES < <(find "${RESTORE_DIR}/loki" -maxdepth 1 -type f -name '*.jsonl' -print 2>/dev/null || true)
+if [ -d "${RESTORE_DIR}/loki-data" ]; then
+  echo "[5/7] Using the prepared Loki snapshot."
+elif [ ! -f "${WORK_DIR}/.loki-imported" ]; then
+  echo "[5/7] Importing the preserved Loki records."
+  mapfile -t LOKI_FILES < <(find "${RESTORE_DIR}/loki" -maxdepth 1 -type f -name '*.jsonl' -print 2>/dev/null | sort)
   if [ "${#LOKI_FILES[@]}" -gt 0 ]; then
     echo "      Importing ${#LOKI_FILES[@]} file(s); long experiments can take a few minutes."
     python3 "${IMPLEMENTATION_DIR}/import-loki.py" \
@@ -165,7 +174,7 @@ if [ ! -f "${WORK_DIR}/.loki-imported" ]; then
   fi
   touch "${WORK_DIR}/.loki-imported"
 else
-  echo "      Reusing the previously imported Loki data."
+  echo "[5/7] Reusing the previously imported Loki data."
 fi
 
 echo "[6/7] Starting Grafana and waiting for it to become ready."

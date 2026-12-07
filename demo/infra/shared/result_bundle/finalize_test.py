@@ -193,7 +193,11 @@ class CanonicalFinalizerTest(unittest.TestCase):
             (config / "ckc-experiment.json").write_text('{"title":"dashboard"}\n', encoding="utf-8")
             loki = result / "logs/loki"
             loki.mkdir(parents=True)
-            (loki / "kubernetes.jsonl").write_text('{"line":"hello"}\n', encoding="utf-8")
+            (loki / "kubernetes.jsonl").write_text(
+                json.dumps({"ts": "1780000000000000000", "labels": {"app": "ckc"},
+                            "line": f"reading {result}/app.log with token=fixture-secret"}) + "\n",
+                encoding="utf-8",
+            )
             report = root / "generated-report"
             report.mkdir()
             (report / "report.md").write_text(
@@ -220,15 +224,26 @@ class CanonicalFinalizerTest(unittest.TestCase):
             (result / "hardware-snapshot.json").write_text(json.dumps(snapshot), encoding="utf-8")
             output = root / "final"
 
-            artifacts = finalize(
-                result_root=result,
-                report_dir=report,
-                output_dir=output,
-                experiment="smoke",
-                environment="internal-lab",
-                status="complete",
-                restore_sources=[Path(__file__).resolve().parent / "restore"],
-            )
+            def write_loki_snapshot(implementation: Path, records: list[Path], destination: Path) -> None:
+                self.assertTrue((implementation / "loki.yaml").is_file())
+                record, = records
+                self.assertEqual(
+                    "reading $RESULT_DIR/app.log with token=<redacted>",
+                    json.loads(record.read_text(encoding="utf-8"))["line"],
+                )
+                destination.mkdir()
+                (destination / "chunk").write_bytes(b"snapshot chunk")
+
+            with patch.object(import_module(".finalize", __package__), "build_loki_snapshot", side_effect=write_loki_snapshot):
+                artifacts = finalize(
+                    result_root=result,
+                    report_dir=report,
+                    output_dir=output,
+                    experiment="smoke",
+                    environment="internal-lab",
+                    status="complete",
+                    restore_sources=[Path(__file__).resolve().parent / "restore"],
+                )
 
             identity = "ckc-experiment-smoke-20260905T1200Z"
             published = output / identity
@@ -320,7 +335,8 @@ class CanonicalFinalizerTest(unittest.TestCase):
                 self.assertIn(f"](assets/{filename})", evidence_report)
                 self.assertTrue((extracted_report / "assets" / filename).is_file())
             self.assertIn(f"{identity}/restore/dashboard/ckc-experiment.json", evidence_names)
-            self.assertIn(f"{identity}/restore/loki/kubernetes.jsonl", evidence_names)
+            self.assertIn(f"{identity}/restore/loki-data/chunk", evidence_names)
+            self.assertFalse(any(name.endswith(".jsonl") for name in evidence_names))
             self.assertIn(f"{identity}/restore/victoriametrics-data.tar.gz", evidence_names)
             self.assertIn(f"{identity}/restore/_implementation/provisioning/dashboards/ckc.yml", evidence_names)
             self.assertIn(f"{identity}/restore/_implementation/select_port.py", evidence_names)
