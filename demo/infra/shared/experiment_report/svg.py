@@ -334,20 +334,6 @@ def environment_topology_svg(
         details = compact_resources(resources_value) if resources_value else "resources not captured"
         return f"{replicas} {pod_label} · {details}"
 
-    def component_resource_lines(name: str) -> tuple[str, str]:
-        component_value = component(name)
-        replicas = int(component_value.get("replicas") or 1)
-        resources_value = component_value.get("resources") if isinstance(component_value.get("resources"), dict) else {}
-        requests_value = resources_value.get("requests") if isinstance(resources_value.get("requests"), dict) else {}
-        limits_value = resources_value.get("limits") if isinstance(resources_value.get("limits"), dict) else {}
-        pod_label = "pod" if replicas == 1 else "pods"
-        request_line = " / ".join(str(requests_value.get(key) or "—") for key in ("cpu", "memory"))
-        limit_line = " / ".join(str(limits_value.get(key) or "—") for key in ("cpu", "memory"))
-        return (
-            f"{replicas} {pod_label} · requests {request_line}",
-            f"limits {limit_line}",
-        )
-
     def placement(role: str) -> str:
         names = workloads.get(role)
         return f"nodes: {', '.join(names)}" if isinstance(names, list) and names else "placement captured with run"
@@ -430,7 +416,7 @@ def environment_topology_svg(
 
     broker_targets = [
         target for target in selected_targets if target.warmup.get("broker_enabled")
-    ] if kafka_mode == "docker" else []
+    ]
     worker_broker_count = sum(
         (target.warmup.get("broker_config") or {}).get("placement", "application") == "application"
         for target in broker_targets
@@ -442,11 +428,12 @@ def environment_topology_svg(
             return []
         optional = target_count < len(selected_targets)
         dash = ' stroke-dasharray="6 4"' if optional else ""
+        description = "Enabled for selected targets" if optional else "Dedicated warm-up broker"
         return [
             f'<rect data-service-card="warmup-kafka" x="{x}" y="{y}" width="{width}" height="90" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="2"{dash}/>',
             service_icon("apache-kafka", x + 18, y + 18, 30),
             f'<text class="card-title" x="{x + 60}" y="{y + 37}">Warmup Kafka</text>',
-            f'<text class="detail" x="{x + 18}" y="{y + 67}">{"Enabled for selected targets" if optional else "Dedicated warm-up broker"}</text>',
+            f'<text class="detail" x="{x + 18}" y="{y + 67}">{esc(description)}</text>',
             f'<path data-flow="application-to-warmup-kafka" d="{connection}" fill="none" stroke="#475569" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow)"/>',
         ]
 
@@ -538,15 +525,48 @@ def environment_topology_svg(
             types = "/".join(str(value) for value in group.get("instance_types", []) if value)
             minimum, maximum = group.get("min_size"), group.get("max_size")
             size = f"{minimum}–{maximum} nodes" if minimum != maximum else f"{minimum} node"
-            scaling = "cluster autoscaling" if group.get("autoscaling") else "fixed capacity"
+            scaling = "autoscaling" if group.get("autoscaling") else "fixed capacity"
             return " · ".join(part for part in [types, size, scaling] if part)
 
         load_request_line = f"requests {load_resources['requests'].get('cpu') or '—'} / {load_resources['requests'].get('memory') or '—'}"
         application_request_line = f"requests {requests.get('cpu') or '—'} / {requests.get('memory') or '—'}"
         stub_request_values = stub_resources.get("requests") if isinstance(stub_resources.get("requests"), dict) else {}
         stub_request_line = f"requests {stub_request_values.get('cpu') or '—'} / {stub_request_values.get('memory') or '—'}"
-        alloy_resource_lines = component_resource_lines("Grafana Alloy")
-        kafka_exporter_resource_lines = component_resource_lines("Kafka exporter")
+        kafka_broker_details = " · ".join(part for part in (
+            f"{broker_count} brokers" if broker_count else "broker count unavailable",
+            f"Kafka {kafka['kafka_version']}" if kafka.get("kafka_version") else "",
+        ) if part)
+        kafka_card_colors = 'fill="#fef3c7" stroke="#d97706"'
+        warmup_workloads = []
+        if broker_targets:
+            optional = len(broker_targets) < len(selected_targets)
+            dash = ' stroke-dasharray="6 4"' if optional else ""
+            broker_configs = [target.warmup.get("broker_config") or {} for target in broker_targets]
+            resource_lines = {resource_display_lines(config.get("resources") or {}) for config in broker_configs}
+            broker_resources = next(iter(resource_lines)) if len(resource_lines) == 1 else ("Resources vary by target",)
+            heaps = {f"JVM heap {config['heap']}" if config.get("heap") else "" for config in broker_configs}
+            broker_heap = next(iter(heaps)) if len(heaps) == 1 else "JVM heap varies by target"
+            versions = {target.warmup.get("broker_version") for target in broker_targets}
+            kafka_version = next(iter(versions)) if len(versions) == 1 else None
+            broker_runtime = f"1 pod · Kafka {kafka_version}" if kafka_version else "1 pod · Kafka version unavailable"
+            if len(versions - {None}) > 1:
+                broker_runtime = "1 pod · Kafka version varies by target"
+            warmup_group = node_groups.get("warmup")
+            warmup_disk = warmup_group.get("disk_size_gib") if isinstance(warmup_group, dict) else None
+            warmup_group_details = " · ".join(part for part in (
+                f"{warmup_disk} GiB EBS" if warmup_disk else "",
+                "Enabled for selected targets" if optional else "",
+            ) if part)
+            warmup_workloads = [
+                '<rect data-boundary="warmup-workloads" x="405" y="550" width="370" height="300" rx="14" fill="#ffffff" stroke="#94a3b8" stroke-width="2" stroke-dasharray="7 5"/>',
+                '<text class="card-title" x="425" y="580">EKS workloads: Warmup</text>',
+                *text_block("detail", 425, 605, [node_group_label("warmup"), warmup_group_details]),
+                f'<rect data-service-card="warmup-kafka" x="425" y="650" width="330" height="175" rx="8" {kafka_card_colors}{dash}/>',
+                service_icon("apache-kafka", 443, 666, 32),
+                '<text class="card-title" x="487" y="688">Warmup Kafka</text>',
+                *text_block("detail", 443, 721, [broker_runtime, *broker_resources, broker_heap], line_height=24),
+                f'<path data-flow="application-to-warmup-kafka" d="M590 473.3 V537 H392 V737.5 H425" fill="none" stroke="#475569" stroke-width="2"{dash} marker-end="url(#arrow)"/>',
+            ]
         body = [
             '<rect data-boundary="aws" x="8" y="45" width="1264" height="925" rx="14" fill="#ffffff" stroke="#232f3e" stroke-width="2"/>',
             service_icon("environment-aws", 28, 61, 34),
@@ -556,7 +576,7 @@ def environment_topology_svg(
             service_icon("environment-kubernetes", 42, 72, 32),
             f'<text class="card-title" x="85" y="91">{esc(platform)}{(" " + esc(version)) if version else ""}</text>',
 
-            '<path data-boundary="support-workloads" d="M52 130 H364 Q378 130 378 144 V531 Q378 545 392 545 H761 Q775 545 775 559 V836 Q775 850 761 850 H52 Q38 850 38 836 V144 Q38 130 52 130 Z" fill="#ffffff" stroke="#94a3b8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>',
+            '<rect data-boundary="support-workloads" x="38" y="130" width="340" height="620" rx="14" fill="#ffffff" stroke="#94a3b8" stroke-width="2" stroke-dasharray="7 5"/>',
             '<text class="card-title" x="55" y="160">EKS workloads: Support</text>',
             f'<text class="detail" x="55" y="184">{esc(node_group_label("support"))}</text>',
             '<rect data-boundary="application-workloads" x="405" y="130" width="370" height="395" rx="14" fill="#ffffff" stroke="#16a34a" stroke-width="2" stroke-dasharray="7 5"/>',
@@ -579,7 +599,7 @@ def environment_topology_svg(
             f'<text class="muted" x="443" y="358">{esc(app_replica_label)}</text>',
             f'<text class="muted" x="443" y="385">{esc(application_request_line if shared_resources else "resources vary by target")}</text>',
             f'<text class="muted" x="443" y="412">{esc(java_label("application"))}</text>',
-            '<text class="detail" x="443" y="448">Target-specific execution configuration</text>',
+            '<text class="detail" x="443" y="448">Target-specific configuration</text>',
 
             '<rect data-service-card="stubs" x="60" y="420" width="295" height="145" rx="8" fill="#e0f2fe" stroke="#0284c7"/>',
             service_icon("demo-stubs", 78, 438, 32),
@@ -588,26 +608,20 @@ def environment_topology_svg(
             f'<text class="muted" x="78" y="516">{esc(stub_request_line)}</text>',
             '<text class="detail" x="78" y="540">Behavior defined by the test</text>',
 
-            '<text class="detail" x="70" y="610">Telemetry collection inside EKS</text>',
-            '<text class="detail" x="70" y="632">Application, generator, stubs and Kubernetes signals</text>',
-            '<text class="detail" x="70" y="655">Kafka and runner telemetry signals</text>',
-            '<rect data-service-card="alloy" x="60" y="680" width="300" height="135" rx="7" fill="#fff7ed" stroke="#f46800"/>',
-            service_icon("alloy", 77, 698, 28),
-            '<text class="card-title" x="117" y="717">Metrics and pod logs</text>',
-            f'<text class="muted" x="77" y="747">{esc(component_title("Grafana Alloy"))}</text>',
-            f'<text class="detail" x="77" y="775">{esc(alloy_resource_lines[0])}</text>',
-            f'<text class="detail" x="77" y="798">{esc(alloy_resource_lines[1])}</text>',
-            '<rect data-service-card="kafka-exporter" x="420" y="680" width="310" height="135" rx="7" fill="#fff7ed" stroke="#e6522c"/>',
-            service_icon("kafka-exporter", 437, 698, 28),
-            '<text class="card-title" x="477" y="717">Kafka offsets &amp; consumer lag</text>',
-            f'<text class="muted" x="437" y="747">{esc(component_title("Kafka exporter"))}</text>',
-            f'<text class="detail" x="437" y="775">{esc(kafka_exporter_resource_lines[0])}</text>',
-            f'<text class="detail" x="437" y="798">{esc(kafka_exporter_resource_lines[1])}</text>',
+            '<text class="detail" x="60" y="598">Telemetry collection inside EKS</text>',
+            service_icon("alloy", 78, 626, 24),
+            f'<text class="muted" x="114" y="636">{esc(component_title("Grafana Alloy"))}</text>',
+            '<text class="detail" x="114" y="656">Metrics and pod logs</text>',
+            service_icon("kafka-exporter", 78, 691, 24),
+            f'<text class="muted" x="114" y="701">{esc(component_title("Kafka exporter"))}</text>',
+            '<text class="detail" x="114" y="721">Offsets and consumer lag</text>',
 
-            '<rect data-service-card="msk" x="855" y="120" width="370" height="150" rx="8" fill="#fef3c7" stroke="#d97706"/>',
+            *warmup_workloads,
+
+            f'<rect data-service-card="msk" x="855" y="120" width="370" height="150" rx="8" {kafka_card_colors}/>',
             service_icon("apache-kafka", 875, 140, 34),
             f'<text class="card-title" x="921" y="161">{esc(kafka_title)}</text>',
-            f'<text class="muted" x="875" y="197">{esc((f"{broker_count} brokers") if broker_count else "broker count unavailable")}</text>',
+            f'<text class="muted" x="875" y="197">{esc(kafka_broker_details)}</text>',
             f'<text class="emphasis" x="875" y="223">{esc(" / ".join(str(value) for value in environment.get("target_msk_instance_types", []) if value) or str(kafka.get("instance_type") or "broker type unavailable"))}</text>',
             '<text class="detail" x="875" y="248">Target-dependent broker type</text>',
             '<rect data-service-card="redis" x="855" y="345" width="370" height="130" rx="8" fill="#fee2e2" stroke="#dc2626"/>',

@@ -26,6 +26,7 @@ from .warmup import (
     application_budget,
     broker_requests,
     broker_usage,
+    broker_version,
     configured_warmup_settings,
     cpu_cores,
     memory_gib,
@@ -1018,6 +1019,10 @@ def resolved_environment_topologies(
             instance_type = ((environment.get("kafka") or {}) if isinstance(environment.get("kafka"), dict) else {}).get("instance_type")
             if instance_type and instance_type not in types:
                 types.append(instance_type)
+            java = canonical.get("java") or {}
+            generator_java = (environment.get("java") or {}).get("load_generator")
+            if generator_java and not java.get("load_generator"):
+                canonical["java"] = {**java, "load_generator": generator_java}
         elif topology["targets"] and (environment.get("kafka") or {}).get("mode") == "docker":
             canonical = topology["environment"]
             java = canonical.get("java") or {}
@@ -1350,11 +1355,17 @@ def analyze_experiment(
                     float(window.get("duration_seconds") or 0),
                 )
         deployment = target_deployment if isinstance(target_deployment, dict) else {}
-        warmup_broker = dict(deployment.get("warmup_kafka") or {})
+        run_deployment = metadata.get("deployment")
+        if not isinstance(run_deployment, dict):
+            run_deployment = {}
+        warmup_broker = dict(run_deployment.get("warmup_kafka", deployment.get("warmup_kafka")) or {})
         if isinstance(metadata.get("warmup_kafka_enabled"), bool):
             warmup_broker["enabled"] = metadata["warmup_kafka_enabled"]
         broker_enabled = bool(warmup_broker.get("enabled"))
-        traffic_warmup = metadata.get("traffic_warmup_enabled", deployment.get("traffic_warmup_enabled"))
+        traffic_warmup = metadata.get(
+            "traffic_warmup_enabled",
+            run_deployment.get("traffic_warmup_enabled", deployment.get("traffic_warmup_enabled")),
+        )
         warmup_settings = configured_warmup_settings(
             configured_target or {}, target, resolved_targets.get(report_target_name, {}),
         )
@@ -1418,6 +1429,8 @@ def analyze_experiment(
                 budget = {}
             resource_windows.append({**window, "resource_budget": budget})
         warmup = {"enabled": traffic_warmup, "broker_enabled": broker_enabled, "broker_config": warmup_broker}
+        if broker_enabled and warmup_broker.get("placement") == "warmup":
+            warmup["broker_version"] = broker_version(run_dir)
         if qualification is not None:
             warmup["scale_up"] = qualification
         if warmup_settings:

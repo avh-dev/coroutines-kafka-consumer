@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import datetime
+from pathlib import Path
 from statistics import median
 from typing import Any
 
@@ -99,6 +101,16 @@ def memory_gib(value: Any) -> float | None:
                 return float(text[:-len(suffix)]) * factor
             except ValueError:
                 return None
+    return None
+
+
+def broker_version(run_dir: Path) -> str | None:
+    for path in sorted((run_dir / "logs").glob("ckc-app-ckc-warmup-kafka-*.log")):
+        with path.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                match = re.search(r"\bKafka version: (\S+) \(org\.apache\.kafka\.common\.utils\.AppInfoParser\)", line)
+                if match:
+                    return match[1]
     return None
 
 
