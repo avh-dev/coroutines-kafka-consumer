@@ -1196,6 +1196,7 @@ class ExperimentReportTest(unittest.TestCase):
             targets=[
                 SimpleNamespace(
                     name="spring.fixed-12",
+                    warmup={},
                     configuration={
                         "replicas": 12,
                         "resources": {
@@ -1251,15 +1252,12 @@ class ExperimentReportTest(unittest.TestCase):
         ):
             self.assertIn(label, svg)
         self.assertIn("2 pods · indexed Job", svg)
+        self.assertIn("3 brokers · Kafka 3.7.x", svg)
         self.assertIn("50000 aggregate TPS", svg)
         self.assertIn("12 pods", svg)
         self.assertIn("4 pods", svg)
         self.assertEqual(3, svg.count("Java 21.0.12.1"))
-        self.assertIn("Kafka offsets &amp; consumer lag", svg)
-        self.assertIn("1 pod · requests 100m / 128Mi", svg)
-        self.assertIn("limits 500m / 256Mi", svg)
-        self.assertIn("1 pod · requests 100m / 512Mi", svg)
-        self.assertIn("limits 500m / 2Gi", svg)
+        self.assertIn("Offsets and consumer lag", svg)
         self.assertIn("2 nodes · cache.r7g.large", svg)
         self.assertIn("Redis 7.1", svg)
         self.assertIn("node-group details unavailable", svg)
@@ -1280,7 +1278,10 @@ class ExperimentReportTest(unittest.TestCase):
             for element in root.iter(f"{namespace}rect")
             if element.attrib.get("data-boundary")
         }
-        self.assertEqual({"aws", "eks", "application-workloads", "runner", "runner-docker"}, boundaries)
+        self.assertEqual(
+            {"aws", "eks", "support-workloads", "application-workloads", "runner", "runner-docker"},
+            boundaries,
+        )
         self.assertIn('data-boundary="support-workloads"', svg)
         self.assertIn('data-boundary="application-workloads"', svg)
         service_cards = {
@@ -1288,6 +1289,70 @@ class ExperimentReportTest(unittest.TestCase):
             for element in root.iter(f"{namespace}rect")
             if element.attrib.get("data-service-card")
         }
+        for name in ("alloy", "kafka-exporter"):
+            self.assertNotIn(name, service_cards)
+        alloy, exporter = (
+            root.find(f'.//{namespace}g[@data-service="{name}"]/{namespace}image').attrib
+            for name in ("alloy", "kafka-exporter")
+        )
+        self.assertEqual(alloy["x"], exporter["x"])
+        self.assertLess(float(alloy["y"]) + float(alloy["height"]), float(exporter["y"]))
+        self.assertNotIn("warmup-kafka", service_cards)
+
+        warm_target = deepcopy(report.targets[0])
+        warm_target.name = "ckc.warmup"
+        warm_target.warmup = {
+            "broker_enabled": True,
+            "broker_version": "4.3.1",
+            "broker_config": {
+                "placement": "warmup",
+                "heap": "512Mi",
+                "resources": {
+                    "requests": {"cpu": "300m", "memory": "768Mi"},
+                    "limits": {"cpu": "1", "memory": "1Gi"},
+                },
+            },
+        }
+        mixed_report = deepcopy(report)
+        mixed_report.targets.append(warm_target)
+        mixed_report.environment["node_groups"] = {
+            "warmup": {"instance_types": ["t4g.small"], "min_size": 1, "max_size": 1, "disk_size_gib": 20},
+        }
+        mixed_svg = svg_renderer.environment_topology_svg(mixed_report)
+        for label in (
+            "EKS workloads: Warmup", "t4g.small · 1 node · fixed capacity",
+            "20 GiB EBS · Enabled for selected targets", "1 pod · Kafka 4.3.1",
+            "requests 300m / 768Mi", "limits 1 / 1Gi", "JVM heap 512Mi",
+        ):
+            self.assertIn(label, mixed_svg)
+        mixed_root = ET.fromstring(mixed_svg)
+        card_path = f'.//{namespace}rect[@data-service-card="warmup-kafka"]'
+        flow_path = f'.//{namespace}path[@data-flow="application-to-warmup-kafka"]'
+        card = mixed_root.find(card_path)
+        flow = mixed_root.find(flow_path)
+        app = mixed_root.find(f'.//{namespace}rect[@data-boundary="application-workloads"]')
+        warm_group = mixed_root.find(f'.//{namespace}rect[@data-boundary="warmup-workloads"]')
+        self.assertGreater(int(warm_group.attrib["y"]), int(app.attrib["y"]) + int(app.attrib["height"]))
+        self.assertGreater(int(card.attrib["y"]), int(warm_group.attrib["y"]))
+        self.assertIn("stroke-dasharray", warm_group.attrib)
+        self.assertEqual("M590 473.3 V537 H392 V737.5 H425", flow.attrib["d"])
+        self.assertEqual("6 4", flow.attrib["stroke-dasharray"])
+        self.assertEqual("6 4", card.attrib["stroke-dasharray"])
+        for attribute in ("fill", "stroke", "stroke-width"):
+            self.assertEqual(service_cards["msk"].get(attribute), card.get(attribute))
+        warm_svg = svg_renderer.environment_topology_svg(mixed_report, target_names=[warm_target.name])
+        warm_root = ET.fromstring(warm_svg)
+        self.assertNotIn("stroke-dasharray", warm_root.find(card_path).attrib)
+        self.assertNotIn("stroke-dasharray", warm_root.find(flow_path).attrib)
+        self.assertIn(">20 GiB EBS</text>", warm_svg)
+        self.assertNotIn("Enabled for selected targets", warm_svg)
+
+        first_environment = deepcopy(report.environment)
+        del first_environment["java"]["load_generator"]
+        topology, = resolved_environment_topologies([
+            (report.targets[0].name, first_environment), (warm_target.name, report.environment),
+        ])
+        self.assertEqual("21.0.12.1", topology["environment"]["java"]["load_generator"])
         self.assertEqual(
             {"130", "145", "150", "185", "190"},
             {
@@ -2751,6 +2816,33 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertIn("Load producer linger.ms", primary)
             self.assertIn("Load producer batch.size", primary)
             self.assertIn("effective values after shared defaults and per-topic overrides", primary)
+
+    def test_aws_warmup_uses_saved_deployment_instead_of_source_definition(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            run_dir = Path(summary["targets"][0]["run_dir"])
+            metadata_path = run_dir / "run-metadata.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            broker = {"enabled": True, "placement": "warmup", "resources": {"requests": {"cpu": "300m"}}}
+            metadata["deployment"] = {"traffic_warmup_enabled": True, "warmup_kafka": broker}
+            metadata["environment_evidence"]["kafka"]["mode"] = "msk"
+            self.write_json(metadata_path, metadata)
+            logs = run_dir / "logs"
+            logs.mkdir(exist_ok=True)
+            (logs / "ckc-app-ckc-warmup-kafka-example.log").write_text(
+                "INFO Kafka version: 4.3.1 (org.apache.kafka.common.utils.AppInfoParser)\n", encoding="utf-8",
+            )
+
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+
+            self.assertEqual(
+                {"enabled": True, "broker_enabled": True, "broker_config": broker},
+                {key: report.targets[0].warmup[key] for key in ("enabled", "broker_enabled", "broker_config")},
+            )
+            self.assertIn(">Enabled · dedicated Kafka (K8s)</td>", render_markdown(report))
+            self.assertIn(">1 pod · Kafka 4.3.1</text>", svg_renderer.environment_topology_svg(report))
 
     def test_warmup_requests_use_actual_elapsed_time_for_each_target(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

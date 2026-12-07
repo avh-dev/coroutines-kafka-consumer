@@ -611,6 +611,7 @@
 | [INFRA-399](#infra-399) | Compare CKC autoscaling at 55% and 75% Thread Stats CPU on AWS. | DONE |
 | [INFRA-400](#infra-400) | Document and pin the public Evidence Bundle restore images. | DONE |
 | [INFRA-401](#infra-401) | Build a native Loki snapshot for faster Evidence Bundle restore. | DONE |
+| [INFRA-402](#infra-402) | Fix AWS report topology and warm-up Kafka attribution. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7693,3 +7694,15 @@ _Date: 2026-12-07_
 Build Loki chunks and their TSDB index from sanitized experiment logs during evidence finalization.
 Mount the prepared Loki storage when starting the offline dashboard and retain JSONL import for legacy bundles.
 Verified queries from an extracted archive with real Loki containers and ran the shared bundle, internal-lab, and AWS unit suites.
+
+<a id="infra-402"></a>
+### INFRA-402 - Fix AWS report topology and warm-up Kafka attribution
+
+_Date: 2026-12-07_
+
+Stack AWS support workloads vertically and show the dedicated warm-up broker for the targets that use it.
+Prefer the deployment recorded in target run metadata when resolving warm-up traffic and broker configuration.
+Show Alloy and Kafka exporter without cards and give the warm-up workloads their own EKS group with node sizing, broker version from logs, and pod resources.
+Route the application arrow to the warm-up broker card and use dashed styling when only some targets use the dedicated broker.
+Show the recorded MSK broker version and retain load-generator Java evidence from later targets in the shared AWS diagram.
+Verified the AWS and internal-lab unit suites and refreshed all three local AWS reports from December 5–6.
