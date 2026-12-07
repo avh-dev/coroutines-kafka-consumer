@@ -1,6 +1,6 @@
 services:
   loki:
-    image: grafana/loki:3.3.2
+    image: docker.io/grafana/loki:3.3.2@sha256:8af2de1abbdd7aa92b27c9bcc96f0f4140c9096b507c77921ffddf1c6ad6c48f
     user: "${CKC_RESTORE_UID:-1000}:${CKC_RESTORE_GID:-1000}"
     command: ["-config.file=/etc/loki/loki.yaml"]
     ports:
@@ -10,7 +10,7 @@ services:
       - ${CKC_RESTORE_WORK_DIR}/loki:/loki
 
   prometheus:
-    image: "${CKC_RESTORE_METRICS_IMAGE:-victoriametrics/victoria-metrics:v1.102.1}"
+    image: "${CKC_RESTORE_METRICS_IMAGE:-docker.io/victoriametrics/victoria-metrics:v1.102.1@sha256:8d34a7572df2ef57ef3e55257c112b1ba1c3ca0fecb138fea5cfed882c0cdb07}"
     user: "${CKC_RESTORE_UID:-1000}:${CKC_RESTORE_GID:-1000}"
     command: "${CKC_RESTORE_METRICS_COMMAND:--storageDataPath=/victoria-metrics-data -httpListenAddr=:9090 -retentionPeriod=100y}"
     volumes:
@@ -18,7 +18,7 @@ services:
       - ${CKC_RESTORE_WORK_DIR}/prometheus:/prometheus
 
   grafana:
-    image: grafana/grafana:11.6.0
+    image: docker.io/grafana/grafana:11.6.0@sha256:62d2b9d20a19714ebfe48d1bb405086081bc602aa053e28cf6d73c7537640dfb
     user: "${CKC_RESTORE_UID:-1000}:${CKC_RESTORE_GID:-1000}"
     ports:
       - "${CKC_RESTORE_BIND_ADDRESS:-127.0.0.1}:${CKC_RESTORE_GRAFANA_PORT:-3002}:3000"

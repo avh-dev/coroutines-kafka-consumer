@@ -26,7 +26,10 @@ environment; AWS evidence additionally contains controller commands, exact
 Terraform module sources and resolved variables, its runner-side lab script,
 and generated Helm values and commands when charts were used.
 
-Extract evidence, enter its root directory, and run `./start-grafana.sh`. It
+Read `report/report.md` in a Markdown viewer or inspect the bundle's restore
+scripts and Compose configuration before starting the local dashboard. The
+restore uses public Docker Hub images pinned to multi-platform digests.
+To start it, extract Evidence, enter its root directory, and run `./start-grafana.sh`. It
 reports the restore phases while it starts Grafana, Loki, and the matching
 Prometheus-compatible metrics engine and imports the preserved data. It then
 prints the dashboard URL and leaves the containers running in the background.

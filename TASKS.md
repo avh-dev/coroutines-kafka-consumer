@@ -609,6 +609,7 @@
 | [INFRA-397](#infra-397) | Compare MSK and dedicated EKS warm-up placement in an AWS CKC 50k test. | DONE |
 | [INFRA-398](#infra-398) | Prepare an AWS Spring and CKC autoscaling shakedown at 50k. | DONE |
 | [INFRA-399](#infra-399) | Compare CKC autoscaling at 55% and 75% Thread Stats CPU on AWS. | DONE |
+| [INFRA-400](#infra-400) | Document and pin the public Evidence Bundle restore images. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -622,6 +623,7 @@
 | [DOC-8](#doc-8) | Document replay after failures and the scope of ordered at-least-once processing guarantees. | DONE |
 | [DOC-9](#doc-9) | Close the remaining stale in-progress entries in the repository task tracker. | DONE |
 | [DOC-11](#doc-11) | Define the GLOBAL-5 shared-partition warm-up protocol, participant state machines, transfer map, and child-task plan. | DONE |
+| [DOC-12](#doc-12) | Create the public experiment registry. | DONE |
 
 ## Task Details
 
@@ -7663,3 +7665,21 @@ The December 4 archive shows the first assignments for `psfnz` at 09:57:40.123�
 Use `aws-ckc-cpu-60-50k-40m.yaml` for the candidate. Keep the 2,400-second load profile from INFRA-399, use one CKC target at 60% Thread Stats CPU (510m), and provision three `kafka.t3.small` main MSK brokers plus the dedicated `t4g.small` warm-up node. A like-for-like comparison requires a CORE-117 control using this sizing and CPU target.
 For archive context, session `s-20261205-212737-a1324f` used larger main MSK brokers and CPU targets of 55% and 75%. With a 1s step and `histogram_quantile(0.99, sum by (topic, le) (rate(demo_ckc_record_end_to_end_duration_seconds_bucket[15s])))` for the three main topics and demo pods, order and batch hit the 30s histogram ceiling in both targets. At least one topic exceeded 2s for 284 sampled seconds at 55% and 435 at 75%. Compare pause, decision, and first-assignment timestamps independently of the scrape interval in the candidate.
 Candidate session `s-20261206-073320-f05acf` completed and cleanup found no remaining resources. One replica skipped warm-up and four ended it early. The early decisions took 15–77ms from pause and first partition assignments took 4.5–5.7s. The skipped replica first received partitions 12.0s after the reported pause. Audit found zero missing terminal records and zero duplicate processed records. With the same histogram formula, peak order and batch p99 were 19.8s and 19.3s, with 198 sampled seconds above 2s on at least one topic. The matched CORE-117 control remains pending.
+
+<a id="infra-400"></a>
+### INFRA-400 - Document and pin Evidence Bundle restore images
+
+_Date: 2026-12-07_
+
+Document what the offline restore launches, exposes, and mounts.
+Pin the public restore images to their Docker Hub manifest digests.
+Verified the shared Evidence Bundle tests and the internal-lab and AWS unit suites.
+
+<a id="doc-12"></a>
+### DOC-12 - Create the public experiment registry
+
+_Date: 2026-12-07_
+
+Add a topic-based registry with two columns, run metadata badges, and per-archive SHA-256 values.
+Use relative Markdown links to the stable experiment page and its report.
+Verified the sample registry entry and doc-to-experiment links with a strict MkDocs build.

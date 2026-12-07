@@ -251,6 +251,10 @@ serving warm-up and uses the ordinary main consumer path when the broker is drai
 The stop coordinator waits for the contexts present at the first drain request's offset.
 Stage the standalone CLI and its dependencies with `./gradlew :ckc-warmup:stageWarmupBrokerCli`.
 
+## Experiments
+
+See the [experiment registry](docs/Experiments/README.md) for run analyses, reports, and downloadable evidence.
+
 ## Current Status
 
 The project currently prioritizes:

@@ -22,7 +22,7 @@ fi
 export CKC_RESTORE_BIND_ADDRESS="${CKC_RESTORE_BIND_ADDRESS:-127.0.0.1}"
 export CKC_RESTORE_GRAFANA_PORT="${CKC_RESTORE_GRAFANA_PORT:-3002}"
 export CKC_RESTORE_LOKI_PORT="${CKC_RESTORE_LOKI_PORT:-3102}"
-export CKC_RESTORE_METRICS_IMAGE="${CKC_RESTORE_METRICS_IMAGE:-victoriametrics/victoria-metrics:v1.102.1}"
+export CKC_RESTORE_METRICS_IMAGE
 export CKC_RESTORE_METRICS_COMMAND="${CKC_RESTORE_METRICS_COMMAND:--storageDataPath=/victoria-metrics-data -httpListenAddr=:9090}"
 
 echo "Stopping the evidence Grafana, Loki, and metrics containers."

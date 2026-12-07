@@ -127,11 +127,11 @@ fi
 
 # Use archive retention because these snapshots keep their original timestamps.
 if [ -f "${RESTORE_DIR}/victoriametrics-data.tar.gz" ]; then
-  export CKC_RESTORE_METRICS_IMAGE="victoriametrics/victoria-metrics:v1.102.1"
+  export CKC_RESTORE_METRICS_IMAGE="docker.io/victoriametrics/victoria-metrics:v1.102.1@sha256:8d34a7572df2ef57ef3e55257c112b1ba1c3ca0fecb138fea5cfed882c0cdb07"
   export CKC_RESTORE_METRICS_COMMAND="-storageDataPath=/victoria-metrics-data -httpListenAddr=:9090 -retentionPeriod=100y"
   METRICS_SERVICE="VictoriaMetrics"
 else
-  export CKC_RESTORE_METRICS_IMAGE="prom/prometheus:v3.2.1"
+  export CKC_RESTORE_METRICS_IMAGE="docker.io/prom/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd0137d4816816d42f6b816de3af269ab065250859a62"
   export CKC_RESTORE_METRICS_COMMAND="--config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --web.listen-address=:9090 --storage.tsdb.retention.time=100y"
   METRICS_SERVICE="Prometheus"
 fi
