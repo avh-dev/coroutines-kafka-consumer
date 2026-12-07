@@ -623,6 +623,7 @@
 | [DOC-8](#doc-8) | Document replay after failures and the scope of ordered at-least-once processing guarantees. | DONE |
 | [DOC-9](#doc-9) | Close the remaining stale in-progress entries in the repository task tracker. | DONE |
 | [DOC-11](#doc-11) | Define the GLOBAL-5 shared-partition warm-up protocol, participant state machines, transfer map, and child-task plan. | DONE |
+| [DOC-12](#doc-12) | Create the public experiment registry. | DONE |
 
 ## Task Details
 
@@ -7673,3 +7674,12 @@ _Date: 2026-12-07_
 Document what the offline restore launches, exposes, and mounts.
 Pin the public restore images to their Docker Hub manifest digests.
 Verified the shared Evidence Bundle tests and the internal-lab and AWS unit suites.
+
+<a id="doc-12"></a>
+### DOC-12 - Create the public experiment registry
+
+_Date: 2026-12-07_
+
+Add a topic-based registry with two columns, run metadata badges, and per-archive SHA-256 values.
+Use relative Markdown links to the stable experiment page and its report.
+Verified the sample registry entry and doc-to-experiment links with a strict MkDocs build.
