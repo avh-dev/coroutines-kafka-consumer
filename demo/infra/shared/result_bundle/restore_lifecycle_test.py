@@ -131,6 +131,23 @@ esac
             self.assertFalse((root / "docker.running").exists())
             self.assertIn(" down\n", (root / "docker.log").read_text(encoding="utf-8"))
 
+    def test_native_snapshot_starts_without_importing_jsonl(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            bundle, environment = self.prepare_bundle(Path(directory))
+            (bundle / "restore/loki-data").mkdir()
+            legacy = bundle / "restore/loki"
+            legacy.mkdir()
+            (legacy / "records.jsonl").write_text("would fail if imported\n", encoding="utf-8")
+            (bundle / "restore/_implementation/import-loki.py").unlink()
+
+            started = subprocess.run(
+                [str(bundle / "start-grafana.sh")], cwd=bundle, env=environment,
+                capture_output=True, text=True, check=True,
+            )
+
+            self.assertIn("Using the prepared Loki snapshot.", started.stdout)
+            self.assertFalse((bundle / "restore/_implementation/.runtime/.loki-imported").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

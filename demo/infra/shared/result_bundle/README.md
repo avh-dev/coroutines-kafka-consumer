@@ -18,8 +18,10 @@ result. It contains `README.md`, detached `start-grafana.sh` and
 It does not expose collection manifests, controller session state, transport
 markers, Terraform state, kubeconfigs, or arbitrary result-tree JSON.
 
-`report/` is directly readable. `restore/` contains only the dashboard, Loki
-JSONL, the native metrics snapshot, and the private Compose/import implementation.
+`report/` is directly readable. `restore/` contains the dashboard, native Loki
+and metrics snapshots, and the private Compose implementation. Finalization runs
+the pinned Loki image locally to build chunks and a TSDB index from sanitized
+log exports. Bundles with logs carry the prepared store under `restore/loki-data/`.
 `deployment/` preserves the source and resolved experiment, target definitions,
 generated Kubernetes YAML, and execution commands. `lab/` explains the
 environment; AWS evidence additionally contains controller commands, exact
@@ -30,8 +32,9 @@ Read `report/report.md` in a Markdown viewer or inspect the bundle's restore
 scripts and Compose configuration before starting the local dashboard. The
 restore uses public Docker Hub images pinned to multi-platform digests.
 To start it, extract Evidence, enter its root directory, and run `./start-grafana.sh`. It
-reports the restore phases while it starts Grafana, Loki, and the matching
-Prometheus-compatible metrics engine and imports the preserved data. It then
+reports the restore phases while it starts Grafana, mounts the writable Loki
+snapshot directly, and starts the matching Prometheus-compatible metrics engine.
+The launcher also supports JSONL import for legacy bundles. It then
 prints the dashboard URL and leaves the containers running in the background.
 Run `./stop-grafana.sh` to remove the containers. An interruption or failure
 during startup removes a partially started stack. Runtime files remain owned
