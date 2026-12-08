@@ -617,6 +617,7 @@
 | [INFRA-404](#infra-404) | Show Spring stale-record drops in experiment reports. | DONE |
 | [INFRA-405](#infra-405) | Compare four Spring Kafka listener processing models. | DONE |
 | [INFRA-406](#infra-406) | Resolve checkout image bases with Dockerfile platform flags. | DONE |
+| [INFRA-407](#infra-407) | Correct false dips in cAdvisor CPU and network rates on Grafana dashboards. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7760,3 +7761,14 @@ Move warm-up service executors to the demo fallback category.
 Give JIT its own category and move the remaining native groups to the fallback category in metrics and Actuator reports.
 Preserve group names used by autoscaling and detailed dashboards.
 Verified the Actuator JSON and Prometheus categories in demo tests and ran the dashboard, internal-lab, and AWS unit suites.
+
+<a id="infra-407"></a>
+### INFRA-407 - Correct cAdvisor rates in Grafana
+
+_Date: 2026-12-08_
+
+Average per-series cAdvisor instant rates over one minute before aggregation, skipping rate samples that cross a reset and dropping series after 45 seconds without data.
+On optilab run `20261208T074438Z`, recovered 1.123 application CPU cores, 5.247 MB/s of application-only receive traffic, and 1.429 optilab2 CPU cores at the three control points. Plateau medians stayed within 2% of the direct counter rates.
+Confirmed warm-up broker CPU and network dips on archived AWS counters, retained network deduplication by interface, and kept the throttling ratio after checking it against raw CFS period increments.
+Verified transitions, missing scrapes, resets, and pod replacement in Prometheus. Passed the shared bundle, internal-lab, and AWS unit suites and queried restored internal-lab and AWS Evidence Bundles through Grafana.
+Updated the optilab Grafana dashboard file. No new experiment was started.
