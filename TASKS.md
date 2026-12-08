@@ -613,6 +613,7 @@
 | [INFRA-401](#infra-401) | Build a native Loki snapshot for faster Evidence Bundle restore. | DONE |
 | [INFRA-402](#infra-402) | Fix AWS report topology and warm-up Kafka attribution. | DONE |
 | [INFRA-403](#infra-403) | Fix ordering checks for audit windows and flag violations in reports. | DONE |
+| [INFRA-404](#infra-404) | Show Spring stale-record drops in experiment reports. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7719,3 +7720,11 @@ Reproduced false window inversions on archived Spring records where the publish 
 Index publication cohorts before replaying terminal records in audit stream order, preserving partition and key checks.
 Use a disk-backed index with TTL and report progress across indexing and analysis.
 Verified the analyzer and report test suites and both archived Spring examples. The full archived run was not replayed.
+
+<a id="infra-404"></a>
+### INFRA-404 - Show Spring stale-record drops in experiment reports
+
+_Date: 2026-12-07_
+
+Recognize the Spring hardcoded expiry mode as freshness-first when a topic contract is inferred from its processing mode.
+Verified that the regenerated AWS shakedown report shows all 764 Spring telemetry drops recorded as `stale_age`.

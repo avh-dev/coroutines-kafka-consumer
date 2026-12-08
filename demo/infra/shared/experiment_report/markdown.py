@@ -833,7 +833,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             for config in target.configuration.get("topics", [])
             if config.get("kafka_topic") == topic
         ), "")
-        if str(mode).startswith("FRESHNESS_FIRST_"):
+        if mode == "HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED" or str(mode).startswith("FRESHNESS_FIRST_"):
             return {"semantics": "freshness_first"}
         ordering = {
             "AT_LEAST_ONCE_KEY_ORDERING": "per_key",
