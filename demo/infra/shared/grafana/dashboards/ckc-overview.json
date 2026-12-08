@@ -3940,9 +3940,9 @@
             }
           },
           "targets": [
-            {"expr": "1000 * (sum(rate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[$__rate_interval])))", "legendFormat": "Application", "refId": "A"},
-            {"expr": "1000 * (sum(rate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}[$__rate_interval])))", "legendFormat": "Warmup Kafka", "refId": "B"},
-            {"expr": "1000 * ((sum(rate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[$__rate_interval])) + sum(rate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}[$__rate_interval]))) or ((sum(rate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[$__rate_interval])) and on() max(last_over_time(up{job=\"ckc-warmup-kafka-state\"}[30s]) == 1)) unless on() count(last_over_time(kube_pod_created{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\"}[30s]))))", "legendFormat": "Total", "refId": "C"}
+            {"expr": "1000 * (sum((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}) < 45))))", "legendFormat": "Application", "refId": "A"},
+            {"expr": "1000 * (sum((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}) < 45))))", "legendFormat": "Warmup Kafka", "refId": "B"},
+            {"expr": "1000 * ((sum((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}) < 45))) + sum((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}) < 45)))) or ((sum((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}) < 45))) and on() max(last_over_time(up{job=\"ckc-warmup-kafka-state\"}[30s]) == 1)) unless on() count(last_over_time(kube_pod_created{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\"}[30s]))))", "legendFormat": "Total", "refId": "C"}
           ],
           "description": "CPU usage of the selected application pods and the dedicated warmup broker. A known absent broker contributes zero to the total.",
           "title": "Application and Warmup Kafka CPU — Total",
@@ -4238,7 +4238,7 @@
                 "uid": "prometheus"
               },
               "editorMode": "code",
-              "expr": "1000 * sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[$__rate_interval]))",
+              "expr": "1000 * sum by (pod) ((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}) < 45)))",
               "legendFormat": "{{pod}}",
               "range": true,
               "refId": "A"
@@ -4376,7 +4376,7 @@
                 "uid": "prometheus"
               },
               "editorMode": "code",
-              "expr": "1000 * avg by () (sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[$__rate_interval])))",
+              "expr": "1000 * avg by () (sum by (pod) ((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=\"ckc-perf\", container=\"demo\", pod=~\"$pod\"}) < 45))))",
               "legendFormat": "cAdvisor · average CPU per pod",
               "range": true,
               "refId": "A"
@@ -4525,9 +4525,9 @@
           "id": 150,
           "options": {"legend": {"calcs": ["lastNotNull", "mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
           "targets": [
-            {"expr": "sum(rate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\", container=\"demo\", pod=~\"$pod\"}[$__rate_interval]))", "legendFormat": "application", "refId": "A"},
-            {"expr": "sum(rate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-loadtest\", container=\"load-test\", pod=~\"ckc-load-test-.+\"}[$__rate_interval]))", "legendFormat": "load generator", "refId": "B"},
-            {"expr": "sum(rate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\", container=\"demo-stubs\", pod=~\"ckc-demo-stubs-.+\"}[$__rate_interval]))", "legendFormat": "stubs", "refId": "C"}
+            {"expr": "sum((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\", container=\"demo\", pod=~\"$pod\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\", container=\"demo\", pod=~\"$pod\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\", container=\"demo\", pod=~\"$pod\"}) < 45)))", "legendFormat": "application", "refId": "A"},
+            {"expr": "sum((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-loadtest\", container=\"load-test\", pod=~\"ckc-load-test-.+\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-loadtest\", container=\"load-test\", pod=~\"ckc-load-test-.+\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-loadtest\", container=\"load-test\", pod=~\"ckc-load-test-.+\"}) < 45)))", "legendFormat": "load generator", "refId": "B"},
+            {"expr": "sum((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\", container=\"demo-stubs\", pod=~\"ckc-demo-stubs-.+\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\", container=\"demo-stubs\", pod=~\"ckc-demo-stubs-.+\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\", container=\"demo-stubs\", pod=~\"ckc-demo-stubs-.+\"}) < 45)))", "legendFormat": "stubs", "refId": "C"}
           ],
           "title": "Workload CPU by Component",
           "type": "timeseries"
@@ -4555,10 +4555,10 @@
           "id": 152,
           "options": {"legend": {"calcs": ["lastNotNull", "mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
           "targets": [
-            {"expr": "sum(rate(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-.+\"}[$__rate_interval]))", "legendFormat": "application receive", "refId": "A"},
-            {"expr": "sum(rate(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-.+\"}[$__rate_interval]))", "legendFormat": "application transmit", "refId": "B"},
-            {"expr": "sum(rate(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-loadtest\", pod=~\"ckc-load-test-.+\"}[$__rate_interval]))", "legendFormat": "load generator transmit", "refId": "C"},
-            {"expr": "sum(rate(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-stubs-.+\"}[$__rate_interval]))", "legendFormat": "stubs receive", "refId": "D"}
+            {"expr": "sum((avg_over_time((irate(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-.+\"}[1m]) and (idelta(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-.+\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-.+\"}) < 45)))", "legendFormat": "application receive", "refId": "A"},
+            {"expr": "sum((avg_over_time((irate(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-.+\"}[1m]) and (idelta(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-.+\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-.+\"}) < 45)))", "legendFormat": "application transmit", "refId": "B"},
+            {"expr": "sum((avg_over_time((irate(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-loadtest\", pod=~\"ckc-load-test-.+\"}[1m]) and (idelta(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-loadtest\", pod=~\"ckc-load-test-.+\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-loadtest\", pod=~\"ckc-load-test-.+\"}) < 45)))", "legendFormat": "load generator transmit", "refId": "C"},
+            {"expr": "sum((avg_over_time((irate(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-stubs-.+\"}[1m]) and (idelta(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-stubs-.+\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\", pod=~\"ckc-demo-stubs-.+\"}) < 45)))", "legendFormat": "stubs receive", "refId": "D"}
           ],
           "title": "Workload Network by Component",
           "type": "timeseries"
@@ -4596,7 +4596,7 @@
           "id": 172,
           "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
           "targets": [
-            {"expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}[$__rate_interval]))", "legendFormat": "{{pod}} usage", "refId": "A"},
+            {"expr": "sum by (pod) ((avg_over_time((irate(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}[1m]) and (idelta(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\"}) < 45)))", "legendFormat": "{{pod}} usage", "refId": "A"},
             {"expr": "max by (pod) (last_over_time(kube_pod_container_resource_requests{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\",resource=\"cpu\",unit=\"core\"}[30s]))", "legendFormat": "{{pod}} request", "refId": "B"},
             {"expr": "max by (pod) (last_over_time(kube_pod_container_resource_limits{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",container=\"kafka\",resource=\"cpu\",unit=\"core\"}[30s]))", "legendFormat": "{{pod}} limit", "refId": "C"}
           ],
@@ -4639,8 +4639,8 @@
           "id": 175,
           "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
           "targets": [
-            {"expr": "sum by (pod) (max by (pod, interface) (rate(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",interface!=\"lo\"}[$__rate_interval])))", "legendFormat": "{{pod}} RX", "refId": "A"},
-            {"expr": "sum by (pod) (max by (pod, interface) (rate(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",interface!=\"lo\"}[$__rate_interval])))", "legendFormat": "{{pod}} TX", "refId": "B"}
+            {"expr": "sum by (pod) (max by (pod, interface) ((avg_over_time((irate(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",interface!=\"lo\"}[1m]) and (idelta(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",interface!=\"lo\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_network_receive_bytes_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",interface!=\"lo\"}) < 45))))", "legendFormat": "{{pod}} RX", "refId": "A"},
+            {"expr": "sum by (pod) (max by (pod, interface) ((avg_over_time((irate(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",interface!=\"lo\"}[1m]) and (idelta(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",interface!=\"lo\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_network_transmit_bytes_total{namespace=~\"ckc-perf|ckc-app\",pod=~\"ckc-warmup-kafka-[a-z0-9]+-[a-z0-9]+\",interface!=\"lo\"}) < 45))))", "legendFormat": "{{pod}} TX", "refId": "B"}
           ],
           "title": "Broker Network RX / TX",
           "type": "timeseries"
@@ -4688,7 +4688,7 @@
           "id": 166,
           "options": {"legend": {"calcs": ["lastNotNull", "mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
           "targets": [
-            {"expr": "100 * rate(container_cpu_usage_seconds_total{job=\"kubernetes-cadvisor\", id=\"/\", cpu=\"total\"}[$__rate_interval]) / on (node) machine_cpu_cores{job=\"kubernetes-cadvisor\"}", "legendFormat": "{{node}}", "refId": "A"}
+            {"expr": "100 * (avg_over_time((irate(container_cpu_usage_seconds_total{job=\"kubernetes-cadvisor\", id=\"/\", cpu=\"total\"}[1m]) and (idelta(container_cpu_usage_seconds_total{job=\"kubernetes-cadvisor\", id=\"/\", cpu=\"total\"}[1m]) >= 0))[1m:15s]) and (time() - timestamp(container_cpu_usage_seconds_total{job=\"kubernetes-cadvisor\", id=\"/\", cpu=\"total\"}) < 45)) / on (node) machine_cpu_cores{job=\"kubernetes-cadvisor\"}", "legendFormat": "{{node}}", "refId": "A"}
           ],
           "title": "Node CPU Utilization",
           "type": "timeseries"

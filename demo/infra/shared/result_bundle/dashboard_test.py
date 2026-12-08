@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -248,14 +249,14 @@ class DashboardTest(unittest.TestCase):
 
         combined_cpu = panels["Application and Warmup Kafka CPU — Total"]["targets"]
         self.assertEqual(["Application", "Warmup Kafka", "Total"], [target["legendFormat"] for target in combined_cpu])
-        self.assertIn("sum(rate(container_cpu_usage_seconds_total", combined_cpu[0]["expr"])
+        self.assertIn("sum((avg_over_time((irate(container_cpu_usage_seconds_total", combined_cpu[0]["expr"])
         self.assertIn('container="kafka"', combined_cpu[1]["expr"])
         self.assertIn("kube_pod_created", combined_cpu[2]["expr"])
         warmup = next(panel for panel in dashboard["panels"] if panel["title"] == "Warmup Kafka")
         self.assertEqual(6, len(warmup["panels"]))
         cpu_by_pod = panels["Application CPU — Container vs Thread Stats by Pod"]
         self.assertIn(
-            "sum by (pod) (rate(container_cpu_usage_seconds_total",
+            "sum by (pod) ((avg_over_time((irate(container_cpu_usage_seconds_total",
             cpu_by_pod["targets"][0]["expr"],
         )
         self.assertIn("thread_stats_cpu_seconds_total", cpu_by_pod["targets"][1]["expr"])
@@ -280,6 +281,7 @@ class DashboardTest(unittest.TestCase):
             cpu["targets"][0]["expr"],
         )
         self.assertIn('machine_cpu_cores{job="kubernetes-cadvisor"}', cpu["targets"][0]["expr"])
+        self.assertIn('/ on (node) machine_cpu_cores', cpu["targets"][0]["expr"])
         memory = panels["Node Memory Utilization"]
         self.assertIn('container_memory_working_set_bytes{job="kubernetes-cadvisor", id="/"}', memory["targets"][0]["expr"])
         self.assertIn('machine_memory_bytes{job="kubernetes-cadvisor"}', memory["targets"][0]["expr"])
@@ -386,6 +388,41 @@ class DashboardTest(unittest.TestCase):
             self.assertIn("ckc-demo", expressions)
             self.assertIn("ckc-load-test", expressions)
             self.assertIn("ckc-demo-stubs", expressions)
+
+    def test_dashboard_smooths_cadvisor_rates_before_aggregation(self) -> None:
+        source = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
+        dashboard = json.loads(source.read_text(encoding="utf-8"))
+        panels = {panel["title"]: panel for row in dashboard["panels"] for panel in row.get("panels", [])}
+        smoothed_rate = re.compile(
+            r"avg_over_time\(\(irate\((?P<counter>container_\w+_total\{[^}]+\})\[1m\]\)"
+            r" and \(idelta\((?P=counter)\[1m\]\) >= 0\)\)\[1m:15s\]\)"
+            r" and \(time\(\) - timestamp\((?P=counter)\) < 45\)"
+        )
+        cases = {
+            "Application and Warmup Kafka CPU — Total": [1, 1, 3],
+            "Application CPU — Container vs Thread Stats by Pod": [1, 0, 0],
+            "Application CPU Average — cAdvisor vs Thread Stats": [1, 0, 0, 0],
+            "Workload CPU by Component": [1, 1, 1],
+            "Workload Network by Component": [1, 1, 1, 1],
+            "Node CPU Utilization": [1],
+            "Node CPU Utilization by Core": [0],
+            "Broker CPU Usage and Capacity": [1, 0, 0],
+            "Broker Network RX / TX": [1, 1],
+            "Broker CPU Throttling": [0],
+        }
+        for title, expected in cases.items():
+            with self.subTest(panel=title):
+                queries = [target["expr"] for target in panels[title]["targets"]]
+                self.assertEqual(expected, [len(smoothed_rate.findall(query)) for query in queries])
+
+        per_pod_cpu = panels["Application CPU Average — cAdvisor vs Thread Stats"]["targets"][0]["expr"]
+        self.assertIn("avg by () (sum by (pod)", per_pod_cpu)
+        for target in panels["Broker Network RX / TX"]["targets"]:
+            self.assertIn("sum by (pod) (max by (pod, interface)", target["expr"])
+            self.assertIn('interface!="lo"', target["expr"])
+        throttling = panels["Broker CPU Throttling"]["targets"][0]["expr"]
+        self.assertIn("sum by (pod) (rate(container_cpu_cfs_throttled_periods_total", throttling)
+        self.assertIn(" / sum by (pod) (rate(container_cpu_cfs_periods_total", throttling)
 
     def test_dashboard_aggregates_offset_trackers_and_exposes_commit_metadata(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
@@ -656,6 +693,17 @@ class DashboardTest(unittest.TestCase):
                 self.assertEqual(has_msk, "MSK CloudWatch Time Lag" in content)
                 self.assertEqual(has_msk, "AWS Managed Dependencies" in content)
                 self.assertIn(namespace, decoded_content)
+                options = environment_dashboard_options(environment, kafka_mode)
+                restored = root / f"{environment}-{kafka_mode}-restore.json"
+                patch_dashboard(source, restored, title="Experiment", markdown="", start=None, end=None, **options)
+                for path in (target, restored):
+                    dashboard = json.loads(path.read_text(encoding="utf-8"))
+                    rows = {panel["title"]: panel for panel in dashboard["panels"]}
+                    panels = {panel["title"]: panel for panel in rows["Application Resources"]["panels"]}
+                    query = panels["Application CPU — Container vs Thread Stats by Pod"]["targets"][0]["expr"]
+                    self.assertIn(f'irate(container_cpu_usage_seconds_total{{{namespace}', query)
+                    self.assertIn(f'timestamp(container_cpu_usage_seconds_total{{{namespace}', query)
+                    self.assertEqual(has_host_rows, "Kubernetes Nodes" in rows)
 
     def test_uses_latest_aws_lab_context_for_live_dashboard_mode(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
