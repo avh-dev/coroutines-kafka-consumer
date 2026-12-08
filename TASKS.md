@@ -228,6 +228,7 @@
 | [DEMO-114](#demo-114) | Accept root-path stub URLs in pod-aware Armeria routing. | DONE |
 | [DEMO-115](#demo-115) | Pass the demo warm-up in-flight delegation limit to the shared context. | DONE |
 | [DEMO-116](#demo-116) | Enable traffic warm-up in the Spring Boot demo profile. | DONE |
+| [DEMO-117](#demo-117) | Simplify application Thread Stats categories. | DONE |
 | [INFRA-1](#infra-1) | Add AWS runner and load-lab scaffolding for reproducible cloud load and resiliency testing.                                                                                                          | DONE |
 | [INFRA-2](#infra-2) | Restructure AWS and shared observability assets, update local environment wiring, and align packaging scripts for demo services.                                                                    | DONE |
 | [INFRA-3](#infra-3) | Split lab lifecycle from test-run orchestration, move app/stubs deployment to Helm profiles, add MSK-backed minimal lab profile, and switch the AWS runner to a public-subnet SSM-only setup without NAT. | DONE |
@@ -7749,3 +7750,13 @@ _Date: 2026-12-08_
 Recognize platform flags while pinning Dockerfile base images for the checkout lab.
 Keep the warm-up broker's build platform and stage references intact.
 Verified the fix against the warm-up Dockerfile and ran the internal-lab unit suite.
+
+<a id="demo-117"></a>
+### DEMO-117 - Simplify application Thread Stats categories
+
+_Date: 2026-12-08_
+
+Move warm-up service executors to the demo fallback category.
+Give JIT its own category and move the remaining native groups to the fallback category in metrics and Actuator reports.
+Preserve group names used by autoscaling and detailed dashboards.
+Verified the Actuator JSON and Prometheus categories in demo tests and ran the dashboard, internal-lab, and AWS unit suites.

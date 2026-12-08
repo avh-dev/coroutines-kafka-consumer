@@ -58,11 +58,6 @@ thread-stats:
         - name: confluent-parallel-worker
           rules:
             - { type: prefix, value: pc-reactor-worker- }
-    - name: warmup-protocol
-      groups:
-        - name: service-executor
-          rules:
-            - { type: prefix, value: ckc-warmup- }
     - name: kafka
       groups:
         - name: ckc-poll
@@ -100,6 +95,9 @@ thread-stats:
             - { type: prefix, value: logback-appender-AUDIT_TCP- }
     - name: other
       groups:
+        - name: service-executor
+          rules:
+            - { type: prefix, value: ckc-warmup- }
         - name: main
           rules:
             - { type: exact, value: main }
