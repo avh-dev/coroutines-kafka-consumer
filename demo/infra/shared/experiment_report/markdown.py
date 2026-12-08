@@ -424,19 +424,34 @@ def provenance_block(report: ExperimentReport) -> list[str]:
         return []
     branch = f" ({escaped(revision['branch'])})" if revision.get("branch") else ""
     lines = ["### Run provenance", "", f"Experiment commit `{revision['sha'][:12]}`{branch}", ""]
+    targets_by_images: dict[tuple[tuple[str, str, str, tuple[str, ...]], ...], list[str]] = {}
     for target in report.targets:
-        images = [image for image in target.provenance.get("images", []) if image.get("build")]
+        images = []
+        for image in target.provenance.get("images", []):
+            build = image.get("build")
+            if not build:
+                continue
+            image_ids = tuple(sorted({
+                container["image_id"].rsplit("@", 1)[-1].removeprefix("containerd://")
+                for container in image["containers"]
+            }))
+            images.append((image["service"], build["sha"], build["digest"], image_ids))
+        targets_by_images.setdefault(tuple(sorted(images)), []).append(target.name)
+
+    for images, target_names in targets_by_images.items():
+        target_label = ", ".join(escaped(name) for name in target_names)
         if not images:
-            lines.extend([f"- **{escaped(target.name)}**. No workload image identities were recorded.", ""])
+            lines.extend([f"- **{target_label}**. No workload image identities were recorded.", ""])
             continue
-        lines.extend([f"**{escaped(target.name)}**", "", "| Lab image | Build commit | Published digest | Kubernetes image ID |",
-                      "| --- | --- | --- | --- |"])
-        for image in images:
-            build = image["build"]
-            ids = sorted({container["image_id"].rsplit("@", 1)[-1].removeprefix("containerd://")
-                          for container in image["containers"]})
-            observed = ", ".join(f"`{escaped(value[:19])}`" for value in ids)
-            lines.append(f"| {escaped(image['service'])} | `{build['sha'][:12]}` | `{build['digest'][:19]}` | {observed} |")
+        if len(target_names) == 1 or len(targets_by_images) > 1:
+            lines.extend([f"**{target_label}**", ""])
+        lines.extend([
+            "| Lab image | Build commit | Published digest | Kubernetes image ID |",
+            "| --- | --- | --- | --- |",
+        ])
+        for service, build_sha, digest, image_ids in images:
+            observed = ", ".join(f"`{escaped(image_id[:19])}`" for image_id in image_ids)
+            lines.append(f"| {escaped(service)} | `{build_sha[:12]}` | `{digest[:19]}` | {observed} |")
         lines.append("")
     return lines
 

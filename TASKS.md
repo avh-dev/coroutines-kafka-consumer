@@ -620,6 +620,7 @@
 | [INFRA-407](#infra-407) | Correct false dips in cAdvisor CPU and network rates on Grafana dashboards. | DONE |
 | [INFRA-408](#infra-408) | Simplify the Grafana experiment overview and expose application autoscaling signals and targets. | DONE |
 | [INFRA-409](#infra-409) | Prevent false gaps in AWS Grafana cAdvisor metrics and evidence bundles. | DONE |
+| [INFRA-410](#infra-410) | Consolidate identical workload image provenance in experiment reports. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7794,3 +7795,13 @@ Apply the validated cAdvisor sample lookback to AWS live dashboards and evidence
 Use explicit 45-second selectors for cAdvisor counter freshness, memory gauges, and fallback replica counts.
 Preserve Kubernetes replica counts and internal-lab queries.
 Verify the generated dashboard against preserved AWS MSK experiment metrics.
+
+<a id="infra-410"></a>
+### INFRA-410 - Consolidate workload image provenance in experiment reports
+
+_Date: 2026-12-08_
+
+Share one Markdown table across targets with identical workload image identities.
+Keep differing and missing identities visible for the affected targets.
+Re-rendered the archived Spring Kafka comparison on optilab and verified that four identical tables became one.
+Passed 292 internal-lab, 107 AWS, and 11 shared report tests.

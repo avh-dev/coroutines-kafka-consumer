@@ -34,6 +34,7 @@ from experiment_report.markdown import (  # noqa: E402
     adaptive_freshness_thresholds,
     e2e_compliance_cells,
     freshness_count_over,
+    provenance_block,
     render_markdown,
 )
 from experiment_report.model import ExperimentReport, LatencySlaResult  # noqa: E402
@@ -1418,6 +1419,46 @@ class ExperimentReportTest(unittest.TestCase):
             "max_replicas": 6,
         }
         self.assertIn("HPA 2–6 pods", svg_renderer.environment_topology_svg(report))
+
+    def test_run_provenance_groups_targets_by_workload_image_identities(self) -> None:
+        image_id = "sha256:" + "e" * 64
+        image = {
+            "service": "demo",
+            "build": {"sha": "a" * 40, "digest": "sha256:" + "d" * 64},
+            "containers": [{"pod": "demo-1", "image_id": image_id}],
+        }
+        stubs = {**image, "service": "demo-stubs"}
+        same_image = {
+            **image,
+            "containers": [
+                {"pod": "demo-2", "image_id": f"registry/demo@{image_id}"},
+                {"pod": "demo-3", "image_id": f"containerd://{image_id}"},
+            ],
+        }
+        report = SimpleNamespace(
+            provenance={"revision": {"sha": "b" * 40}},
+            targets=[
+                SimpleNamespace(name="target-a", provenance={"images": [image, stubs]}),
+                SimpleNamespace(name="target-b", provenance={"images": [stubs, same_image]}),
+            ],
+        )
+        table_header = "| Lab image | Build commit | Published digest | Kubernetes image ID |"
+        lines = provenance_block(report)
+        self.assertEqual(1, lines.count(table_header))
+        self.assertEqual(1, sum(line.startswith("| demo |") for line in lines))
+        self.assertNotIn("**target-a, target-b**", lines)
+
+        # Compare the full image IDs even when their displayed prefixes match.
+        changed_image = {**image, "containers": [{"image_id": image_id[:-1] + "f"}]}
+        report.targets.extend([
+            SimpleNamespace(name="target-c", provenance={"images": [changed_image, stubs]}),
+            SimpleNamespace(name="target-d", provenance={}),
+        ])
+        lines = provenance_block(report)
+        self.assertEqual(2, lines.count(table_header))
+        self.assertIn("**target-a, target-b**", lines)
+        self.assertIn("**target-c**", lines)
+        self.assertIn("- **target-d**. No workload image identities were recorded.", lines)
 
     def test_analyze_and_render_passed_report(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
