@@ -36,17 +36,20 @@ class DashboardTest(unittest.TestCase):
                 "Consumer Network Throughput by Traffic Type",
                 "Consumer Network Packets",
                 "Consumer Network Packets by Traffic Type",
-                "Consumer Network Bytes per Message / Request",
             },
             consumer_titles,
         )
         self.assertTrue(all(panel["gridPos"]["w"] == 12 for panel in [*consumer["panels"], *producer["panels"]]))
         self.assertTrue(all('role="consumer"' in expression for expression in consumer_expressions))
         self.assertTrue(any("ckc_client_network_packets_total" in expression for expression in consumer_expressions))
-        self.assertTrue(any("ckc_demo_model_call_duration_seconds_count" in expression for expression in consumer_expressions))
-        self.assertTrue(any("lettuce_command_completion_seconds_count" in expression for expression in consumer_expressions))
-        self.assertTrue(any("kafka_topic_partition_current_offset" in expression for expression in consumer_expressions))
-        self.assertTrue(any("demo_ckc_record_dropped_total" in expression for expression in consumer_expressions))
+        for panel in consumer["panels"]:
+            expression = panel["targets"][0]["expr"]
+            if panel["title"].endswith("by Traffic Type"):
+                self.assertIn("sum by (service)", expression)
+                self.assertNotIn("direction", expression)
+                self.assertNotIn("pod_grouping", expression)
+            else:
+                self.assertIn("sum by (service, direction, ${pod_grouping})", expression)
 
         producer_expressions = [target["expr"] for panel in producer["panels"] for target in panel["targets"]]
         self.assertEqual(
@@ -59,6 +62,8 @@ class DashboardTest(unittest.TestCase):
         )
         self.assertTrue(all('service="kafka"' in expression and 'role="producer"' in expression for expression in producer_expressions))
         self.assertTrue(any("ckc_load_test_producer_records_acked_total" in expression for expression in producer_expressions))
+        self.assertTrue(all(expression.startswith("sum(rate(") for expression in producer_expressions[:2]))
+        self.assertTrue(all("pod" not in expression for expression in producer_expressions))
 
     def test_total_message_throughput_always_overlays_application_pods(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
@@ -107,33 +112,36 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(any("pc_inflight_records" in expression for expression in expressions))
         self.assertTrue(any("pc_offsets_encoding_usage_total" in expression for expression in expressions))
 
-    def test_dashboard_contains_native_kafka_consumer_client_metrics(self) -> None:
+    def test_overview_and_collapsed_row_positions(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
         dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
-        rows = [panel for panel in dashboard["panels"] if panel.get("title") == "Kafka Consumer Client Runtime"]
+        panels = dashboard["panels"]
+        by_title = {panel["title"]: panel for panel in panels}
+        self.assertNotIn("Profile Timeline", by_title)
+        self.assertNotIn("Kafka Consumer Client Runtime", by_title)
+        self.assertEqual(["Run Overview", "Total Message Throughput", "End-to-End Latency P99"],
+                         [panel["title"] for panel in panels[:3]])
+        latency_targets = panels[2]["targets"]
+        self.assertEqual(3, len(latency_targets))
+        for target, topic in zip(latency_targets, ("order", "batch", "cauldron"), strict=True):
+            self.assertIn(f'consumer_id=~"{topic}[-_]events"', target["expr"])
+            self.assertIn("histogram_quantile(0.99, sum by (le)", target["expr"])
+            self.assertNotIn("pod", target["expr"])
+        rows = [panel for panel in panels if panel["type"] == "row"]
+        row_positions = [row["gridPos"]["y"] for row in rows]
+        self.assertEqual(sorted(set(row_positions)), row_positions)
+        for row in rows[1:]:
+            self.assertEqual(row["gridPos"]["y"] + 1, min(p["gridPos"]["y"] for p in row["panels"]))
 
-        self.assertEqual(1, len(rows))
-        self.assertEqual(12, len(rows[0]["panels"]))
-        expressions = [
-            target["expr"]
-            for panel in rows[0]["panels"]
-            for target in panel.get("targets", [])
-        ]
-        self.assertTrue(all('pod=~"$pod"' in expression for expression in expressions))
-        self.assertTrue(any("kafka_consumer_last_poll_seconds_ago" in expression for expression in expressions))
-        self.assertTrue(any("kafka_consumer_coordinator_commit_latency_max" in expression for expression in expressions))
-        self.assertTrue(any("kafka_consumer_fetch_manager_records_lag_max" in expression for expression in expressions))
-        self.assertTrue(any("kafka_consumer_coordinator_rebalance_latency_max" in expression for expression in expressions))
-
-        panels = {panel["title"]: panel for panel in rows[0]["panels"]}
-        assignments = panels["Kafka Consumer Assigned Partitions"]
-        self.assertEqual(2, len(assignments["targets"]))
-        self.assertIn("sum by (consumer_id, pod)", assignments["targets"][0]["expr"])
-        self.assertIn("sum by (pod)", assignments["targets"][1]["expr"])
-        self.assertEqual(
-            "ms",
-            panels["Kafka Consumer Rebalance Latency"]["fieldConfig"]["defaults"]["unit"],
-        )
+    def test_cauldron_metrics_combine_warmup_and_main_topics(self) -> None:
+        dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
+        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        row = next(panel for panel in dashboard["panels"] if panel["title"] == "Cauldron Events")
+        for panel in row["panels"]:
+            for target in panel["targets"]:
+                self.assertNotIn("topic", target["expr"])
+                self.assertNotIn("{{topic}}", target["legendFormat"])
+                self.assertIn("${pod_grouping}", target["expr"])
 
     def test_dashboard_keeps_record_drops_out_of_ckc_runtime(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
@@ -247,21 +255,35 @@ class DashboardTest(unittest.TestCase):
         row = next(panel for panel in dashboard["panels"] if panel.get("title") == "Application Resources")
         panels = {panel["title"]: panel for panel in row["panels"]}
 
-        combined_cpu = panels["Application and Warmup Kafka CPU — Total"]["targets"]
-        self.assertEqual(["Application", "Warmup Kafka", "Total"], [target["legendFormat"] for target in combined_cpu])
-        self.assertIn("sum((avg_over_time((irate(container_cpu_usage_seconds_total", combined_cpu[0]["expr"])
-        self.assertIn('container="kafka"', combined_cpu[1]["expr"])
-        self.assertIn("kube_pod_created", combined_cpu[2]["expr"])
+        cpu = panels["Application CPU"]["targets"]
+        self.assertEqual(1, len(cpu))
+        self.assertIn("sum by (${pod_grouping})", cpu[0]["expr"])
+        self.assertNotIn("warmup", cpu[0]["expr"])
         warmup = next(panel for panel in dashboard["panels"] if panel["title"] == "Warmup Kafka")
         self.assertEqual(6, len(warmup["panels"]))
-        cpu_by_pod = panels["Application CPU — Container vs Thread Stats by Pod"]
-        self.assertIn(
-            "sum by (pod) ((avg_over_time((irate(container_cpu_usage_seconds_total",
-            cpu_by_pod["targets"][0]["expr"],
+        self.assertNotIn("Application CPU — Container vs Thread Stats by Pod", panels)
+        comparison = panels["Application CPU and Autoscaling"]
+        targets = {target["refId"]: target["expr"] for target in comparison["targets"]}
+        self.assertIn("kube_deployment_status_replicas", targets["A"])
+        self.assertIn("kube_horizontalpodautoscaler_spec_target_metric", targets["B"])
+        self.assertIn('metric_name=~"cpu", metric_target_type="utilization"', targets["B"])
+        self.assertIn("kube_pod_container_resource_requests", targets["B"])
+        for actual, threshold, kind in (("C", "D", "average"), ("E", "F", "value")):
+            self.assertIn("kube_horizontalpodautoscaler_status_target_metric", targets[actual])
+            self.assertIn("kube_horizontalpodautoscaler_spec_target_metric", targets[threshold])
+            for ref in (actual, threshold):
+                self.assertIn(f'metric_name=~"s[0-9]+-prometheus", metric_target_type="{kind}"', targets[ref])
+                self.assertIn('scaletargetref_kind="Deployment"', targets[ref])
+        self.assertEqual(
+            {"kube_horizontalpodautoscaler_info", "kube_horizontalpodautoscaler_spec_target_metric",
+             "kube_horizontalpodautoscaler_status_target_metric", "kube_deployment_status_replicas"},
+            {metric for metric in metric_names_from_dashboard(dashboard_path.parent)
+             if metric.startswith(("kube_horizontalpodautoscaler_", "kube_deployment_"))},
         )
-        self.assertIn("thread_stats_cpu_seconds_total", cpu_by_pod["targets"][1]["expr"])
-        self.assertIn('group!="native-jit"', cpu_by_pod["targets"][2]["expr"])
-        self.assertEqual(["min", "mean", "max", "lastNotNull"], cpu_by_pod["options"]["legend"]["calcs"])
+        self.assertIn("kube_deployment_status_replicas", targets["G"])
+        replicas_override = comparison["fieldConfig"]["overrides"][-1]
+        self.assertEqual({"id": "byFrameRefID", "options": "G"}, replicas_override["matcher"])
+        self.assertIn({"id": "custom.axisPlacement", "value": "right"}, replicas_override["properties"])
         self.assertIn("sum(container_memory_working_set_bytes", panels["Application Container Working Set — Total"]["targets"][0]["expr"])
         self.assertIn("avg(container_memory_working_set_bytes", panels["Application Container Working Set — Average per Pod"]["targets"][0]["expr"])
         for title, panel in panels.items():
@@ -399,9 +421,8 @@ class DashboardTest(unittest.TestCase):
             r" and \(time\(\) - timestamp\((?P=counter)\) < 45\)"
         )
         cases = {
-            "Application and Warmup Kafka CPU — Total": [1, 1, 3],
-            "Application CPU — Container vs Thread Stats by Pod": [1, 0, 0],
-            "Application CPU Average — cAdvisor vs Thread Stats": [1, 0, 0, 0],
+            "Application CPU": [1],
+            "Application CPU and Autoscaling": [1, 0, 0, 0, 0, 0, 0],
             "Workload CPU by Component": [1, 1, 1],
             "Workload Network by Component": [1, 1, 1, 1],
             "Node CPU Utilization": [1],
@@ -415,8 +436,6 @@ class DashboardTest(unittest.TestCase):
                 queries = [target["expr"] for target in panels[title]["targets"]]
                 self.assertEqual(expected, [len(smoothed_rate.findall(query)) for query in queries])
 
-        per_pod_cpu = panels["Application CPU Average — cAdvisor vs Thread Stats"]["targets"][0]["expr"]
-        self.assertIn("avg by () (sum by (pod)", per_pod_cpu)
         for target in panels["Broker Network RX / TX"]["targets"]:
             self.assertIn("sum by (pod) (max by (pod, interface)", target["expr"])
             self.assertIn('interface!="lo"', target["expr"])
@@ -700,9 +719,11 @@ class DashboardTest(unittest.TestCase):
                     dashboard = json.loads(path.read_text(encoding="utf-8"))
                     rows = {panel["title"]: panel for panel in dashboard["panels"]}
                     panels = {panel["title"]: panel for panel in rows["Application Resources"]["panels"]}
-                    query = panels["Application CPU — Container vs Thread Stats by Pod"]["targets"][0]["expr"]
+                    query = panels["Application CPU"]["targets"][0]["expr"]
                     self.assertIn(f'irate(container_cpu_usage_seconds_total{{{namespace}', query)
                     self.assertIn(f'timestamp(container_cpu_usage_seconds_total{{{namespace}', query)
+                    targets = panels["Application CPU and Autoscaling"]["targets"]
+                    self.assertTrue(all(namespace in target["expr"] for target in targets))
                     self.assertEqual(has_host_rows, "Kubernetes Nodes" in rows)
 
     def test_uses_latest_aws_lab_context_for_live_dashboard_mode(self) -> None:

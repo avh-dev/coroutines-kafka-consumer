@@ -13,6 +13,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -50,9 +56,9 @@ spec:
           image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.15.0
           args:
             - --namespaces=ckc-perf
-            - --resources=pods
+            - --resources=pods,deployments,horizontalpodautoscalers
             - --metric-labels-allowlist=pods=[ckc_run_id]
-            - --metric-allowlist=kube_pod_labels,kube_pod_created,kube_pod_container_resource_requests,kube_pod_container_resource_limits,kube_pod_status_ready,kube_pod_container_status_restarts_total
+            - --metric-allowlist=kube_pod_labels,kube_pod_created,kube_pod_container_resource_requests,kube_pod_container_resource_limits,kube_pod_status_ready,kube_pod_container_status_restarts_total,kube_deployment_status_replicas,kube_horizontalpodautoscaler_info,kube_horizontalpodautoscaler_spec_target_metric,kube_horizontalpodautoscaler_status_target_metric
           ports:
             - name: metrics
               containerPort: 8080
