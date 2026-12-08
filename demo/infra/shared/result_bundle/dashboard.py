@@ -22,6 +22,23 @@ AWS_ONLY_ROW_TITLES = {
     "AWS Managed Dependencies",
 }
 
+CADVISOR_WORKING_SET = r"container_memory_working_set_bytes\{[^}]+\}"
+CADVISOR_INSTANT_REPLICAS = re.compile(
+    rf"\((?P<metric>{CADVISOR_WORKING_SET}) and \(time\(\) - timestamp\((?P=metric)\) < 45\)\)"
+)
+CADVISOR_INSTANT_FRESHNESS = re.compile(
+    r"\(time\(\) - timestamp\((?P<metric>container_\w+_total\{[^}]+\})\) < 45\)"
+)
+CADVISOR_INSTANT_MEMORY = re.compile(rf"^(?P<aggregation>sum|avg)\((?P<metric>{CADVISOR_WORKING_SET})\)$")
+
+
+def _aws_cadvisor_query(expression: str) -> str:
+    # VictoriaMetrics can omit an instant series between irregular cAdvisor samples
+    # even when the most recent sample is inside the dashboard's freshness window.
+    expression = CADVISOR_INSTANT_REPLICAS.sub(r"present_over_time(\g<metric>[45s])", expression)
+    expression = CADVISOR_INSTANT_FRESHNESS.sub(r"present_over_time(\g<metric>[45s])", expression)
+    return CADVISOR_INSTANT_MEMORY.sub(r"\g<aggregation>(last_over_time(\g<metric>[45s]))", expression)
+
 
 def load_json(path: Path) -> dict[str, Any]:
     value = json.loads(path.read_text(encoding="utf-8"))
@@ -102,14 +119,20 @@ def _filter_rows(panels: list[dict[str, Any]], excluded_row_titles: set[str]) ->
     ]
 
 
-def _filter_panels(panels: list[dict[str, Any]], excluded_panel_titles: set[str]) -> list[dict[str, Any]]:
+def _filter_panels(
+    panels: list[dict[str, Any]], excluded_panel_titles: set[str], *, aws_cadvisor_lookback: bool
+) -> list[dict[str, Any]]:
     filtered: list[dict[str, Any]] = []
     for panel in panels:
         if panel.get("type") != "row" and str(panel.get("title")) in excluded_panel_titles:
             continue
         children = panel.get("panels")
         if isinstance(children, list):
-            panel["panels"] = _filter_panels(children, excluded_panel_titles)
+            panel["panels"] = _filter_panels(children, excluded_panel_titles, aws_cadvisor_lookback=aws_cadvisor_lookback)
+        if aws_cadvisor_lookback:
+            for target in panel.get("targets", []):
+                if isinstance(target.get("expr"), str):
+                    target["expr"] = _aws_cadvisor_query(target["expr"])
         filtered.append(panel)
     return filtered
 
@@ -120,11 +143,12 @@ def _filter_dashboard(
     excluded_row_titles: Iterable[str],
     excluded_panel_titles: Iterable[str],
     substitutions: dict[str, str] | None,
+    aws_cadvisor_lookback: bool,
 ) -> dict[str, Any]:
     if substitutions:
         dashboard = _replace_strings(dashboard, substitutions)
     panels = _filter_rows(dashboard.get("panels", []), set(excluded_row_titles))
-    dashboard["panels"] = _filter_panels(panels, set(excluded_panel_titles))
+    dashboard["panels"] = _filter_panels(panels, set(excluded_panel_titles), aws_cadvisor_lookback=aws_cadvisor_lookback)
     return dashboard
 
 
@@ -144,6 +168,7 @@ def environment_dashboard_options(environment: str, kafka_mode: str | None) -> d
         "excluded_row_titles": excluded_rows,
         "excluded_panel_titles": excluded_panels,
         "substitutions": substitutions,
+        "aws_cadvisor_lookback": environment == "aws",
     }
 
 
@@ -155,12 +180,7 @@ def materialize_environment_dashboard(
     kafka_mode: str | None,
 ) -> dict[str, Any]:
     options = environment_dashboard_options(environment, kafka_mode)
-    dashboard = _filter_dashboard(
-        load_json(source),
-        excluded_row_titles=options["excluded_row_titles"],
-        excluded_panel_titles=options["excluded_panel_titles"],
-        substitutions=options["substitutions"],
-    )
+    dashboard = _filter_dashboard(load_json(source), **options)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(dashboard, indent=2) + "\n", encoding="utf-8")
     return {
@@ -189,12 +209,14 @@ def patch_dashboard(
     excluded_row_titles: Iterable[str] = (),
     excluded_panel_titles: Iterable[str] = (),
     substitutions: dict[str, str] | None = None,
+    aws_cadvisor_lookback: bool = False,
 ) -> dict[str, Any]:
     dashboard = _filter_dashboard(
         load_json(source),
         excluded_row_titles=excluded_row_titles,
         excluded_panel_titles=excluded_panel_titles,
         substitutions=substitutions,
+        aws_cadvisor_lookback=aws_cadvisor_lookback,
     )
     dashboard["uid"] = "ckc-experiment"
     dashboard["title"] = title

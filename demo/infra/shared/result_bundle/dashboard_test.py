@@ -11,12 +11,13 @@ from pathlib import Path
 from dashboard import (
     _latest_kafka_mode,
     environment_dashboard_options,
+    load_json,
     materialize_environment_dashboard,
     metric_names_from_dashboard,
     patch_dashboard,
     result_log_window,
 )
-from prepare import has_parallel_consumer_target
+from prepare import has_parallel_consumer_target, prepare
 from presentation import experiment_panel_markdown
 
 
@@ -721,10 +722,44 @@ class DashboardTest(unittest.TestCase):
                     panels = {panel["title"]: panel for panel in rows["Application Resources"]["panels"]}
                     query = panels["Application CPU"]["targets"][0]["expr"]
                     self.assertIn(f'irate(container_cpu_usage_seconds_total{{{namespace}', query)
-                    self.assertIn(f'timestamp(container_cpu_usage_seconds_total{{{namespace}', query)
+                    freshness = "present_over_time" if environment == "aws" else "timestamp"
+                    self.assertIn(f'{freshness}(container_cpu_usage_seconds_total{{{namespace}', query)
                     targets = panels["Application CPU and Autoscaling"]["targets"]
                     self.assertTrue(all(namespace in target["expr"] for target in targets))
+                    replicas = targets[-1]["expr"]
+                    self.assertIn("kube_deployment_status_replicas", replicas)
+                    self.assertIn(f'{freshness}(container_memory_working_set_bytes{{{namespace}', replicas)
+                    memory = panels["Application Container Working Set — Total"]["targets"][0]["expr"]
+                    network = panels["Workload Network by Component"]["targets"][-1]["expr"]
+                    broker = rows["Warmup Kafka"]["panels"][0]["targets"][0]["expr"]
+                    self.assertEqual(environment == "aws", "last_over_time(" in memory)
+                    self.assertIn(f'{freshness}(container_network_receive_bytes_total', network)
+                    self.assertIn(f'{freshness}(container_cpu_usage_seconds_total', broker)
                     self.assertEqual(has_host_rows, "Kubernetes Nodes" in rows)
+
+    def test_prepares_aws_bundle_from_an_archived_dashboard(self) -> None:
+        repo_root = Path(__file__).resolve().parents[4]
+        source = repo_root / "demo/infra/shared/grafana/dashboards/ckc-overview.json"
+        with tempfile.TemporaryDirectory() as directory:
+            result = Path(directory)
+            run = result / "runs" / "aws-run"
+            run.mkdir(parents=True)
+            (run / "run-metadata.json").write_text('{"run_id":"aws-run","kafka_mode":"msk"}')
+            (result / "summary.json").write_text('{"experiments":[{"experiment":"aws-run"}]}')
+            materialize_environment_dashboard(source, result / "live.json", environment="aws", kafka_mode="msk")
+            (result / "config").mkdir()
+            (result / "config/ckc-overview.json").write_bytes(source.read_bytes())
+            saved = load_json(result / "live.json")
+            prepare(result, repo_root, "aws")
+            dashboard = load_json(result / "config/ckc-experiment.json")
+            archived = {panel["title"]: panel for panel in saved["panels"]}
+            restored = {panel["title"]: panel for panel in dashboard["panels"]}
+            self.assertIn("AWS Managed Dependencies", restored)
+            saved_panels = archived["Application Resources"]["panels"]
+            restored_panels = restored["Application Resources"]["panels"]
+            for before, after in zip(saved_panels, restored_panels, strict=True):
+                self.assertEqual(before["targets"], after["targets"])
+            self.assertIn("[45s]", restored_panels[0]["targets"][0]["expr"])
 
     def test_uses_latest_aws_lab_context_for_live_dashboard_mode(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

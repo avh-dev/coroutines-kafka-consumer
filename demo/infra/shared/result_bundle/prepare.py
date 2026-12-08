@@ -160,10 +160,8 @@ def prepare(result_dir: Path, repo_root: Path, environment: str) -> None:
         source.write_text((repo_root / "demo/infra/shared/grafana/dashboards/ckc-overview.json").read_text(encoding="utf-8"), encoding="utf-8")
     kafka_mode = "msk" if any(metadata.get("kafka_mode") == "msk" for metadata in metadata_values) else None
     environment_options = environment_dashboard_options(environment, kafka_mode)
-    excluded_panels = set(environment_options["excluded_panel_titles"])
-    excluded_rows = set(environment_options["excluded_row_titles"])
     if not has_parallel_consumer_target(metadata_values):
-        excluded_rows.add("Confluent Parallel Consumer")
+        environment_options["excluded_row_titles"].add("Confluent Parallel Consumer")
     result = patch_dashboard(
         source,
         target,
@@ -171,9 +169,7 @@ def prepare(result_dir: Path, repo_root: Path, environment: str) -> None:
         markdown=markdown,
         start=start,
         end=end,
-        excluded_row_titles=excluded_rows,
-        excluded_panel_titles=excluded_panels,
-        substitutions=environment_options["substitutions"],
+        **environment_options,
     )
     (result_dir / "config/result-capabilities.json").write_text(json.dumps({
         "environment": environment,
