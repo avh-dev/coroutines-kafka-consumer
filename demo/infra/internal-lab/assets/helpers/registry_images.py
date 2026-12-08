@@ -29,7 +29,10 @@ SERVICES = {
 REGISTRY_CONTAINER = "ckc-internal-registry"
 REGISTRY_IMAGE = "registry:2.8.3"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-FROM = re.compile(r"(?im)^(FROM\s+)(\S+)(?:\s+AS\s+(\S+))?[^\n]*")
+FROM = re.compile(
+    r"(?im)^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?"
+    r"(?P<image>[^-\s]\S*)(?:[ \t]+AS[ \t]+(?P<alias>\S+))?"
+)
 SYSTEM_PACKAGES = re.compile(r"(?m)^ARG CKC_SYSTEM_PACKAGES=(.+)$")
 PACKAGE_MANAGERS = {
     "apt-get install": (
@@ -145,7 +148,7 @@ def resolve_bases(dockerfile: str, bases: dict[str, str]) -> str:
     stages: set[str] = set()
 
     def replace(match: re.Match[str]) -> str:
-        image, alias = match.group(2, 3)
+        image, alias = match.group("image", "alias")
         if image.lower() in stages or image == "scratch":
             pinned = image
         else:
@@ -163,7 +166,10 @@ def resolve_bases(dockerfile: str, bases: dict[str, str]) -> str:
             pinned = bases[image]
         if alias:
             stages.add(alias.lower())
-        return match.group(0).replace(image, pinned, 1)
+        image_start = match.start("image") - match.start()
+        image_end = match.end("image") - match.start()
+        instruction = match.group()
+        return instruction[:image_start] + pinned + instruction[image_end:]
 
     return FROM.sub(replace, dockerfile)
 
@@ -184,7 +190,7 @@ def package_arguments(dockerfile: str, platform: str, resolved: dict) -> list[st
     base = FROM.search(dockerfile)
     if not base:
         raise ValueError("A base image is required to resolve Docker system packages")
-    image = base.group(2)
+    image = base.group("image")
     packages = request.group(1).split()
     for instruction, (probe, pattern) in PACKAGE_MANAGERS.items():
         if instruction in dockerfile:
@@ -289,7 +295,7 @@ def publish(root: Path, address: str, repo: Path, sha: str, sources: dict[str, s
             "fingerprint": fingerprint,
             "source_fingerprint": source,
             "platform": platform,
-            "base_images": [stage.group(2) for stage in FROM.finditer(dockerfile) if "@" in stage.group(2)],
+            "base_images": [stage.group("image") for stage in FROM.finditer(dockerfile) if "@" in stage.group("image")],
             "build_arguments": arguments,
             "digest": digest,
             "image_id": image_id,
