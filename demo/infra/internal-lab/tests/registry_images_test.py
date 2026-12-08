@@ -4,10 +4,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from checkout_git import clean_head
-from registry_images import SERVICES, bindings, context_fingerprint, package_arguments, publish, read_ledger
+from registry_images import SERVICES, bindings, context_fingerprint, package_arguments, publish, read_ledger, resolve_bases
 
 
 class RegistryImagesTest(unittest.TestCase):
@@ -67,6 +67,25 @@ class RegistryImagesTest(unittest.TestCase):
     def publish(self, *changed: str) -> None:
         sources = {service: ("changed" if service in changed else service) for service in SERVICES}
         publish(self.lab, self.address, self.repo, clean_head(self.repo), sources, force=False)
+
+    def test_warmup_dockerfile_pins_bases_and_preserves_platform_and_stage_aliases(self) -> None:
+        repo = Path(__file__).resolve().parents[4]
+        module, _, _ = SERVICES["warmup-kafka"]
+        dockerfile = (repo / module / "Dockerfile").read_text()
+        kafka = "docker.io/apache/kafka:4.3.1"
+        jdk = "docker.io/eclipse-temurin:25-jdk"
+        kafka_digest = "apache/kafka@sha256:" + "a" * 64
+        jdk_digest = "eclipse-temurin@sha256:" + "b" * 64
+        with (
+            patch("registry_images.docker") as docker,
+            patch("registry_images.docker_output", side_effect=[
+                json.dumps([kafka_digest]), json.dumps([jdk_digest]),
+            ]),
+        ):
+            pinned = resolve_bases(dockerfile, {})
+
+        self.assertEqual([call("pull", kafka), call("pull", jdk)], docker.call_args_list)
+        self.assertEqual(dockerfile.replace(kafka, kafka_digest).replace(jdk, jdk_digest), pinned)
 
     def test_yaml_reuses_images_and_dependency_change_only_builds_affected_image(self) -> None:
         self.publish()

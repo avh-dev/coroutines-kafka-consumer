@@ -615,6 +615,7 @@
 | [INFRA-403](#infra-403) | Fix ordering checks for audit windows and flag violations in reports. | DONE |
 | [INFRA-404](#infra-404) | Show Spring stale-record drops in experiment reports. | DONE |
 | [INFRA-405](#infra-405) | Compare four Spring Kafka listener processing models. | DONE |
+| [INFRA-406](#infra-406) | Resolve checkout image bases with Dockerfile platform flags. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7739,3 +7740,12 @@ Compare standard inline Spring Kafka processing with platform threads, virtual t
 Use the same explicit Kafka partition counts and producer linger across the four targets.
 Check that all targets materialize with the intended listener and worker topology.
 Verified the shared orchestration, internal-lab, and AWS unit suites.
+
+<a id="infra-406"></a>
+### INFRA-406 - Resolve checkout image bases with Dockerfile platform flags
+
+_Date: 2026-12-08_
+
+Recognize platform flags while pinning Dockerfile base images for the checkout lab.
+Keep the warm-up broker's build platform and stage references intact.
+Verified the fix against the warm-up Dockerfile and ran the internal-lab unit suite.
