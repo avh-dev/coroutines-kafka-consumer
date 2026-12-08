@@ -619,6 +619,7 @@
 | [INFRA-406](#infra-406) | Resolve checkout image bases with Dockerfile platform flags. | DONE |
 | [INFRA-407](#infra-407) | Correct false dips in cAdvisor CPU and network rates on Grafana dashboards. | DONE |
 | [INFRA-408](#infra-408) | Simplify the Grafana experiment overview and expose application autoscaling signals and targets. | DONE |
+| [INFRA-409](#infra-409) | Prevent false gaps in AWS Grafana cAdvisor metrics and evidence bundles. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7783,3 +7784,13 @@ Replace the Spring profile timeline with per-topic P99 beside total throughput.
 Combine Cauldron warmup and main traffic, remove redundant runtime panels, and simplify client networking.
 Show cAdvisor CPU, KEDA CPU, configured autoscaling thresholds, and current replicas per application deployment.
 Collect workload state in internal-lab and AWS and update the installed checkout-lab dashboard.
+
+<a id="infra-409"></a>
+### INFRA-409 - Prevent false gaps in AWS Grafana cAdvisor metrics
+
+_Date: 2026-12-08_
+
+Apply the validated cAdvisor sample lookback to AWS live dashboards and evidence bundles.
+Use explicit 45-second selectors for cAdvisor counter freshness, memory gauges, and fallback replica counts.
+Preserve Kubernetes replica counts and internal-lab queries.
+Verify the generated dashboard against preserved AWS MSK experiment metrics.
