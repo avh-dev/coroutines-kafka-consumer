@@ -1,0 +1,149 @@
+schema_version: 2
+name: spring-kafka-processing-models-comparison
+description: >-
+  Test Spring Kafka listeners with four message processing models. The baseline
+  uses the standard Spring Kafka listener model, with one listener thread per
+  partition processing records inline. The other models use one listener thread
+  per topic and hand off records to platform threads, virtual threads, or
+  coroutine workers running suspending business logic. All four models use
+  identical Kafka partition counts, consumer fetch and poll settings, producer
+  settings, and traffic. The comparison varies how listener threads hand off
+  and process records, including listener concurrency and worker configuration.
+workload:
+  stubs:
+    error_rate_percent: 0
+    eta:
+      percentiles:
+        p90: 25
+        p95: 40
+        p99: 160
+        p100: 300
+    flavour:
+      percentiles:
+        p90: 4
+        p95: 6
+        p99: 8
+        p100: 50
+    registry:
+      percentiles:
+        p90: 2
+        p95: 3
+        p99: 4
+        p100: 5
+  load:
+    shards: 1
+    workers: 8
+    base_tps: 5000
+    kafka_producer_linger_ms: 100
+    kafka_producer_batch_size: 131072
+    kafka_producer_compression_type: lz4
+    kafka_producer_buffer_memory: 134217728
+    telemetry_source_mode: FLEET
+    telemetry_publish_interval_seconds: 5
+    load_profile: 0 -> (3m, warmup) -> 100 -> (6m, maximum) -> 100 -> (1m, cool-down)
+      -> 0
+    cauldron_count: 75
+    min_orders_per_batch: 4
+    max_orders_per_batch: 8
+    min_brewing_steps: 5
+    max_brewing_steps: 10
+    diagnostics_blob_size: 256
+  topics:
+    order:
+      kafka_topic: order.events.v1
+      traffic_percent: 35
+      max_e2e_latency_ms: 2000
+    batch:
+      kafka_topic: batch.events.v1
+      traffic_percent: 25
+      max_e2e_latency_ms: 2000
+    telemetry:
+      kafka_topic: cauldron.events.v1
+      traffic_percent: 40
+      max_e2e_latency_ms: 1000
+targets:
+- name: base-listener
+  implementation: spring-kafka
+  application: &application
+    replicas: 1
+  runtime:
+    env: &common_env
+      DEMO_CONSUMER_PROCESSING_ENABLED: true
+      AUDIT_LOG_ENABLED: false
+      METRICS_IMPLEMENTATION: MICROMETER
+      JDK_HTTP_CLIENT_EXECUTOR: DEFAULT
+      KAFKA_CONSUMER_FETCH_MIN_BYTES: 65536
+      KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 100
+      KAFKA_CONSUMER_MAX_POLL_RECORDS: 2000
+    planning_latency: &planning_latency
+      order_ms: 10
+      batch_ms: 10
+      telemetry_ms: 55
+    parallelism: [partitions, pollers]
+    topics:
+      order: &base_order
+        partitions: &order_partitions 18
+        pollers: *order_partitions
+        queue_capacity: 4000
+        processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING
+      batch:
+        <<: *base_order
+        partitions: &batch_partitions 13
+        pollers: *batch_partitions
+      telemetry:
+        <<: *base_order
+        partitions: &telemetry_partitions 110
+        pollers: *telemetry_partitions
+        processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED
+- name: thread-pool
+  implementation: spring-kafka-thread-pool
+  application: *application
+  runtime: &thread_pool_runtime
+    env: *common_env
+    planning_latency: *planning_latency
+    parallelism: [workers, pollers]
+    topics:
+      order: &pool_order
+        <<: *base_order
+        pollers: 1
+        workers: 18
+        processing_mode: AT_LEAST_ONCE_NO_ORDERING
+      batch: &pool_batch
+        <<: *pool_order
+        partitions: *batch_partitions
+        workers: 13
+      telemetry: &pool_telemetry
+        <<: *pool_order
+        partitions: *telemetry_partitions
+        workers: 110
+        processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED
+- name: virtual-thread-pool
+  implementation: spring-kafka-virtual-thread-pool
+  application: *application
+  runtime: *thread_pool_runtime
+- name: coroutines
+  implementation: spring-kafka-coroutines-naive
+  application: *application
+  runtime:
+    <<: *thread_pool_runtime
+    env:
+      <<: *common_env
+      PROCESSING_DISPATCHER_TYPE: FIXED
+      WORKER_DISPATCHER_THREADS: 1
+    topics:
+      order:
+        <<: *pool_order
+        workers: &coroutine_workers 500
+        queue_capacity: &coroutine_queue_capacity 8192
+      batch:
+        <<: *pool_batch
+        workers: *coroutine_workers
+        queue_capacity: *coroutine_queue_capacity
+      telemetry:
+        <<: *pool_telemetry
+        workers: *coroutine_workers
+        queue_capacity: *coroutine_queue_capacity
+environments:
+  internal-lab:
+    lab:
+      profile: installed
