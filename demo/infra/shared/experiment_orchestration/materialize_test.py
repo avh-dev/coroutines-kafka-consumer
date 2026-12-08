@@ -15,6 +15,31 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 class MaterializeTest(unittest.TestCase):
+    def test_spring_kafka_processing_models_keep_topology_and_producer_linger_fixed(self) -> None:
+        source = REPO_ROOT / "demo/infra/experiments/spring-kafka-processing-models-comparison.yaml"
+        resolved = resolve_experiment_definition(source, environment="internal-lab")
+        with tempfile.TemporaryDirectory() as directory:
+            targets = materialize_experiment(resolved, output_dir=Path(directory), repo_dir=REPO_ROOT)
+
+        expected = {
+            "base-listener": ((18, 13, 110), (1, 1, 1), 4000),
+            "thread-pool": ((1, 1, 1), (18, 13, 110), 4000),
+            "virtual-thread-pool": ((1, 1, 1), (18, 13, 110), 4000),
+            "coroutines": ((1, 1, 1), (500, 500, 500), 8192),
+        }
+        self.assertEqual(list(expected), [target.target.name for target in targets])
+        for target in targets:
+            with self.subTest(target=target.target.name):
+                pollers, workers, queue_capacity = expected[target.target.name]
+                topics = {topic["name"]: topic for topic in target.plan["topics"]}
+                for index, name in enumerate(("order", "batch", "telemetry")):
+                    topic = topics[name]
+                    self.assertEqual((18, 13, 110)[index], topic["partitions"])
+                    self.assertEqual(pollers[index], topic["poll_loop_concurrency"])
+                    self.assertEqual(workers[index], topic["worker_concurrency"])
+                    self.assertEqual(queue_capacity, topic["work_channel_capacity"])
+                self.assertEqual(100, target.target.test.definition["load_test"]["kafka_producer_linger_ms"])
+
     def test_aws_dedicated_warmup_uses_arm_node_and_separate_transport(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hpa-50k-30m.yaml"
         document = yaml.safe_load(source.read_text())

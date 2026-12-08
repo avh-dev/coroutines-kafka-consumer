@@ -77,9 +77,10 @@ def profile_catalog(topics: dict[str, Any]) -> dict[str, Any]:
         ("spring-kafka-thread-pool", "spring-kafka-thread-pool"),
         ("spring-kafka-virtual-thread-pool", "spring-kafka-virtual-thread-pool"),
     ):
+        dedicated_workers = name != "spring-kafka"
         profiles[name] = {
             "spring_profile": spring_profile,
-            "dedicated_processing_workers": name != "spring-kafka",
+            "dedicated_processing_workers": dedicated_workers,
             "business_logic": "BLOCKING",
             "default_processing_dispatcher": "",
             "allowed_processing_dispatchers": [],
@@ -87,9 +88,13 @@ def profile_catalog(topics: dict[str, Any]) -> dict[str, Any]:
                 topic: {
                     "parallelism": ["partitions", "pollers"],
                     "allowed_processing_modes": [
-                        "AT_LEAST_ONCE_PARTITION_ORDERING"
-                        if topic != "telemetry"
-                        else "HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED"
+                        "HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED"
+                        if topic == "telemetry"
+                        else (
+                            "AT_LEAST_ONCE_NO_ORDERING"
+                            if dedicated_workers
+                            else "AT_LEAST_ONCE_PARTITION_ORDERING"
+                        )
                     ],
                 }
                 for topic in TOPIC_DEFAULTS

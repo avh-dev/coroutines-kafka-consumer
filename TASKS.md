@@ -614,6 +614,7 @@
 | [INFRA-402](#infra-402) | Fix AWS report topology and warm-up Kafka attribution. | DONE |
 | [INFRA-403](#infra-403) | Fix ordering checks for audit windows and flag violations in reports. | DONE |
 | [INFRA-404](#infra-404) | Show Spring stale-record drops in experiment reports. | DONE |
+| [INFRA-405](#infra-405) | Compare four Spring Kafka listener processing models. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7728,3 +7729,13 @@ _Date: 2026-12-07_
 
 Recognize the Spring hardcoded expiry mode as freshness-first when a topic contract is inferred from its processing mode.
 Verified that the regenerated AWS shakedown report shows all 764 Spring telemetry drops recorded as `stale_age`.
+
+<a id="infra-405"></a>
+### INFRA-405 - Compare Spring Kafka listener processing models
+
+_Date: 2026-12-08_
+
+Compare standard inline Spring Kafka processing with platform threads, virtual threads, and coroutine workers.
+Use the same explicit Kafka partition counts and producer linger across the four targets.
+Check that all targets materialize with the intended listener and worker topology.
+Verified the shared orchestration, internal-lab, and AWS unit suites.
