@@ -25,7 +25,8 @@ import kotlin.test.assertTrue
     properties = [
         "demo.kafka.enabled=false",
         "SERVER_PORT=0",
-        "thread-stats.sampling-interval=10ms"
+        "thread-stats.sampling-interval=10ms",
+        "thread-stats.metrics.category-order-prefix-enabled=true"
     ]
 )
 @AutoConfigureObservability
@@ -111,6 +112,26 @@ class OrderHttpServiceTest {
         assertTrue(json.at("/capabilities").isObject)
         assertTrue(json.at("/groups").isArray)
         assertTrue(json.at("/groups").size() > 0)
+
+        val nativeGroups = json.at("/groups").filter { it.path("name").asText().startsWith("native-") }
+        if (json.at("/capabilities/nativeThreadDiscoveryEnabled").asBoolean()) {
+            assertTrue(nativeGroups.isNotEmpty())
+        }
+        for (group in nativeGroups) {
+            val expected = if (group.path("name").asText() == "native-jit") "jit" else "other"
+            assertEquals(expected, group.path("category").asText())
+        }
+
+        val response = webClient().get("/actuator/prometheus").aggregate().join()
+        assertEquals(HttpStatus.OK, response.status())
+        val nativeMeters = response.contentUtf8().lineSequence()
+            .filter { it.startsWith("thread_stats_threads{") && "group=\"native-" in it }
+            .toList()
+        if (nativeGroups.isNotEmpty()) assertTrue(nativeMeters.isNotEmpty())
+        for (meter in nativeMeters) {
+            val category = if ("group=\"native-jit\"" in meter) "jit" else "other"
+            assertTrue(Regex("""category="\d+\. $category"""").containsMatchIn(meter), meter)
+        }
     }
 
     private fun webClient(): WebClient =
