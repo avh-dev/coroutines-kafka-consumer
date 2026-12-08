@@ -618,6 +618,7 @@
 | [INFRA-405](#infra-405) | Compare four Spring Kafka listener processing models. | DONE |
 | [INFRA-406](#infra-406) | Resolve checkout image bases with Dockerfile platform flags. | DONE |
 | [INFRA-407](#infra-407) | Correct false dips in cAdvisor CPU and network rates on Grafana dashboards. | DONE |
+| [INFRA-408](#infra-408) | Simplify the Grafana experiment overview and expose application autoscaling signals and targets. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7772,3 +7773,13 @@ On optilab run `20261208T074438Z`, recovered 1.123 application CPU cores, 5.247 
 Confirmed warm-up broker CPU and network dips on archived AWS counters, retained network deduplication by interface, and kept the throttling ratio after checking it against raw CFS period increments.
 Verified transitions, missing scrapes, resets, and pod replacement in Prometheus. Passed the shared bundle, internal-lab, and AWS unit suites and queried restored internal-lab and AWS Evidence Bundles through Grafana.
 Updated the optilab Grafana dashboard file. No new experiment was started.
+
+<a id="infra-408"></a>
+### INFRA-408 - Refine the Grafana experiment overview
+
+_Date: 2026-12-08_
+
+Replace the Spring profile timeline with per-topic P99 beside total throughput.
+Combine Cauldron warmup and main traffic, remove redundant runtime panels, and simplify client networking.
+Show cAdvisor CPU, KEDA CPU, configured autoscaling thresholds, and current replicas per application deployment.
+Collect workload state in internal-lab and AWS and update the installed checkout-lab dashboard.

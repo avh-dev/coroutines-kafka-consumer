@@ -390,6 +390,12 @@ data:
       }
     }
 
+    prometheus.scrape "ckc_workload_state" {
+      targets         = [{"__address__" = "ckc-warmup-kafka-state.ckc-app.svc.cluster.local:8080", "job" = "ckc-workload-state"}]
+      scrape_interval = "15s"
+      forward_to      = [prometheus.remote_write.runner.receiver]
+    }
+
     discovery.kubernetes "kafka_exporter_pods" {
       role = "pod"
 
@@ -1262,6 +1268,14 @@ if [ "${DEDICATED_NODE_GROUPS}" = "true" ]; then
   deploy_cluster_autoscaler "${CLUSTER_AUTOSCALER_IMAGE}"
 fi
 deploy_kafka_exporter "${KAFKA_BOOTSTRAP}"
+# Reuse the checkout lab's namespace-scoped workload state collector.
+WORKLOAD_STATE_MANIFEST="${REPO_DIR}/demo/infra/internal-lab/assets/k8s/warmup-kafka-state.yaml"
+if [ "${DEDICATED_NODE_GROUPS}" = "true" ]; then
+  sed -e 's/ckc-perf/ckc-app/g' -e 's/ckc.dev\/role: controller/ckc.dev\/role: support/' "${WORKLOAD_STATE_MANIFEST}"
+else
+  sed -e 's/ckc-perf/ckc-app/g' -e '/^      nodeSelector:$/,+1d' "${WORKLOAD_STATE_MANIFEST}"
+fi | kubectl apply -f -
+kubectl -n ckc-app rollout status deployment/ckc-warmup-kafka-state --timeout=2m
 deploy_observability_agent "${REMOTE_WRITE_URL}" "${LOKI_WRITE_URL}"
 
 KEDA_VALUES_FILE="${HELM_EVIDENCE_DIR}/keda-values.yaml"

@@ -29,6 +29,11 @@ class WarmupTransportLifecycleTest(unittest.TestCase):
         self.assertIsNotNone(allowed("kube_pod_container_status_restarts_total;ckc-warmup-kafka-abc-123"))
         self.assertIsNotNone(allowed("kube_pod_status_ready;ckc-demo-abc-123"))
         self.assertIsNotNone(allowed("kube_pod_status_ready;ckc-demo-telemetry-abc-123"))
+        self.assertIsNotNone(allowed("kube_pod_container_resource_requests;ckc-demo-order-abc-123"))
+        self.assertIsNotNone(allowed("kube_deployment_status_replicas;"))
+        self.assertIsNotNone(allowed("kube_horizontalpodautoscaler_info;"))
+        self.assertIsNotNone(allowed("kube_horizontalpodautoscaler_spec_target_metric;"))
+        self.assertIsNotNone(allowed("kube_horizontalpodautoscaler_status_target_metric;"))
         self.assertIsNone(allowed("kube_pod_status_ready;ckc-demo-stubs-abc-123"))
         self.assertIsNone(allowed("kube_pod_created;ckc-demo-abc-123"))
 
