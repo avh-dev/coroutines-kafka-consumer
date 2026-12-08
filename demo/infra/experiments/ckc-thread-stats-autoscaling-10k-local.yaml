@@ -60,7 +60,7 @@ workload:
 targets:
 - &ckc_target
   name: ckc.thread-stats-no-jit
-  annotation_label: CKC · smoothed total Thread Stats CPU without JIT · local 10k
+  annotation_label: Thread Stats CPU without JIT
   implementation: ckc
   application: &small_ckc_application
     placement: worker
@@ -78,14 +78,14 @@ targets:
         source: thread_stats_excluding_jit
         strategy: replica_demand
         replace_cpu_trigger: true
-        target_utilization_percentage: 85
+        target_utilization_percentage: 75
         averaging_window: 30s
         observation_window: 1m
         query_step: 15s
         aggregation: average
         polling_interval_seconds: 15
         scale_up: {max_pods: 2, period_seconds: 60, tolerance: 0.1}
-        scale_down: {max_pods: 1, period_seconds: 60, stabilization_window_seconds: 60}
+        scale_down: {max_pods: 1, period_seconds: 60, stabilization_window_seconds: 120}
   runtime: &ckc_runtime
     env:
       DEMO_CONSUMER_PROCESSING_ENABLED: true
@@ -109,16 +109,16 @@ targets:
       batch: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
       telemetry: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY}
 - <<: *ckc_target
-  name: ckc.cpu-hpa-85
-  annotation_label: CKC · ordinary CPU HPA 85% · local 10k
+  name: ckc.cpu-hpa-75
+  annotation_label: CPU HPA 75%
   application:
     <<: *small_ckc_application
     hpa:
       enabled: true
       min_replicas: 1
       max_replicas: 12
-      target_cpu_utilization_percentage: 85
-      scale_down_stabilization_window_seconds: 300
+      target_cpu_utilization_percentage: 75
+      scale_down_stabilization_window_seconds: 120
   runtime: *ckc_runtime
 environments:
   internal-lab:

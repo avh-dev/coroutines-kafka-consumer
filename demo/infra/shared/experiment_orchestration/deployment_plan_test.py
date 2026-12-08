@@ -1100,7 +1100,7 @@ class DeploymentPlanTest(unittest.TestCase):
         targets = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
 
         self.assertEqual(
-            ["ckc.thread-stats-no-jit", "ckc.cpu-hpa-85"],
+            ["ckc.thread-stats-no-jit", "ckc.cpu-hpa-75"],
             [target.target.name for target in targets],
         )
         plans = {
@@ -1134,22 +1134,23 @@ class DeploymentPlanTest(unittest.TestCase):
             application_namespace="ckc-perf",
             autoscaling_metrics_url="http://ckc-prometheus.ckc-perf.svc.cluster.local:9090",
         )
-        classic = render_project_manifests(plans["ckc.cpu-hpa-85"], bindings)
+        classic = render_project_manifests(plans["ckc.cpu-hpa-75"], bindings)
         custom = render_project_manifests(plans["ckc.thread-stats-no-jit"], bindings)
         hpa = next(item for item in classic if item["kind"] == "HorizontalPodAutoscaler")
         scaler = next(item for item in custom if item["kind"] == "ScaledObject")
-        self.assertEqual(85, hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"])
+        self.assertEqual(75, hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"])
+        self.assertEqual(120, hpa["spec"]["behavior"]["scaleDown"]["stabilizationWindowSeconds"])
         self.assertEqual(1, len(scaler["spec"]["triggers"]))
         self.assertIn(
             'group!="native-jit"',
             scaler["spec"]["triggers"][0]["metadata"]["query"],
         )
-        self.assertEqual("0.34", scaler["spec"]["triggers"][0]["metadata"]["threshold"])
+        self.assertEqual("0.3", scaler["spec"]["triggers"][0]["metadata"]["threshold"])
         self.assertEqual("AverageValue", scaler["spec"]["triggers"][0]["metricType"])
         self.assertTrue(scaler["spec"]["triggers"][0]["metadata"]["query"].startswith("avg_over_time((sum (rate("))
         scale_down = scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleDown"]
         self.assertEqual("0.1", scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleUp"]["tolerance"])
-        self.assertEqual(60, scale_down["stabilizationWindowSeconds"])
+        self.assertEqual(120, scale_down["stabilizationWindowSeconds"])
         self.assertEqual({"type": "Pods", "value": 1, "periodSeconds": 60}, scale_down["policies"][0])
 
     def test_materializes_per_topic_autoscaling_aws_spring_experiment(self) -> None:

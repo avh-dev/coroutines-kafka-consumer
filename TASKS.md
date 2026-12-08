@@ -621,6 +621,7 @@
 | [INFRA-408](#infra-408) | Simplify the Grafana experiment overview and expose application autoscaling signals and targets. | DONE |
 | [INFRA-409](#infra-409) | Prevent false gaps in AWS Grafana cAdvisor metrics and evidence bundles. | DONE |
 | [INFRA-410](#infra-410) | Consolidate identical workload image provenance in experiment reports. | DONE |
+| [INFRA-411](#infra-411) | Tune local CKC autoscaling and audit the Spring Kafka listener comparison. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7805,3 +7806,13 @@ Share one Markdown table across targets with identical workload image identities
 Keep differing and missing identities visible for the affected targets.
 Re-rendered the archived Spring Kafka comparison on optilab and verified that four identical tables became one.
 Passed 292 internal-lab, 107 AWS, and 11 shared report tests.
+
+<a id="infra-411"></a>
+### INFRA-411 - Tune local experiment configurations
+
+_Date: 2026-12-08_
+
+Use 75% CPU targets and 120-second scale-down stabilization for both CKC autoscaling targets.
+Enable publish and consumer audit logging for the four Spring Kafka listener models.
+Set the coroutine target queue capacity to 4096 for order, batch, and telemetry.
+Passed 100 shared orchestration and 292 internal-lab unit tests.

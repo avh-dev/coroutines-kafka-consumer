@@ -25,7 +25,7 @@ class MaterializeTest(unittest.TestCase):
             "base-listener": ((18, 13, 110), (1, 1, 1), 4000),
             "thread-pool": ((1, 1, 1), (18, 13, 110), 4000),
             "virtual-thread-pool": ((1, 1, 1), (18, 13, 110), 4000),
-            "coroutines": ((1, 1, 1), (500, 500, 500), 8192),
+            "coroutines": ((1, 1, 1), (500, 500, 500), 4096),
         }
         self.assertEqual(list(expected), [target.target.name for target in targets])
         for target in targets:
@@ -39,6 +39,8 @@ class MaterializeTest(unittest.TestCase):
                     self.assertEqual(workers[index], topic["worker_concurrency"])
                     self.assertEqual(queue_capacity, topic["work_channel_capacity"])
                 self.assertEqual(100, target.target.test.definition["load_test"]["kafka_producer_linger_ms"])
+                self.assertIs(True, target.target.test.definition["load_test"]["audit_log_enabled"])
+                self.assertIs(True, target.target.definition["env"]["AUDIT_LOG_ENABLED"])
 
     def test_aws_dedicated_warmup_uses_arm_node_and_separate_transport(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hpa-50k-30m.yaml"
