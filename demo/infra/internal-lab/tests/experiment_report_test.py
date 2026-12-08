@@ -3018,6 +3018,7 @@ class ExperimentReportTest(unittest.TestCase):
                 "batch.events.v1": {"ordering": {"by_partition": {"out_of_order": 1}}},
                 "cauldron.events.v1": {"published": 1_000, "dropped": 8, "missing_terminal": 0},
             }
+        first.configuration["topics"][2]["processing_mode"] = "HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED"
         second.configuration["topics"][0]["processing_mode"] = "AT_LEAST_ONCE_UNORDERED"
         second.topic_evidence["cauldron.events.v1"].update(dropped=4, missing_terminal=177)
         first.delivery.update(published=32_993_489, missing_terminal=0)
