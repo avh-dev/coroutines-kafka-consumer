@@ -7,6 +7,7 @@ import base64
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,9 @@ from typing import Any
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Replay exported experiment events as Grafana annotations.")
-    parser.add_argument("--root", required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--root", type=Path)
+    source.add_argument("--markers", type=Path, help="Import the saved target timeline markers.")
     parser.add_argument("--grafana-url", default="http://127.0.0.1:3000")
     parser.add_argument("--dashboard-uid", default="ckc-experiment")
     parser.add_argument("--grafana-user", default="admin")
@@ -52,10 +55,37 @@ def event_paths(root: Path) -> list[Path]:
     return [path for path in candidates if path.is_file()]
 
 
+def import_markers(url: str, authorization: str, markers: list[dict[str, Any]]) -> int:
+    endpoint = f"{url.rstrip('/')}/api/annotations"
+    headers = {"Authorization": f"Basic {authorization}"}
+    imported = 0
+    for marker in markers:
+        params = urllib.parse.urlencode({"tags": marker["tags"], "limit": 1}, doseq=True)
+        lookup = urllib.request.Request(f"{endpoint}?{params}", headers=headers)
+        with urllib.request.urlopen(lookup, timeout=5) as response:
+            if json.load(response):
+                continue
+        request = urllib.request.Request(
+            endpoint,
+            data=json.dumps(marker).encode("utf-8"),
+            headers=headers | {"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5):
+            imported += 1
+    return imported
+
+
 def main() -> int:
     args = parse_args()
     wait_for_grafana(args.grafana_url)
     authorization = base64.b64encode(f"{args.grafana_user}:{args.grafana_password}".encode("utf-8")).decode("ascii")
+    if args.markers:
+        markers = json.loads(args.markers.read_text(encoding="utf-8"))
+        imported = import_markers(args.grafana_url, authorization, markers)
+        print(f"Imported {imported} Grafana target marker(s).")
+        return 0
+
     imported = 0
     for path in event_paths(args.root):
         for line in path.read_text(encoding="utf-8").splitlines():

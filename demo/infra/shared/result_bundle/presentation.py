@@ -2,9 +2,33 @@ from __future__ import annotations
 
 import json
 import urllib.parse
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from html import escape
 from pathlib import Path
 from typing import Any
+
+
+TARGET_COLORS = ("#5794f2", "#73bf69", "#ff9830", "#b877d9", "#f2495c", "#8ab8ff", "#f2cc0c", "#56c9c3")
+BADGE_GAP_PX = 6
+BADGE_ROW_WIDTH_PX = 960
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str
+    run_id: str | None
+    start: datetime | None
+    end: datetime | None
+    logs_start: datetime | None
+
+
+@dataclass(frozen=True)
+class ExperimentPanel:
+    html: str
+    grid_height: int
+    annotation_queries: list[dict[str, Any]]
+    annotations: list[dict[str, Any]]
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -31,7 +55,7 @@ def ceil_minute(value: datetime | None) -> datetime | None:
 
 
 def millis_for_url(value: datetime | None) -> str:
-    return str(int(value.timestamp() * 1000)) if value else "now-1h"
+    return str(int(value.timestamp() * 1000)) if value else "now"
 
 
 def dashboard_time_params(start: datetime | None, end: datetime | None) -> str:
@@ -51,27 +75,29 @@ def dashboard_url(start: datetime | None, end: datetime | None) -> str:
     return f"/d/ckc-experiment/ckc-experiment?{dashboard_time_params(start, end)}"
 
 
-def logs_explore_params(start: datetime | None, end: datetime | None, selector: str) -> str:
-    left = [
-        millis_for_url(floor_minute(start)),
-        millis_for_url(ceil_minute(end)),
-        "loki",
-        {"expr": selector},
-    ]
-    return urllib.parse.urlencode({"orgId": "1", "left": json.dumps(left, separators=(",", ":"))})
-
-
-def logs_url(start: datetime | None, end: datetime | None, selector: str) -> str:
-    return f"/explore?{logs_explore_params(start, end, selector)}"
-
-
-def run_window(run_dir: Path) -> tuple[datetime | None, datetime | None]:
-    metadata = load_json(run_dir / "run-metadata.json") if (run_dir / "run-metadata.json").is_file() else {}
-    status = load_json(run_dir / "run-status.json") if (run_dir / "run-status.json").is_file() else {}
-    return (
-        parse_instant(status.get("started_at") or metadata.get("started_at")),
-        parse_instant(status.get("ended_at")),
-    )
+def logs_url(start: datetime, end: datetime | None, run_id: str | None = None) -> str:
+    selector = f'run_id={json.dumps(run_id, ensure_ascii=False)}' if run_id else 'run_id=~".+"'
+    panes = {
+        "logs": {
+            "datasource": "loki",
+            "queries": [{
+                "refId": "A",
+                "datasource": {"uid": "loki", "type": "loki"},
+                "expr": f"{{{selector}}}",
+                "queryType": "range",
+            }],
+            "range": {
+                "from": millis_for_url(floor_minute(start)),
+                "to": millis_for_url(ceil_minute(end)),
+            },
+        },
+    }
+    params = urllib.parse.urlencode({
+        "orgId": "1",
+        "schemaVersion": "1",
+        "panes": json.dumps(panes, separators=(",", ":")),
+    })
+    return f"/explore?{params}"
 
 
 def experiment_summary(result_type: str, result_dir: Path) -> dict[str, Any]:
@@ -80,142 +106,150 @@ def experiment_summary(result_type: str, result_dir: Path) -> dict[str, Any]:
     return {}
 
 
-def md_cell(value: Any) -> str:
-    return ("" if value is None else str(value)).replace("|", "\\|").replace("\n", "<br>")
+def html_link(label: str, url: str) -> str:
+    return f'<a href="{escape(url)}">{escape(label)}</a>'
 
 
-def markdown_link(label: Any, url: str | None) -> str:
-    text = str(label or "").replace("[", "\\[").replace("]", "\\]")
-    return f"[{text}]({url})" if text and url else text
+def load_target(target: dict[str, Any], run_dir: Path | None) -> Target | None:
+    metadata = load_json(run_dir / "run-metadata.json") if run_dir and (run_dir / "run-metadata.json").is_file() else {}
+    status = target.get("run_status") or {}
+    if run_dir and (run_dir / "run-status.json").is_file():
+        status = status | load_json(run_dir / "run-status.json")
+    name = str(
+        target.get("name") or target.get("target") or metadata.get("target_name")
+        or metadata.get("test_name") or (run_dir.name if run_dir else "")
+    )
+    if not name:
+        return None
+
+    started = status.get("started_at") or metadata.get("started_at") or target.get("started_at")
+    start = parse_instant(started)
+    end = parse_instant(status.get("ended_at") or target.get("ended_at"))
+    logs_start = parse_instant(
+        status.get("orchestration_started_at") or metadata.get("orchestration_started_at")
+        or target.get("started_at") or started
+    )
+    run_id = status.get("run_id") or metadata.get("run_id")
+    if not run_id and run_dir:
+        run_id = run_dir.name
+
+    return Target(name, str(run_id) if run_id else None, start, end, logs_start)
 
 
-def compact_mode(value: Any) -> str:
-    return str(value or "").removeprefix("AT_LEAST_ONCE_").replace("FRESHNESS_FIRST_", "FF_").replace("HARDCODED_", "HC_")
+def target_badge(target: Target, color: str) -> str:
+    timeline = (
+        html_link(target.name, dashboard_url(target.start, target.end))
+        if target.start and target.end else escape(target.name)
+    )
+    links = [timeline]
+    if target.run_id and target.logs_start:
+        links.append(html_link("Logs", logs_url(target.logs_start, target.end, target.run_id)))
+    return (
+        f'<span style="display:inline-block;border:1px solid {color};border-radius:999px;padding:0 9px;font-size:13px">'
+        + " | ".join(links) + "</span>"
+    )
 
 
-def topic_plan(run_plan: dict[str, Any], topic: str) -> dict[str, Any]:
-    for item in run_plan.get("topics", []):
-        if isinstance(item, dict) and item.get("name") == topic:
-            return item
-    return {}
+def badge_row_count(targets: list[Target]) -> int:
+    """Estimate wrapping at a typical dashboard content width."""
+    rows = 1
+    used = 0
+    for target in targets:
+        # Allow 8 px per character, including the Logs label, and 20 px for padding and border.
+        has_logs = target.run_id and target.logs_start
+        width = min(BADGE_ROW_WIDTH_PX, 20 + 8 * (len(target.name) + (7 if has_logs else 0)))
+        if used and used + BADGE_GAP_PX + width > BADGE_ROW_WIDTH_PX:
+            rows += 1
+            used = 0
+        used += width + (BADGE_GAP_PX if used else 0)
+    return rows
 
 
-def topic_parallelism_cell(run_plan: dict[str, Any], topic: str) -> str:
-    plan = topic_plan(run_plan, topic)
-    if not plan:
-        return ""
-    return f"{plan.get('partitions', '')}/{plan.get('worker_concurrency', '')}/{plan.get('poll_loop_concurrency', '')}"
-
-
-def target_row(
-    target_name: Any,
-    metadata: dict[str, Any],
-    status: Any,
-    exit_code: Any,
-    target_url: str | None,
-) -> list[Any]:
-    application = metadata.get("application") if isinstance(metadata.get("application"), dict) else {}
-    run_plan = metadata.get("run_plan") if isinstance(metadata.get("run_plan"), dict) else {}
-    processing_modes = application.get("processing_modes") if isinstance(application.get("processing_modes"), dict) else {}
-    return [
-        markdown_link(target_name, target_url),
-        status if status else exit_code,
-        application.get("run_profile") or application.get("profile") or "",
-        application.get("replica_count"),
-        application.get("processing_dispatcher_type"),
-        application.get("worker_dispatcher_threads"),
-        compact_mode(processing_modes.get("order") or topic_plan(run_plan, "order").get("processing_mode")),
-        topic_parallelism_cell(run_plan, "order"),
-        compact_mode(processing_modes.get("batch") or topic_plan(run_plan, "batch").get("processing_mode")),
-        topic_parallelism_cell(run_plan, "batch"),
-        compact_mode(processing_modes.get("telemetry") or topic_plan(run_plan, "telemetry").get("processing_mode")),
-        topic_parallelism_cell(run_plan, "telemetry"),
-    ]
-
-
-def target_table(summary: dict[str, Any], run_dirs: list[Path]) -> list[str]:
-    rows: list[list[Any]] = []
-    if not summary:
-        for run_dir in run_dirs:
-            metadata = load_json(run_dir / "run-metadata.json") if (run_dir / "run-metadata.json").is_file() else {}
-            status = load_json(run_dir / "run-status.json") if (run_dir / "run-status.json").is_file() else {}
-            start, end = run_window(run_dir)
-            rows.append(target_row(
-                metadata.get("target_name") or metadata.get("test_name") or run_dir.name,
-                metadata,
-                status.get("status", "unknown"),
-                status.get("exit_code", ""),
-                dashboard_url(start, end),
-            ))
+def experiment_targets(summary: dict[str, Any], run_dirs: list[Path]) -> list[Target]:
+    by_name = {run_dir.name: run_dir for run_dir in run_dirs}
+    targets = []
     for experiment in summary.get("experiments", []):
         if not isinstance(experiment, dict):
             continue
         for target in experiment.get("targets", []):
             if not isinstance(target, dict):
                 continue
-            metadata: dict[str, Any] = {}
-            run_dir_value = target.get("run_dir")
-            run_dir = Path(str(run_dir_value)) if run_dir_value else None
-            if run_dir and (run_dir / "run-metadata.json").is_file():
-                metadata = load_json(run_dir / "run-metadata.json")
-            start, end = run_window(run_dir) if run_dir else (None, None)
-            rows.append(target_row(
-                target.get("name") or target.get("target") or "",
-                metadata,
-                (target.get("run_status") or {}).get("status", "unknown"),
-                target.get("exit_code", ""),
-                dashboard_url(start, end) if start and end else None,
-            ))
-    if not rows:
-        return []
-    header = [
-        "Target", "Status", "Profile", "Replicas", "Dispatcher", "Threads",
-        "Order mode", "Order p/w/p", "Batch mode", "Batch p/w/p", "Telemetry mode", "Telemetry p/w/p",
-    ]
-    return [
-        "| " + " | ".join(header) + " |",
-        "| " + " | ".join("---" for _ in header) + " |",
-        *("| " + " | ".join(md_cell(value) for value in row) + " |" for row in rows),
-    ]
+            configured = Path(str(target["run_dir"])) if target.get("run_dir") else None
+            run_dir = None
+            if configured:
+                run_dir = configured if configured in run_dirs else by_name.get(configured.name)
+            info = load_target(target, run_dir)
+            if info:
+                targets.append(info)
+    return targets or [info for run_dir in run_dirs if (info := load_target({}, run_dir))]
 
 
-def experiment_facts(summary: dict[str, Any], run_dirs: list[Path]) -> list[str]:
-    facts: list[str] = []
-    for experiment in summary.get("experiments", []):
-        if not isinstance(experiment, dict):
-            continue
-        test_definition = experiment.get("test_definition", "")
-        base_tps = experiment.get("base_tps", "")
-        if test_definition or base_tps:
-            facts.append(f"Workload `{test_definition}`, base TPS `{base_tps}`")
+def experiment_facts(summary: dict[str, Any], run_dirs: list[Path]) -> list[tuple[Any, Any]]:
+    facts = [
+        (experiment.get("test_definition"), experiment.get("base_tps"))
+        for experiment in summary.get("experiments", [])
+        if isinstance(experiment, dict) and (experiment.get("test_definition") or experiment.get("base_tps"))
+    ]
     if not facts and run_dirs:
-        metadata = load_json(run_dirs[0] / "run-metadata.json") if (run_dirs[0] / "run-metadata.json").is_file() else {}
+        metadata_file = run_dirs[0] / "run-metadata.json"
+        metadata = load_json(metadata_file) if metadata_file.is_file() else {}
         load_test = metadata.get("load_test") if isinstance(metadata.get("load_test"), dict) else {}
-        facts.append(f"Workload `{metadata.get('test_definition', '')}`, base TPS `{load_test.get('base_tps', '')}`")
+        facts.append((metadata.get("test_definition"), load_test.get("base_tps")))
     return facts
 
 
-def experiment_panel_markdown(
+def experiment_panel(
     *,
     result_type: str,
     result_dir: Path,
     run_dirs: list[Path],
     start: datetime | None,
     end: datetime | None,
-    logs_start: datetime | None = None,
-    logs_end: datetime | None = None,
-    loki_selector: str = '{namespace="ckc-perf", run_id=~".+"}',
-) -> str:
+) -> ExperimentPanel:
     summary = experiment_summary(result_type, result_dir)
-    lines = [
-        f"[Reset time range]({dashboard_url(start, end)}) | "
-        f"[Open logs]({logs_url(logs_start or start, logs_end or end, loki_selector)})",
-        "",
-    ]
-    facts = experiment_facts(summary, run_dirs)
-    if facts:
-        lines.extend([", ".join(facts), ""])
-    targets = target_table(summary, run_dirs)
-    if targets:
-        lines.extend(targets)
-    return "\n".join(lines)
+    targets = experiment_targets(summary, run_dirs)
+    facts = []
+    for workload, base_tps in experiment_facts(summary, run_dirs):
+        values = []
+        if workload:
+            values.append(f"<code>{escape(str(workload))}</code>")
+        if base_tps is not None:
+            values.append(f"base TPS <code>{escape(str(base_tps))}</code>")
+        if values:
+            facts.append(", ".join(values))
+    links = [" · ".join(facts)] if facts else []
+    links.append(html_link("Reset Experiment Timeline", dashboard_url(start, end)))
+    logs_start = min((target.logs_start for target in targets if target.logs_start), default=start)
+    if logs_start:
+        run_id = targets[0].run_id if len(targets) == 1 else None
+        links.append(html_link("Logs", logs_url(logs_start, end, run_id)))
+    lines = ["<div>" + " | ".join(links) + "</div>"]
+
+    badges = []
+    queries = []
+    annotations = []
+    for index, target in enumerate(targets):
+        color = TARGET_COLORS[index % len(TARGET_COLORS)]
+        badges.append(target_badge(target, color))
+        if target.start:
+            timestamp = int(target.start.timestamp() * 1000)
+            tag = f"ckc-target:{target.run_id or index}:{timestamp}"
+            queries.append({
+                "name": target.name,
+                "datasource": {"type": "grafana", "uid": "-- Grafana --"},
+                "enable": True,
+                "hide": True,
+                "iconColor": color,
+                "target": {"type": "tags", "tags": [tag], "limit": 1},
+            })
+            annotations.append({
+                "time": timestamp,
+                "tags": [tag],
+                "text": f"{escape(target.name)} · measurement started",
+            })
+    if badges:
+        lines.append(
+            f'<div style="display:flex;flex-wrap:wrap;gap:{BADGE_GAP_PX}px;margin-top:10px">'
+            + "".join(badges) + "</div>"
+        )
+    return ExperimentPanel("\n".join(lines), 2 + badge_row_count(targets), queries, annotations)

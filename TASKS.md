@@ -625,6 +625,7 @@
 | [INFRA-412](#infra-412) | Refine the local 10k autoscaling comparison and use HPA as its baseline. | DONE |
 | [INFRA-413](#infra-413) | Simplify experiment report charts and add Git tags to provenance. | DONE |
 | [INFRA-414](#infra-414) | Restore partition listeners with a worker pool and tune the Spring Kafka comparison for 10k TPS. | DONE |
+| [INFRA-415](#infra-415) | Compact the experiment navigation panel in Grafana result bundles. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7849,3 +7850,15 @@ Plan partitions for 10k TPS and use 4,000 queue slots and a one-second E2E limit
 Use 500 workers per topic for virtual threads and coroutines, with one virtual-thread carrier.
 Append a coroutine target with three partitions per topic to isolate the effect of partition count.
 Passed all 100 shared experiment orchestration tests.
+
+<a id="infra-415"></a>
+### INFRA-415 - Compact the Grafana experiment panel
+
+_Date: 2026-12-09_
+
+Show the workload, base TPS, timeline reset, and experiment-wide logs on one line.
+Link each target badge to its measurement window and its own Loki logs.
+Match each badge color to the Grafana annotation marking the start of its measurement.
+Space the target badges below the header and size the panel for the estimated number of wrapped rows.
+Verified the open AWS bundle in Grafana and generated a two-target dashboard from saved internal-lab evidence.
+Passed 57 shared bundle, 107 AWS, and 292 internal-lab unit tests.

@@ -389,6 +389,7 @@ def build_restore(
     dashboard_path = "config/ckc-experiment.json"
     for root in (result_root, metrics_root, *run_dirs):
         if copy_portable(root / dashboard_path, destination / "dashboard/ckc-experiment.json", replacements):
+            copy_portable(root / "config/ckc-annotations.json", destination / "dashboard/ckc-annotations.json", replacements)
             break
     root_loki = sorted((result_root / "logs/loki").glob("*.jsonl"))
     loki_sources = [(path, path.name) for path in root_loki] or [
