@@ -1824,6 +1824,7 @@ class AwsSessionTest(unittest.TestCase):
                 "target_results": [{"id": "ckc", "status": "Success"}],
                 "local_result_dirs": {"ckc": str(run_dir)},
                 "local_result_dir": str(run_dir),
+                "source": {"commit": "a" * 40, "tags": ["v1.0"], "dirty": False},
             }
             controller = session_module.SessionController(session_dir, state)
             controller.prepare_experiment_bundle()
@@ -1833,6 +1834,10 @@ class AwsSessionTest(unittest.TestCase):
             self.assertTrue((session_dir / "result/COMPLETE").is_file())
 
         self.assertEqual("aws-smoke", summary["experiments"][0]["experiment"])
+        self.assertEqual(
+            {"revision": {"sha": "a" * 40, "tags": ["v1.0"]}},
+            summary["experiments"][0]["provenance"],
+        )
         self.assertEqual(str(run_dir), summary["experiments"][0]["targets"][0]["run_dir"])
 
     def test_terraform_state_and_provider_data_stay_in_the_session_directory(self) -> None:

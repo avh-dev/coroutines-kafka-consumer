@@ -808,8 +808,10 @@ class SessionController:
             self.run(["docker", "buildx", "version"])
         identity = self.aws_json(["sts", "get-caller-identity"])
         self.state["aws_identity"] = identity
+        commit = self.run(["git", "rev-parse", "HEAD"], capture=True)
         self.state["source"] = {
-            "commit": self.run(["git", "rev-parse", "HEAD"], capture=True),
+            "commit": commit,
+            "tags": self.run(["git", "tag", "--points-at", commit, "--sort=refname"], capture=True).splitlines(),
             "dirty": bool(self.run(["git", "status", "--porcelain"], capture=True)),
         }
         available_zones = self.aws_json([
@@ -2308,6 +2310,7 @@ class SessionController:
             })
 
         base_test_path = Path(self.config["targets"][0].get("local_test_definition") or self.config["targets"][0]["local_definition"])
+        source = self.state.get("source") or {}
         document = {
             "experiment_set_id": self.config["session_id"],
             "result_dir": str(result_root),
@@ -2327,6 +2330,13 @@ class SessionController:
             }],
             "exit_code": next((target["exit_code"] for target in targets if target["exit_code"]), 0),
         }
+        if source.get("commit"):
+            revision = {"sha": source["commit"]}
+            if source.get("tags"):
+                revision["tags"] = source["tags"]
+            if source.get("dirty"):
+                revision["dirty"] = True
+            document["experiments"][0]["provenance"] = {"revision": revision}
         self.attach_cost_evidence(result_root, document)
         json_write(result_root / "summary.json", document)
 

@@ -41,7 +41,7 @@ def accept_checkout(lab_root: Path, paths: list[Path]) -> dict[str, Any] | None:
 
 
 def record_run_provenance(
-    run_dir: Path, revision: dict[str, str], builds: dict[str, Any],
+    run_dir: Path, revision: dict[str, str | list[str]], builds: dict[str, Any],
 ) -> dict[str, Any]:
     metadata_path = run_dir / "run-metadata.json"
     if not metadata_path.is_file():

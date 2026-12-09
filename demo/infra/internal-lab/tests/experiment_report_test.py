@@ -1484,7 +1484,7 @@ class ExperimentReportTest(unittest.TestCase):
             })
             summary["resolved_experiment_path"] = str(resolved_experiment)
             run_dir = Path(summary["targets"][0]["run_dir"])
-            revision = {"sha": "b" * 40, "branch": "test-branch"}
+            revision = {"sha": "b" * 40, "branch": "test-branch", "tags": ["v1.0", "release&candidate"]}
             summary["provenance"] = {"revision": revision}
             image = {
                 "reference": "192.0.2.10:5000/ckc-perf/demo@sha256:" + "d" * 64,
@@ -1542,6 +1542,9 @@ class ExperimentReportTest(unittest.TestCase):
             report_text = render_markdown(report)
             self.assertIn("KEDA (Thread Stats CPU excluding JIT), 1–12 pods", report_text)
             self.assertIn("Experiment commit `bbbbbbbbbbbb` (test-branch)", report_text)
+            self.assertIn("Git tags · <code>v1.0</code>, <code>release&amp;candidate</code>", report_text)
+            self.assertIn('class="report-badge env-local">INTERNAL-LAB</span>', report_text)
+            self.assertIn('class="report-badge execution-complete">COMPLETED</span>', report_text)
             self.assertIn("| demo | `aaaaaaaaaaaa` | `sha256:dddddddddddd` | `sha256:eeeeeeeeeeee` |", report_text)
             svg = svg_renderer.load_profile_svg(report)
             self.assertNotIn("Planned time from workload start", svg)
@@ -1550,7 +1553,11 @@ class ExperimentReportTest(unittest.TestCase):
             report.environment["kafka"]["mode"] = "msk"
             report.environment["redis"]["mode"] = "elasticache"
             report.environment["environment"] = "aws"
+            report.environment["provider"] = "AWS"
+            report.execution_status = "INCOMPLETE"
             aws_markdown = render_markdown(report)
+            self.assertIn('class="report-badge env-aws">AWS</span>', aws_markdown)
+            self.assertIn('class="report-badge execution-problem">INCOMPLETE</span>', aws_markdown)
             self.assertNotIn("MSK CPU average", aws_markdown)
             self.assertNotIn("ElastiCache engine CPU maximum", aws_markdown)
             self.assertNotIn("Application nodes minimum", aws_markdown)
@@ -1670,14 +1677,7 @@ class ExperimentReportTest(unittest.TestCase):
             latency_path = latency.find("svg:path", ns).get("d")
             self.assertTrue(latency_path.startswith(f"M{px},"))
             self.assertEqual(2, latency_path.count("M"))
-            extended = latency.find('svg:g[@data-series="p99-extended"]', ns)
-            extended_path = extended.find("svg:path", ns)
-            self.assertEqual("4 3", extended_path.get("stroke-dasharray"))
-            self.assertEqual(2, extended_path.get("d").count("M"))
-            self.assertEqual(
-                ["91 s · p99 1.2 s · 15 s window · 101 samples", "93 s · p99 45 s · 30 s window · 102 samples"],
-                [title.text for title in extended.findall("svg:circle/svg:title", ns)],
-            )
+            self.assertIsNone(latency.find('svg:g[@data-series="p99-extended"]', ns))
             self.assertEqual("p99 above target · 90–91 s", latency.findtext("svg:circle/svg:title", namespaces=ns))
         self.assertNotEqual(published_xy[0][0], published_xy[1][0])
         self.assertEqual(published_xy[0][1], published_xy[1][1])
@@ -1730,7 +1730,8 @@ class ExperimentReportTest(unittest.TestCase):
                             and label.get("text-anchor") == "end")
             if peak_exceeds_target:
                 self.assertGreater(float(target_line.get("y1")), float(topic_plot.get("y")))
-                self.assertGreaterEqual(float(top_tick.text), 45)
+                self.assertGreaterEqual(float(top_tick.text), 30)
+                self.assertLess(float(top_tick.text), 45)
             else:
                 self.assertEqual(float(target_line.get("y1")), float(topic_plot.get("y")))
                 self.assertEqual("2", top_tick.text)
@@ -1742,8 +1743,8 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("### partial · warmup off", markdown)
         self.assertIn("20 s average", long_svg)
         self.assertIn("p99 · seconds · 5 s window", long_svg)
-        self.assertIn("p99 with a longer window (15 or 30 s)", long_svg)
-        self.assertNotIn("p99 with a longer window", legacy_svg)
+        self.assertNotIn("p99 with a longer window", long_svg)
+        self.assertNotIn("15- or 30-second window", markdown)
         self.assertNotIn("Planned load", long_svg)
 
     def test_results_timeline_aligns_pods_to_peak_and_keeps_highest_count_visible(self) -> None:
@@ -3557,6 +3558,7 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertNotIn("Kafka request efficiency is calculated", markdown)
             self.assertIn('class="metric-source-legend"', markdown)
             self.assertIn("Metric sources", markdown)
+            self.assertNotIn("Network packet capture", markdown)
 
     def test_report_renders_tcp_dump_without_capture_name_in_heading(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

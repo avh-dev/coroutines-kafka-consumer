@@ -94,6 +94,8 @@ class ManagedExperimentTest(unittest.TestCase):
         git = ["git", "-C", str(catalog), "-c", "user.name=Unit Test", "-c", "user.email=unit@example.com"]
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "commit", "-qm", "submit smoke"], check=True)
+        subprocess.run([*git, "tag", "test-lightweight"], check=True)
+        subprocess.run([*git, "tag", "-am", "release", "test-annotated"], check=True)
         sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
         (self.root / "config").mkdir()
         (self.root / "config/kubeconfig").touch()
@@ -111,6 +113,7 @@ class ManagedExperimentTest(unittest.TestCase):
         accepted = MANAGED.load_document(self.manager.request_path)["accepted_checkout"]
         self.assertEqual(sha, accepted["revision"]["sha"])
         self.assertTrue(accepted["revision"]["branch"])
+        self.assertEqual(["test-annotated", "test-lightweight"], accepted["revision"]["tags"])
         definition = accepted["definitions"][self.paths[0].name]
         self.assertEqual("smoke", definition["experiment"]["name"])
         self.assertTrue(definition["targets"])
