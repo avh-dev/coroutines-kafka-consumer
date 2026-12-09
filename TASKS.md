@@ -624,6 +624,7 @@
 | [INFRA-411](#infra-411) | Tune local CKC autoscaling and audit the Spring Kafka listener comparison. | DONE |
 | [INFRA-412](#infra-412) | Refine the local 10k autoscaling comparison and use HPA as its baseline. | DONE |
 | [INFRA-413](#infra-413) | Simplify experiment report charts and add Git tags to provenance. | DONE |
+| [INFRA-414](#infra-414) | Restore partition listeners with a worker pool and tune the Spring Kafka comparison for 10k TPS. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7837,3 +7838,14 @@ Show the standard p99 window on the timeline and describe it in the methodology.
 Record exact Git tags in run provenance, add subtle environment and execution badges,
 and show the packet capture source in the legend when a displayed metric uses it.
 Passed 292 internal-lab and 107 AWS unit tests and rendered saved reports from both environments.
+
+<a id="infra-414"></a>
+### INFRA-414 - Expand the Spring Kafka comparison
+
+_Date: 2026-12-09_
+
+Restore the second target with one listener per partition feeding a platform thread pool.
+Plan partitions for 10k TPS and use 4,000 queue slots and a one-second E2E limit across topics.
+Use 500 workers per topic for virtual threads and coroutines, with one virtual-thread carrier.
+Append a coroutine target with three partitions per topic to isolate the effect of partition count.
+Passed all 100 shared experiment orchestration tests.

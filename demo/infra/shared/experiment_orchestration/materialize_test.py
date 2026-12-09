@@ -18,29 +18,54 @@ class MaterializeTest(unittest.TestCase):
     def test_spring_kafka_processing_models_keep_topology_and_producer_linger_fixed(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/spring-kafka-processing-models-comparison.yaml"
         resolved = resolve_experiment_definition(source, environment="internal-lab")
+        self.assertEqual(
+            {1000},
+            {topic["max_e2e_latency_ms"] for topic in resolved.snapshot["workload"]["topics"].values()},
+        )
         with tempfile.TemporaryDirectory() as directory:
             targets = materialize_experiment(resolved, output_dir=Path(directory), repo_dir=REPO_ROOT)
+            virtual_target = next(target for target in targets if target.target.name == "topic-pollers-virtual-pool")
+            deployment = yaml.safe_load(virtual_target.deployment_plan_path.read_text(encoding="utf-8"))
+            manifests = render_project_manifests(deployment, DeploymentBindings(
+                run_id="spring-processing-models",
+                application_image="demo:latest", stubs_image="stubs:latest", load_test_image="load-test:latest",
+                kafka_bootstrap="kafka:9092", redis_host="redis", audit_host="audit",
+            ))
+            application = next(
+                item for item in manifests
+                if item["kind"] == "Deployment" and item["metadata"]["name"] == "ckc-demo"
+            )
+            application_env = application["spec"]["template"]["spec"]["containers"][0]["env"]
 
+        partitions = (35, 25, 220)
         expected = {
-            "base-listener": ((18, 13, 110), (1, 1, 1), 4000),
-            "thread-pool": ((1, 1, 1), (18, 13, 110), 4000),
-            "virtual-thread-pool": ((1, 1, 1), (18, 13, 110), 4000),
-            "coroutines": ((1, 1, 1), (500, 500, 500), 4096),
+            "partition-inline": (partitions, partitions, (1, 1, 1)),
+            "partition-pollers-platform-pool": (partitions, partitions, partitions),
+            "topic-pollers-platform-pool": (partitions, (1, 1, 1), partitions),
+            "topic-pollers-virtual-pool": (partitions, (1, 1, 1), (500, 500, 500)),
+            "topic-pollers-coroutines": (partitions, (1, 1, 1), (500, 500, 500)),
+            "topic-pollers-coroutines-3-partitions": ((3, 3, 3), (1, 1, 1), (500, 500, 500)),
         }
         self.assertEqual(list(expected), [target.target.name for target in targets])
         for target in targets:
             with self.subTest(target=target.target.name):
-                pollers, workers, queue_capacity = expected[target.target.name]
+                topic_partitions, pollers, workers = expected[target.target.name]
+                self.assertEqual(10000, target.plan["base_tps"])
                 topics = {topic["name"]: topic for topic in target.plan["topics"]}
                 for index, name in enumerate(("order", "batch", "telemetry")):
                     topic = topics[name]
-                    self.assertEqual((18, 13, 110)[index], topic["partitions"])
+                    self.assertEqual(topic_partitions[index], topic["partitions"])
                     self.assertEqual(pollers[index], topic["poll_loop_concurrency"])
                     self.assertEqual(workers[index], topic["worker_concurrency"])
-                    self.assertEqual(queue_capacity, topic["work_channel_capacity"])
+                    self.assertEqual(4000, topic["work_channel_capacity"])
                 self.assertEqual(100, target.target.test.definition["load_test"]["kafka_producer_linger_ms"])
                 self.assertIs(True, target.target.test.definition["load_test"]["audit_log_enabled"])
                 self.assertIs(True, target.target.definition["env"]["AUDIT_LOG_ENABLED"])
+        self.assertIn({
+            "name": "JAVA_TOOL_OPTIONS",
+            "value": "-XX:+UseSerialGC -Djdk.virtualThreadScheduler.parallelism=1 "
+                     "-Djdk.virtualThreadScheduler.maxPoolSize=1",
+        }, application_env)
 
     def test_aws_dedicated_warmup_uses_arm_node_and_separate_transport(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hpa-50k-30m.yaml"
