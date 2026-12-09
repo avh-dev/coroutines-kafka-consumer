@@ -626,6 +626,7 @@
 | [INFRA-413](#infra-413) | Simplify experiment report charts and add Git tags to provenance. | DONE |
 | [INFRA-414](#infra-414) | Restore partition listeners with a worker pool and tune the Spring Kafka comparison for 10k TPS. | DONE |
 | [INFRA-415](#infra-415) | Compact the experiment navigation panel in Grafana result bundles. | DONE |
+| [INFRA-416](#infra-416) | Match Grafana annotation tags, markers, and target badge colors. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7862,3 +7863,14 @@ Match each badge color to the Grafana annotation marking the start of its measur
 Space the target badges below the header and size the panel for the estimated number of wrapped rows.
 Verified the open AWS bundle in Grafana and generated a two-target dashboard from saved internal-lab evidence.
 Passed 57 shared bundle, 107 AWS, and 292 internal-lab unit tests.
+
+<a id="infra-416"></a>
+### INFRA-416 - Match Grafana annotation tag colors
+
+_Date: 2026-12-09_
+
+Use the target name as the annotation tag and keep the tooltip text to `measurement started`.
+Use Grafana's tag color for the timeline marker and target badge.
+Match the tooltip tag style and account for the wider badge padding when sizing the panel.
+Preserve separate measurement markers when the target name repeats.
+Verified matching colors in the Grafana tooltip and passed 457 unit tests.

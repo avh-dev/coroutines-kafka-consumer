@@ -813,10 +813,12 @@ class DashboardTest(unittest.TestCase):
             self.assertIn(">Reset Experiment Timeline</a>", panel_html)
             self.assertIn(">ckc.fixed.2&lt;&amp;</a>", panel_html)
             self.assertIn("</a> | <a", panel_html)
-            self.assertIn("border-radius:999px", panel_html)
-            self.assertIn("margin-top:10px", panel_html)
+            self.assertIn("border-radius:4px", panel_html)
+            self.assertIn('style="color:#fff">Logs</a>', panel_html)
+            self.assertIn("margin-top:13px", panel_html)
+            self.assertIn("padding:2px 8px", panel_html)
             self.assertEqual(3, panel.grid_height)
-            self.assertTrue(panel_html.startswith('<div><code>6min</code>, base TPS <code>12000</code> | '))
+            self.assertTrue(panel_html.split(">", 1)[1].startswith("<code>6min</code>, base TPS <code>12000</code> | "))
 
             params = parse_qs(urlsplit(logs).query)
             self.assertEqual(["1"], params["schemaVersion"])
@@ -833,8 +835,25 @@ class DashboardTest(unittest.TestCase):
             panel = experiment_panel(result_type="experiment", result_dir=result, run_dirs=[], start=None, end=None)
 
         self.assertIn("flex-wrap:wrap", panel.html)
-        self.assertEqual(10, panel.html.count("border-radius:999px"))
+        self.assertEqual(10, panel.html.count("border-radius:4px"))
         self.assertEqual(5, panel.grid_height)
+
+    def test_experiment_panel_keeps_all_markers_for_a_repeated_target_name(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result = Path(directory)
+            (result / "summary.json").write_text(json.dumps({"experiments": [{
+                "targets": [
+                    {"name": "ckc.cpu-60", "started_at": "2026-08-31T10:01:00Z"},
+                    {"name": "ckc.cpu-60", "started_at": "2026-08-31T10:02:00Z"},
+                ],
+            }]}))
+            panel = experiment_panel(result_type="experiment", result_dir=result, run_dirs=[], start=None, end=None)
+
+        query, = panel.annotation_queries
+        self.assertEqual({"type": "tags", "tags": ["ckc.cpu-60"], "limit": 2}, query["target"])
+        self.assertEqual("#497A3C", query["iconColor"])
+        self.assertEqual(2, len({marker["time"] for marker in panel.annotations}))
+        self.assertTrue(all(marker["tags"] == ["ckc.cpu-60"] for marker in panel.annotations))
 
 
 if __name__ == "__main__":

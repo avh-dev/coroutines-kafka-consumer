@@ -9,8 +9,17 @@ from pathlib import Path
 from typing import Any
 
 
-TARGET_COLORS = ("#5794f2", "#73bf69", "#ff9830", "#b877d9", "#f2495c", "#8ab8ff", "#f2cc0c", "#56c9c3")
+# This order matches the tag background palette in the bundled Grafana 11.6.0.
+GRAFANA_TAG_COLORS = (
+    "#D32D20", "#1E72B8", "#B240A2", "#705DA0", "#466803", "#497A3C", "#3D71AA",
+    "#B15415", "#890F02", "#6E6E6E", "#0A437C", "#6D1F62", "#584477", "#4C7A3F",
+    "#2F4F4F", "#BF1B00", "#7662B1", "#8A2EB8", "#517A00", "#000000", "#3F6833",
+    "#2F575E", "#99440A", "#AE561A", "#0E4AB4", "#58140C", "#052B51", "#511749",
+    "#3F2B5B",
+)
 BADGE_GAP_PX = 6
+BADGE_HORIZONTAL_PADDING_PX = 8
+BADGE_TOP_MARGIN_PX = 13
 BADGE_ROW_WIDTH_PX = 960
 
 
@@ -106,8 +115,9 @@ def experiment_summary(result_type: str, result_dir: Path) -> dict[str, Any]:
     return {}
 
 
-def html_link(label: str, url: str) -> str:
-    return f'<a href="{escape(url)}">{escape(label)}</a>'
+def html_link(label: str, url: str, *, color: str | None = None) -> str:
+    style = f' style="color:{escape(color)}"' if color else ""
+    return f'<a href="{escape(url)}"{style}>{escape(label)}</a>'
 
 
 def load_target(target: dict[str, Any], run_dir: Path | None) -> Target | None:
@@ -136,16 +146,28 @@ def load_target(target: dict[str, Any], run_dir: Path | None) -> Target | None:
     return Target(name, str(run_id) if run_id else None, start, end, logs_start)
 
 
+def grafana_tag_color(name: str) -> str:
+    # Grafana's hash reads UTF-16 code units and casts the left shift to signed int32.
+    code_units = name.lower().encode("utf-16-le")
+    tag_hash = 5381
+    for offset in range(0, len(code_units), 2):
+        shifted = ((tag_hash << 5) + 2**31) % 2**32 - 2**31
+        tag_hash += shifted + int.from_bytes(code_units[offset:offset + 2], "little")
+    return GRAFANA_TAG_COLORS[abs(tag_hash) % len(GRAFANA_TAG_COLORS)]
+
+
 def target_badge(target: Target, color: str) -> str:
+    text_color = "#fff"
     timeline = (
-        html_link(target.name, dashboard_url(target.start, target.end))
+        html_link(target.name, dashboard_url(target.start, target.end), color=text_color)
         if target.start and target.end else escape(target.name)
     )
     links = [timeline]
     if target.run_id and target.logs_start:
-        links.append(html_link("Logs", logs_url(target.logs_start, target.end, target.run_id)))
+        links.append(html_link("Logs", logs_url(target.logs_start, target.end, target.run_id), color=text_color))
     return (
-        f'<span style="display:inline-block;border:1px solid {color};border-radius:999px;padding:0 9px;font-size:13px">'
+        f'<span style="display:inline-block;background-color:{color};color:{text_color};'
+        f'border-radius:4px;padding:2px {BADGE_HORIZONTAL_PADDING_PX}px;font-size:13px">'
         + " | ".join(links) + "</span>"
     )
 
@@ -155,9 +177,12 @@ def badge_row_count(targets: list[Target]) -> int:
     rows = 1
     used = 0
     for target in targets:
-        # Allow 8 px per character, including the Logs label, and 20 px for padding and border.
+        # Allow 8 px per character, including the Logs label.
         has_logs = target.run_id and target.logs_start
-        width = min(BADGE_ROW_WIDTH_PX, 20 + 8 * (len(target.name) + (7 if has_logs else 0)))
+        width = min(
+            BADGE_ROW_WIDTH_PX,
+            2 * BADGE_HORIZONTAL_PADDING_PX + 8 * (len(target.name) + (7 if has_logs else 0)),
+        )
         if used and used + BADGE_GAP_PX + width > BADGE_ROW_WIDTH_PX:
             rows += 1
             used = 0
@@ -223,33 +248,33 @@ def experiment_panel(
     if logs_start:
         run_id = targets[0].run_id if len(targets) == 1 else None
         links.append(html_link("Logs", logs_url(logs_start, end, run_id)))
-    lines = ["<div>" + " | ".join(links) + "</div>"]
+    lines = ['<div style="font:14px/17px Inter, Helvetica, Arial, sans-serif">' + " | ".join(links) + "</div>"]
 
     badges = []
-    queries = []
+    queries: dict[str, dict[str, Any]] = {}
     annotations = []
-    for index, target in enumerate(targets):
-        color = TARGET_COLORS[index % len(TARGET_COLORS)]
+    for target in targets:
+        color = grafana_tag_color(target.name)
         badges.append(target_badge(target, color))
         if target.start:
-            timestamp = int(target.start.timestamp() * 1000)
-            tag = f"ckc-target:{target.run_id or index}:{timestamp}"
-            queries.append({
-                "name": target.name,
-                "datasource": {"type": "grafana", "uid": "-- Grafana --"},
-                "enable": True,
-                "hide": True,
-                "iconColor": color,
-                "target": {"type": "tags", "tags": [tag], "limit": 1},
-            })
+            if target.name not in queries:
+                queries[target.name] = {
+                    "name": target.name,
+                    "datasource": {"type": "grafana", "uid": "-- Grafana --"},
+                    "enable": True,
+                    "hide": True,
+                    "iconColor": color,
+                    "target": {"type": "tags", "tags": [target.name], "limit": 0},
+                }
+            queries[target.name]["target"]["limit"] += 1
             annotations.append({
-                "time": timestamp,
-                "tags": [tag],
-                "text": f"{escape(target.name)} · measurement started",
+                "time": int(target.start.timestamp() * 1000),
+                "tags": [target.name],
+                "text": "measurement started",
             })
     if badges:
         lines.append(
-            f'<div style="display:flex;flex-wrap:wrap;gap:{BADGE_GAP_PX}px;margin-top:10px">'
+            f'<div style="display:flex;flex-wrap:wrap;gap:{BADGE_GAP_PX}px;margin-top:{BADGE_TOP_MARGIN_PX}px">'
             + "".join(badges) + "</div>"
         )
-    return ExperimentPanel("\n".join(lines), 2 + badge_row_count(targets), queries, annotations)
+    return ExperimentPanel("\n".join(lines), 2 + badge_row_count(targets), list(queries.values()), annotations)

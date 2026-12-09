@@ -60,10 +60,18 @@ def import_markers(url: str, authorization: str, markers: list[dict[str, Any]]) 
     headers = {"Authorization": f"Basic {authorization}"}
     imported = 0
     for marker in markers:
-        params = urllib.parse.urlencode({"tags": marker["tags"], "limit": 1}, doseq=True)
+        timestamp = marker["time"]
+        params = urllib.parse.urlencode({
+            "tags": marker["tags"],
+            "from": timestamp - 1,
+            "to": timestamp + 1,
+        }, doseq=True)
         lookup = urllib.request.Request(f"{endpoint}?{params}", headers=headers)
         with urllib.request.urlopen(lookup, timeout=5) as response:
-            if json.load(response):
+            if any(
+                item["time"] == timestamp and item.get("text") == marker["text"]
+                for item in json.load(response)
+            ):
                 continue
         request = urllib.request.Request(
             endpoint,
