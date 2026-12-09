@@ -623,6 +623,7 @@
 | [INFRA-410](#infra-410) | Consolidate identical workload image provenance in experiment reports. | DONE |
 | [INFRA-411](#infra-411) | Tune local CKC autoscaling and audit the Spring Kafka listener comparison. | DONE |
 | [INFRA-412](#infra-412) | Refine the local 10k autoscaling comparison and use HPA as its baseline. | DONE |
+| [INFRA-413](#infra-413) | Simplify experiment report charts and add Git tags to provenance. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7826,3 +7827,13 @@ _Date: 2026-12-09_
 Compare HPA as the baseline with KEDA using Thread Stats CPU excluding native JIT.
 Set producer linger to 150 ms, consumer fetch wait to 170 ms, and the E2E latency target to 1,000 ms on all topics.
 Passed all 100 shared experiment orchestration tests.
+
+<a id="infra-413"></a>
+### INFRA-413 - Refine experiment reports
+
+_Date: 2026-12-09_
+
+Show the standard p99 window on the timeline and describe it in the methodology.
+Record exact Git tags in run provenance, add subtle environment and execution badges,
+and show the packet capture source in the legend when a displayed metric uses it.
+Passed 292 internal-lab and 107 AWS unit tests and rendered saved reports from both environments.

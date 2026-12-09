@@ -82,8 +82,7 @@ def report_methodology() -> list[str]:
         "Audit throughput groups unique Kafka publications and first successful completions by their event time. "
         f"Timeline throughput uses a trailing {THROUGHPUT_WINDOW_SECONDS}-second mean. "
         "Per-topic E2E latency p99 uses valid completion latencies in a trailing five-second window. "
-        "Dashed p99 points use the shortest usable 15- or 30-second window when the latest five seconds contain between one and 99 valid completions. "
-        "Each plotted point requires at least 100 samples. Above-target intervals are calculated from the fixed five-second series.",
+        "Each plotted point requires at least 100 samples. The same series identifies above-target intervals.",
         "When the peak-to-cooldown transition is covered, the right-hand pod axis aligns the last sample before the transition with the peak Published rate up to that point. Read each target's pod counts from its own axis.",
         "",
         "An exceedance uses a strict greater-than comparison with the configured E2E target. Time above target counts only observed p99 exceedances, with overlapping topic intervals counted once.",
@@ -424,6 +423,11 @@ def provenance_block(report: ExperimentReport) -> list[str]:
         return []
     branch = f" ({escaped(revision['branch'])})" if revision.get("branch") else ""
     lines = ["### Run provenance", "", f"Experiment commit `{revision['sha'][:12]}`{branch}", ""]
+    if tags := revision.get("tags"):
+        tag_list = ", ".join(f"<code>{escaped(tag)}</code>" for tag in tags)
+        lines.extend([f"Git {'tag' if len(tags) == 1 else 'tags'} · {tag_list}", ""])
+    if revision.get("dirty"):
+        lines.extend(["The checkout contained uncommitted changes.", ""])
     targets_by_images: dict[tuple[tuple[str, str, str, tuple[str, ...]], ...], list[str]] = {}
     for target in report.targets:
         images = []
@@ -456,10 +460,26 @@ def provenance_block(report: ExperimentReport) -> list[str]:
     return lines
 
 
+def metric_source_legend(lines: list[str]) -> str:
+    capture = (
+        '<div><span class="metric-source source-c">C</span>Network packet capture</div>'
+        if any('class="metric-source source-c" title=' in line for line in lines)
+        else ""
+    )
+    return (
+        '<div class="metric-source-legend">'
+        '<strong>Metric sources</strong>'
+        '<div><span class="metric-source source-a">A</span>Audit records</div>'
+        '<div><span class="metric-source source-p">P</span>Prometheus time series</div>'
+        f'{capture}</div>'
+    )
+
+
 def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> str:
     targets = report.targets
     column_count = len(targets) + 1
     environment = report.environment if isinstance(report.environment, dict) else {}
+    environment_label = str(environment.get("provider") or environment.get("environment") or "unknown").upper()
     kafka = environment.get("kafka") if isinstance(environment.get("kafka"), dict) else {}
     redis = environment.get("redis") if isinstance(environment.get("redis"), dict) else {}
     kafka_mode = str(kafka.get("mode") or "").lower()
@@ -495,15 +515,6 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     available_topics = {topic for target in targets for topic in target.topic_evidence}
     topics = [topic for topic in preferred_topics if topic in available_topics]
     topics.extend(sorted(available_topics - set(topics)))
-    metric_source_legend = (
-        '<div class="metric-source-legend">'
-        '<strong>Metric sources</strong>'
-        '<div><span class="metric-source source-a">A</span>Audit records</div>'
-        '<div><span class="metric-source source-p">P</span>Prometheus time series</div>'
-        '<div><span class="metric-source source-c">C</span>Network packet capture</div>'
-        '</div>'
-    )
-
     def capture_title(name: str) -> str:
         del name
         return "TCP dump"
@@ -1073,6 +1084,11 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         'table.comparison .topic-name{font-weight:600}'
         'table.comparison .topic-requirements{font-size:.88em;color:#57606a}'
         '.report-execution-time{margin-top:-.35em;color:#57606a}'
+        '.report-badge{display:inline-block;padding:.12em .65em;border:1px solid #d0d7de;border-radius:1em;background:#f6f8fa;color:#424a53;font-size:.88em}'
+        '.report-badge.env-local{background:#e8f2f8;border-color:#c5dce9;color:#244b63}'
+        '.report-badge.env-aws{background:#f0ecf7;border-color:#dbd1e9;color:#503b6d}'
+        '.report-badge.execution-complete{background:#e9f4ed;border-color:#c6e1cf;color:#275c3c}'
+        '.report-badge.execution-problem{background:#faecec;border-color:#edcccc;color:#8b3434}'
         '.stub-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}'
         '.stub-card{border:1px solid var(--topic-border);border-radius:8px;padding:12px 14px;background:#f8fafc}'
         '.stub-card h4{margin:0 0 4px}.stub-card .downstream-context{margin:0 0 10px;color:#57606a;font-size:.85em}'
@@ -1094,7 +1110,6 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     lines = [
         "### Application target configurations",
         "",
-        report_styles,
         '<table class="comparison">',
         "<thead><tr><th></th>" + "".join(
             f'<th>{"Baseline<br>" if len(targets) > 1 and index == 0 else ""}<span class="target-name">{escaped(target.name)}</span></th>'
@@ -1544,16 +1559,24 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     ])
     configuration_block = list(lines)
     configuration_rendering = False
+    environment_class = {"AWS": " env-aws", "BARE METAL": " env-local", "INTERNAL-LAB": " env-local"}.get(
+        environment_label, "",
+    )
+    execution_class = {
+        "COMPLETED": " execution-complete", "INCOMPLETE": " execution-problem", "FAILED": " execution-problem",
+    }.get(report.execution_status, "")
     lines = [
         "# CKC Lab Experiment Report",
         "",
         f"## {escaped(report.name)}",
         "",
+        report_styles,
+        "",
         f'<p class="report-execution-time">{escaped(execution_time(report))}</p>',
         "",
-        f"**Environment:** `{escaped(str(report.environment.get('provider') or report.environment.get('environment') or 'unknown').upper())}`",
+        f'<p><strong>Environment:</strong> <span class="report-badge{environment_class}">{escaped(environment_label)}</span></p>',
         "",
-        f"**Execution:** `{escaped(report.execution_status)}`",
+        f'<p><strong>Execution:</strong> <span class="report-badge{execution_class}">{escaped(report.execution_status)}</span></p>',
         "",
         f"Generated {escaped(report.generated_at)} · report generator v{REPORT_GENERATOR_VERSION}",
         "",
@@ -1576,8 +1599,6 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         "",
         *e2e_targets,
         "## Results",
-        "",
-        metric_source_legend,
         "",
         "### Highlights",
         "",
@@ -1962,13 +1983,16 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         isinstance(step, dict) and step.get("type") == "kafka-network-counters"
         for definition, _ in diagnostic_definitions for step in definition.get("diagnostic_steps", [])
     )
+    main_legend_index = lines.index("### Highlights")
+    lines[main_legend_index:main_legend_index] = [metric_source_legend(lines), ""]
     if not diagnostics and not (diagnostic_steps or (scheduled_network_counters and network_counter_rows)):
         return "\n".join([*lines, *report_methodology()])
     main_lines = lines
     lines = [
         "# Experiment diagnostics", "", f"## {escaped(report.name)}", "",
-        "[Main report](report.md)", "", report_styles, "", metric_source_legend, "",
+        "[Main report](report.md)", "", report_styles, "",
     ]
+    diagnostics_legend_index = len(lines)
     load_duration = sum(
         float(phase.get("duration_seconds") or 0)
         for phase in report.test_definition.get("load_phases", [])
@@ -2397,7 +2421,9 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             "",
         ])
     if not diagnostics:
+        main_lines[main_legend_index] = metric_source_legend([*main_lines, *lines])
         return "\n".join([*main_lines, *lines, *report_methodology()])
+    lines[diagnostics_legend_index:diagnostics_legend_index] = [metric_source_legend(lines), ""]
     lines.extend(render_warmup_and_resources(targets))
     lines.extend([
         "## Methodology and artifacts",
@@ -2412,7 +2438,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         "",
         "A dash means the setting is not applicable or was not configured. `unavailable` means the report expected measured evidence but the required samples or audit distribution were absent.",
         "",
-        "Metric-source badges identify audit records (A), Prometheus samples (P), packet captures (C), and nftables Kafka counters (N). Every diagnostic subsection states or inherits its own named measurement window; diagnostic totals must not be combined across different windows.",
+        "Every diagnostic subsection uses its own named measurement window. Compare diagnostic totals within the same window.",
         "",
     ])
     def has_rows_before_next_subsection(index: int) -> bool:
