@@ -627,6 +627,7 @@
 | [INFRA-414](#infra-414) | Restore partition listeners with a worker pool and tune the Spring Kafka comparison for 10k TPS. | DONE |
 | [INFRA-415](#infra-415) | Compact the experiment navigation panel in Grafana result bundles. | DONE |
 | [INFRA-416](#infra-416) | Match Grafana annotation tags, markers, and target badge colors. | DONE |
+| [INFRA-417](#infra-417) | Show compact autoscaling summaries and expandable settings in experiment reports. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7874,3 +7875,14 @@ Use Grafana's tag color for the timeline marker and target badge.
 Match the tooltip tag style and account for the wider badge padding when sizing the panel.
 Preserve separate measurement markers when the target name repeats.
 Verified matching colors in the Grafana tooltip and passed 457 unit tests.
+
+<a id="infra-417"></a>
+### INFRA-417 - Show autoscaling settings in experiment reports
+
+_Date: 2026-12-09_
+
+Keep the autoscaling comparison compact and show per-target settings in an expandable block.
+Surface differing settings directly in the comparison for matching autoscaler types and workloads.
+Show the static replica row when the experiment has no autoscalers.
+Regenerated the two open internal-lab reports and verified rendering against saved AWS results.
+Passed 292 internal-lab, 107 AWS, and 100 shared orchestration unit tests.
