@@ -98,31 +98,30 @@ def prepare(result_dir: Path, repo_root: Path, environment: str) -> None:
         environment_dashboard_options,
         parse_instant,
         patch_dashboard,
-        result_log_window,
         result_window,
     )
-    from result_bundle.presentation import experiment_panel_markdown
+    from result_bundle.presentation import experiment_panel
 
     result_type = "experiment" if (result_dir / "summary.json").is_file() else "run"
     if result_type == "experiment":
         summary = load_json(result_dir / "summary.json")
+        runs_root = result_dir / "runs"
         configured_runs = [
             Path(str(target.get("run_dir")))
             for experiment in summary.get("experiments", [])
             for target in experiment.get("targets", [])
             if target.get("run_dir")
         ]
-        run_dirs = [path for path in configured_runs if path.is_dir()]
+        resolved_runs = [path if path.is_dir() else runs_root / path.name for path in configured_runs]
+        run_dirs = [path for path in resolved_runs if path.is_dir()]
         if not run_dirs:
-            run_dirs = sorted(path for path in (result_dir / "runs").iterdir() if path.is_dir()) if (result_dir / "runs").is_dir() else []
+            run_dirs = sorted(path for path in runs_root.iterdir() if path.is_dir()) if runs_root.is_dir() else []
         if not run_dirs:
             raise RuntimeError(f"Experiment result does not contain run directories: {result_dir}")
         start, end = result_window(run_dirs)
-        logs_start, logs_end = result_log_window(run_dirs)
         experiments = [item for item in summary.get("experiments", []) if isinstance(item, dict)]
         label = str(experiments[0].get("experiment") if experiments else result_dir.name)
         title = f"CKC experiment: {label} ({result_dir.name})"
-        loki_selector = '{run_id=~".+"}'
         metadata_values = [load_json(run_dir / "run-metadata.json") for run_dir in run_dirs]
     else:
         run_dirs = [result_dir]
@@ -141,17 +140,13 @@ def prepare(result_dir: Path, repo_root: Path, environment: str) -> None:
         metadata["archived_log_lines"] = build_loki_jsonl(result_dir, run_id, logs_start, logs_end)
         label = str(metadata.get("test_name", run_id))
         title = f"CKC experiment: {label} ({run_id})"
-        loki_selector = f'{{run_id="{run_id}"}}'
         metadata_values = [metadata]
-    markdown = experiment_panel_markdown(
+    panel = experiment_panel(
         result_type=result_type,
         result_dir=result_dir,
         run_dirs=run_dirs,
         start=start,
         end=end,
-        logs_start=logs_start,
-        logs_end=logs_end,
-        loki_selector=loki_selector,
     )
     source = result_dir / "config/ckc-overview.json"
     target = result_dir / "config/ckc-experiment.json"
@@ -166,11 +161,14 @@ def prepare(result_dir: Path, repo_root: Path, environment: str) -> None:
         source,
         target,
         title=title,
-        markdown=markdown,
+        panel_html=panel.html,
+        info_height=panel.grid_height,
+        annotation_queries=panel.annotation_queries,
         start=start,
         end=end,
         **environment_options,
     )
+    (target.parent / "ckc-annotations.json").write_text(json.dumps(panel.annotations, indent=2) + "\n", encoding="utf-8")
     (result_dir / "config/result-capabilities.json").write_text(json.dumps({
         "environment": environment,
         "available": ["application", "kafka-lag", "load-test", "pod-resources", "redis-client", "thread-stats"],

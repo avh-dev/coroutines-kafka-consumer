@@ -5,6 +5,8 @@ import os
 import re
 import tempfile
 import unittest
+from html import unescape
+from urllib.parse import parse_qs, urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,10 +17,9 @@ from dashboard import (
     materialize_environment_dashboard,
     metric_names_from_dashboard,
     patch_dashboard,
-    result_log_window,
 )
 from prepare import has_parallel_consumer_target, prepare
-from presentation import experiment_panel_markdown
+from presentation import experiment_panel
 
 
 class DashboardTest(unittest.TestCase):
@@ -673,7 +674,7 @@ class DashboardTest(unittest.TestCase):
                 source,
                 target,
                 title="AWS run",
-                markdown="hello",
+                panel_html="hello",
                 start=datetime(2026, 8, 30, 10, 1, 20, tzinfo=timezone.utc),
                 end=datetime(2026, 8, 30, 10, 11, 40, tzinfo=timezone.utc),
                 excluded_row_titles={"Host"},
@@ -715,7 +716,7 @@ class DashboardTest(unittest.TestCase):
                 self.assertIn(namespace, decoded_content)
                 options = environment_dashboard_options(environment, kafka_mode)
                 restored = root / f"{environment}-{kafka_mode}-restore.json"
-                patch_dashboard(source, restored, title="Experiment", markdown="", start=None, end=None, **options)
+                patch_dashboard(source, restored, title="Experiment", panel_html="", start=None, end=None, **options)
                 for path in (target, restored):
                     dashboard = json.loads(path.read_text(encoding="utf-8"))
                     rows = {panel["title"]: panel for panel in dashboard["panels"]}
@@ -781,30 +782,14 @@ class DashboardTest(unittest.TestCase):
             (root / "dashboard.json").write_text(json.dumps({"targets": [{"expr": "rate(demo_requests_total[5m])"}]}))
             self.assertEqual(["demo_requests_total"], metric_names_from_dashboard(root))
 
-    def test_log_window_includes_orchestration_before_workload(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            run_dir = Path(directory)
-            (run_dir / "run-status.json").write_text(json.dumps({
-                "orchestration_started_at": "2026-08-31T09:58:20Z",
-                "started_at": "2026-08-31T10:01:20Z",
-                "ended_at": "2026-08-31T10:07:40Z",
-            }))
-            start, end = result_log_window(run_dirs=[run_dir])
-
-        self.assertEqual(datetime(2026, 8, 31, 9, 56, 20, tzinfo=timezone.utc), start)
-        self.assertEqual(datetime(2026, 8, 31, 10, 9, 40, tzinfo=timezone.utc), end)
-
     def test_shared_experiment_panel_links_run_and_logs_to_exact_ranges(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             run_dir = Path(directory)
             (run_dir / "run-metadata.json").write_text(json.dumps({
-                "test_name": "ckc.fixed.2",
+                "run_id": "run-a",
+                "test_name": "ckc.fixed.2<&",
                 "test_definition": "6min",
                 "load_test": {"base_tps": 12000},
-                "application": {"run_profile": "ckc", "replica_count": 2},
-                "run_plan": {"topics": [{
-                    "name": "order", "partitions": 2, "worker_concurrency": 105, "poll_loop_concurrency": 1,
-                }]},
             }))
             (run_dir / "run-status.json").write_text(json.dumps({
                 "status": "COMPLETED",
@@ -812,24 +797,44 @@ class DashboardTest(unittest.TestCase):
                 "started_at": "2026-08-31T10:01:20Z",
                 "ended_at": "2026-08-31T10:07:40Z",
             }))
-            markdown = experiment_panel_markdown(
+            panel = experiment_panel(
                 result_type="run",
                 result_dir=run_dir,
                 run_dirs=[run_dir],
                 start=datetime(2026, 8, 31, 10, 1, 20, tzinfo=timezone.utc),
                 end=datetime(2026, 8, 31, 10, 7, 40, tzinfo=timezone.utc),
-                logs_start=datetime(2026, 8, 31, 9, 58, 20, tzinfo=timezone.utc),
-                logs_end=datetime(2026, 8, 31, 10, 7, 40, tzinfo=timezone.utc),
-                loki_selector='{run_id="run-a"}',
             )
-            self.assertIn("[Reset time range](/d/ckc-experiment/ckc-experiment?", markdown)
-            self.assertIn("from=1788170460000", markdown)
-            self.assertIn("to=1788170880000", markdown)
-            self.assertIn("[Open logs](/explore?", markdown)
-            self.assertIn("1788170280000", markdown)
-            self.assertIn("run_id", markdown)
-            self.assertIn("[ckc.fixed.2](/d/ckc-experiment/ckc-experiment?", markdown)
-            self.assertIn("2/105/1", markdown)
+            panel_html = panel.html
+            reset, all_logs, timeline, logs = (unescape(url) for url in re.findall(r'href="([^"]+)"', panel_html))
+            self.assertEqual(reset, timeline)
+            self.assertEqual(all_logs, logs)
+            self.assertIn("from=1788170460000", timeline)
+            self.assertIn("to=1788170880000", timeline)
+            self.assertIn(">Reset Experiment Timeline</a>", panel_html)
+            self.assertIn(">ckc.fixed.2&lt;&amp;</a>", panel_html)
+            self.assertIn("</a> | <a", panel_html)
+            self.assertIn("border-radius:999px", panel_html)
+            self.assertIn("margin-top:10px", panel_html)
+            self.assertEqual(3, panel.grid_height)
+            self.assertTrue(panel_html.startswith('<div><code>6min</code>, base TPS <code>12000</code> | '))
+
+            params = parse_qs(urlsplit(logs).query)
+            self.assertEqual(["1"], params["schemaVersion"])
+            pane = json.loads(params["panes"][0])["logs"]
+            self.assertEqual({"from": "1788170280000", "to": "1788170880000"}, pane["range"])
+            self.assertEqual('{run_id="run-a"}', pane["queries"][0]["expr"])
+
+    def test_experiment_panel_reserves_height_for_wrapped_target_badges(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result = Path(directory)
+            (result / "summary.json").write_text(json.dumps({"experiments": [{
+                "targets": [{"name": f"target-with-a-long-label-{index}"} for index in range(10)],
+            }]}))
+            panel = experiment_panel(result_type="experiment", result_dir=result, run_dirs=[], start=None, end=None)
+
+        self.assertIn("flex-wrap:wrap", panel.html)
+        self.assertEqual(10, panel.html.count("border-radius:999px"))
+        self.assertEqual(5, panel.grid_height)
 
 
 if __name__ == "__main__":

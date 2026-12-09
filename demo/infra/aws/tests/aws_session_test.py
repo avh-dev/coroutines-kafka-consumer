@@ -14,9 +14,11 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
@@ -1724,12 +1726,13 @@ class AwsSessionTest(unittest.TestCase):
             manifest = json.loads((result / "artifact-manifest.json").read_text(encoding="utf-8"))
             paths = {item["path"] for item in manifest["files"]}
             dashboard = json.loads((result / "config" / "ckc-experiment.json").read_text(encoding="utf-8"))
-            experiment_markdown = dashboard["panels"][0]["options"]["content"]
+            panel_html = dashboard["panels"][0]["options"]["content"]
         self.assertIn("config/ckc-experiment.json", paths)
+        self.assertIn("config/ckc-annotations.json", paths)
         self.assertIn("config/result-capabilities.json", paths)
-        self.assertIn("[Reset time range](/d/ckc-experiment/ckc-experiment?", experiment_markdown)
-        self.assertIn("[Open logs](/explore?", experiment_markdown)
-        self.assertNotIn("| Property | Value |", experiment_markdown)
+        self.assertIn(">Reset Experiment Timeline</a>", panel_html)
+        self.assertIn(">Logs</a>", panel_html)
+        self.assertNotIn("<table", panel_html)
         self.assertNotIn("MSK CloudWatch Time Lag", json.dumps(dashboard))
 
     def test_experiment_bundle_uses_shared_multi_target_grafana_panel(self) -> None:
@@ -1761,7 +1764,12 @@ class AwsSessionTest(unittest.TestCase):
                     "test_definition": "smoke",
                     "base_tps": 5000,
                     "targets": [
-                        {"name": profile, "run_dir": str(run_dir), "run_status": {"status": "COMPLETED"}, "exit_code": 0}
+                        {
+                            "name": profile,
+                            "run_dir": str(result / "old-runs" / run_dir.name) if profile == "ckc" else str(run_dir),
+                            "run_status": {"status": "COMPLETED"},
+                            "exit_code": 0,
+                        }
                         for profile, run_dir in zip(("spring-kafka", "ckc"), run_dirs)
                     ],
                 }],
@@ -1774,14 +1782,35 @@ class AwsSessionTest(unittest.TestCase):
                 "--environment", "aws",
             ], check=True)
             dashboard = json.loads((result / "config/ckc-experiment.json").read_text(encoding="utf-8"))
-            markdown = dashboard["panels"][0]["options"]["content"]
+            markers = json.loads((result / "config/ckc-annotations.json").read_text(encoding="utf-8"))
+        panel = dashboard["panels"][0]
+        self.assertEqual("html", panel["options"]["mode"])
+        self.assertEqual(3, panel["gridPos"]["h"])
+        panel_html = panel["options"]["content"]
+        self.assertTrue(panel_html.startswith('<div><code>smoke</code>, base TPS <code>5000</code> | '))
+        self.assertIn(">spring-kafka</a>", panel_html)
+        self.assertIn(">ckc</a>", panel_html)
+        self.assertNotIn("<table", panel_html)
 
-        self.assertIn("Workload `smoke`, base TPS `5000`", markdown)
-        self.assertIn("spring-kafka", markdown)
-        self.assertIn("ckc", markdown)
-        self.assertIn("[Reset time range](/d/ckc-experiment/ckc-experiment?", markdown)
-        self.assertIn("[Open logs](/explore?", markdown)
-        self.assertIn("[spring-kafka](/d/ckc-experiment/ckc-experiment?", markdown)
+        reset_url, all_logs, spring_url, spring_logs, ckc_url, ckc_logs = (
+            unescape(url) for url in re.findall(r'href="([^"]+)"', panel_html)
+        )
+        self.assertNotEqual(reset_url, spring_url)
+        self.assertNotEqual(spring_url, ckc_url)
+        for url, expression in (
+            (all_logs, '{run_id=~".+"}'),
+            (spring_logs, '{run_id="run-1"}'),
+            (ckc_logs, '{run_id="run-2"}'),
+        ):
+            params = parse_qs(urlsplit(url).query)
+            pane = json.loads(params["panes"][0])["logs"]
+            self.assertEqual(expression, pane["queries"][0]["expr"])
+
+        spring, ckc = [query for query in dashboard["annotations"]["list"] if not query.get("builtIn")]
+        self.assertNotEqual(spring["iconColor"], ckc["iconColor"])
+        for query, marker in zip((spring, ckc), markers, strict=True):
+            self.assertEqual(query["target"]["tags"], marker["tags"])
+            self.assertIn(f'border:1px solid {query["iconColor"]}', panel_html)
 
     def test_controller_builds_portable_experiment_root_from_target_results(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

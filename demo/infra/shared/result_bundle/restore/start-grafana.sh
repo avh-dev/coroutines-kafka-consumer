@@ -190,6 +190,12 @@ if ! curl -fsS "http://${CKC_RESTORE_BIND_ADDRESS}:${GRAFANA_PORT}/api/health" >
   exit 1
 fi
 
+if [ -f "${RESTORE_DIR}/dashboard/ckc-annotations.json" ]; then
+  python3 "${IMPLEMENTATION_DIR}/import-grafana-annotations.py" \
+    --grafana-url "http://${CKC_RESTORE_BIND_ADDRESS}:${GRAFANA_PORT}" \
+    --markers "${RESTORE_DIR}/dashboard/ckc-annotations.json"
+fi
+
 START_COMPLETE=1
 echo "[7/7] Evidence restore is ready."
 echo

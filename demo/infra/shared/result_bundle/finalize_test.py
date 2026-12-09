@@ -191,6 +191,7 @@ class CanonicalFinalizerTest(unittest.TestCase):
             config = result / "config"
             config.mkdir()
             (config / "ckc-experiment.json").write_text('{"title":"dashboard"}\n', encoding="utf-8")
+            (config / "ckc-annotations.json").write_text('[{"time":1780000000000}]\n', encoding="utf-8")
             loki = result / "logs/loki"
             loki.mkdir(parents=True)
             (loki / "kubernetes.jsonl").write_text(
@@ -335,6 +336,7 @@ class CanonicalFinalizerTest(unittest.TestCase):
                 self.assertIn(f"](assets/{filename})", evidence_report)
                 self.assertTrue((extracted_report / "assets" / filename).is_file())
             self.assertIn(f"{identity}/restore/dashboard/ckc-experiment.json", evidence_names)
+            self.assertIn(f"{identity}/restore/dashboard/ckc-annotations.json", evidence_names)
             self.assertIn(f"{identity}/restore/loki-data/chunk", evidence_names)
             self.assertFalse(any(name.endswith(".jsonl") for name in evidence_names))
             self.assertIn(f"{identity}/restore/victoriametrics-data.tar.gz", evidence_names)
