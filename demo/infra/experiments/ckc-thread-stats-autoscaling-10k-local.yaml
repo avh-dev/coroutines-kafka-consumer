@@ -1,7 +1,8 @@
 schema_version: 2
 name: ckc-thread-stats-autoscaling-10k-local
 description: >-
-  Compare ordinary CPU HPA with Thread Stats CPU excluding native JIT. Both CKC
+  Compare HPA with KEDA, which scales on CPU usage excluding native JIT
+  compilation, calculated from metrics provided by Thread Stats. Both CKC
   targets run the same one-hour 10k/s normal-ramp profile on deliberately small
   400m pods, so JVM compilation can expose cascading scale-out behaviour.
 workload:
@@ -31,7 +32,7 @@ workload:
     max_brewing_steps: 8
     diagnostics_blob_size: 64
     stats_log_interval_seconds: 15
-    kafka_producer_linger_ms: 300
+    kafka_producer_linger_ms: 150
     kafka_producer_batch_size: 32768
     kafka_producer_compression_type: lz4
     kafka_producer_buffer_memory: 67108864
@@ -54,13 +55,12 @@ workload:
     start: 28m
     duration: 5m
   topics:
-    order: {kafka_topic: order.events.v1, traffic_percent: 40, max_e2e_latency_ms: 2000}
-    batch: {kafka_topic: batch.events.v1, traffic_percent: 40, max_e2e_latency_ms: 2000}
-    telemetry: {kafka_topic: cauldron.events.v1, traffic_percent: 20, max_e2e_latency_ms: 2000}
+    order: {kafka_topic: order.events.v1, traffic_percent: 40, max_e2e_latency_ms: 1000}
+    batch: {kafka_topic: batch.events.v1, traffic_percent: 40, max_e2e_latency_ms: 1000}
+    telemetry: {kafka_topic: cauldron.events.v1, traffic_percent: 20, max_e2e_latency_ms: 1000}
 targets:
 - &ckc_target
-  name: ckc.thread-stats-no-jit
-  annotation_label: Thread Stats CPU without JIT
+  name: HPA
   implementation: ckc
   application: &small_ckc_application
     placement: worker
@@ -69,6 +69,38 @@ targets:
       requests: {cpu: 400m, memory: 512Mi}
       limits: {memory: 1280Mi}
     java_options: -Xms256m -Xmx768m -Xss256k -XX:+UseSerialGC
+    hpa:
+      enabled: true
+      min_replicas: 1
+      max_replicas: 12
+      target_cpu_utilization_percentage: 75
+      scale_down_stabilization_window_seconds: 120
+  runtime:
+    env:
+      DEMO_CONSUMER_PROCESSING_ENABLED: true
+      AUDIT_LOG_ENABLED: true
+      METRICS_IMPLEMENTATION: MICROMETER
+      KAFKA_CLIENT_METRICS_ENABLED: false
+      SPRING_KAFKA_LISTENER_METRICS_ENABLED: false
+      PROCESSING_DISPATCHER_TYPE: FIXED
+      WORKER_DISPATCHER_THREADS: 1
+      KAFKA_CONSUMER_FETCH_MIN_BYTES: 65536
+      KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 170
+      KAFKA_CONSUMER_MAX_POLL_RECORDS: 2000
+      KAFKA_CONSUMER_FETCH_MAX_BYTES: 52428800
+      KAFKA_CONSUMER_MAX_PARTITION_FETCH_BYTES: 1048576
+      TELEMETRY_KAFKA_CONSUMER_FETCH_MIN_BYTES: 16384
+      TELEMETRY_KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 170
+    planning_latency: {order_ms: 8, batch_ms: 7, telemetry_ms: 21}
+    parallelism: [workers]
+    topics:
+      order: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
+      batch: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
+      telemetry: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY}
+- <<: *ckc_target
+  name: KEDA.no-jit
+  application:
+    <<: *small_ckc_application
     hpa:
       enabled: true
       min_replicas: 1
@@ -86,40 +118,6 @@ targets:
         polling_interval_seconds: 15
         scale_up: {max_pods: 2, period_seconds: 60, tolerance: 0.1}
         scale_down: {max_pods: 1, period_seconds: 60, stabilization_window_seconds: 120}
-  runtime: &ckc_runtime
-    env:
-      DEMO_CONSUMER_PROCESSING_ENABLED: true
-      AUDIT_LOG_ENABLED: true
-      METRICS_IMPLEMENTATION: MICROMETER
-      KAFKA_CLIENT_METRICS_ENABLED: false
-      SPRING_KAFKA_LISTENER_METRICS_ENABLED: false
-      PROCESSING_DISPATCHER_TYPE: FIXED
-      WORKER_DISPATCHER_THREADS: 1
-      KAFKA_CONSUMER_FETCH_MIN_BYTES: 65536
-      KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 350
-      KAFKA_CONSUMER_MAX_POLL_RECORDS: 2000
-      KAFKA_CONSUMER_FETCH_MAX_BYTES: 52428800
-      KAFKA_CONSUMER_MAX_PARTITION_FETCH_BYTES: 1048576
-      TELEMETRY_KAFKA_CONSUMER_FETCH_MIN_BYTES: 16384
-      TELEMETRY_KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 350
-    planning_latency: {order_ms: 8, batch_ms: 7, telemetry_ms: 21}
-    parallelism: [workers]
-    topics:
-      order: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
-      batch: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
-      telemetry: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY}
-- <<: *ckc_target
-  name: ckc.cpu-hpa-75
-  annotation_label: CPU HPA 75%
-  application:
-    <<: *small_ckc_application
-    hpa:
-      enabled: true
-      min_replicas: 1
-      max_replicas: 12
-      target_cpu_utilization_percentage: 75
-      scale_down_stabilization_window_seconds: 120
-  runtime: *ckc_runtime
 environments:
   internal-lab:
     lab:
