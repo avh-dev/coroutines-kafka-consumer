@@ -1540,7 +1540,38 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual("target-a", report.targets[0].events[0]["target_name"])
             self.assertEqual([image], report.to_dict()["targets"][0]["provenance"]["images"])
             report_text = render_markdown(report)
-            self.assertIn("KEDA (Thread Stats CPU excluding JIT), 1–12 pods", report_text)
+            self.assertIn(
+                "KEDA · 1–12 pods<br>Target CPU: 75% of request<br>Signal: Thread Stats CPU, excluding JIT",
+                report_text,
+            )
+            self.assertIn("<summary>Autoscaling details</summary>", report_text)
+            self.assertIn("Trigger: Prometheus (total-effective-cpu, AverageValue)", report_text)
+            comparison = deepcopy(report)
+            hpa_target = comparison.targets[0]
+            hpa_target.configuration["hpa"] = {
+                "enabled": True,
+                "minReplicas": 1,
+                "maxReplicas": 12,
+                "targetCPUUtilizationPercentage": 75,
+                "scaleDownStabilizationWindowSeconds": 120,
+            }
+            peer = deepcopy(hpa_target)
+            peer.name = "target-b"
+            peer.configuration["hpa"]["scaleDownStabilizationWindowSeconds"] = 60
+            comparison.targets.append(peer)
+            comparison_text = render_markdown(comparison)
+            summary_row = next(line for line in comparison_text.splitlines() if ">Autoscaling configuration<" in line)
+            self.assertIn("Signal: Kubernetes CPU<br>Scale-down stabilization: 120s", summary_row)
+            self.assertIn("Signal: Kubernetes CPU<br>Scale-down stabilization: 60s", summary_row)
+            self.assertNotIn("Kubernetes default", summary_row)
+
+            for target in comparison.targets:
+                target.configuration["hpa"]["enabled"] = False
+            static_text = render_markdown(comparison)
+            self.assertNotIn(">Autoscaling configuration<", static_text)
+            self.assertNotIn("<summary>Autoscaling details</summary>", static_text)
+            self.assertIn(">Static replicas<", static_text)
+
             self.assertIn("Experiment commit `bbbbbbbbbbbb` (test-branch)", report_text)
             self.assertIn("Git tags · <code>v1.0</code>, <code>release&amp;candidate</code>", report_text)
             self.assertIn('class="report-badge env-local">INTERNAL-LAB</span>', report_text)

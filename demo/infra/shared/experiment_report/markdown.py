@@ -5,6 +5,7 @@ import math
 from datetime import datetime
 from typing import Any
 
+from .autoscaling import autoscalers, differing_settings
 from .model import ExperimentReport, TargetReport
 from .results_timeline import THROUGHPUT_WINDOW_SECONDS, drain_description, timeline_filename
 from .theme import topic_palette
@@ -1258,36 +1259,6 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             return f"Coroutine dispatcher — {number(threads, 0)} fixed platform threads"
         return "Coroutine dispatcher"
 
-    def autoscaling_configuration(target: TargetReport) -> str:
-        configuration = target.configuration
-        workloads = configuration.get("workloads")
-        if configuration.get("deployment_mode") == "per_topic" and isinstance(workloads, dict):
-            values = []
-            for name in ("order", "batch", "telemetry"):
-                hpa = (workloads.get(name) or {}).get("hpa") or {}
-                if not hpa.get("enabled"):
-                    continue
-                kind = "KEDA (Kafka lag)" if (hpa.get("kafka_lag") or {}).get("enabled") else "HPA (CPU)"
-                values.append(f"{escaped(name)}: {kind}, {number(hpa.get('min_replicas'), 0)}–{number(hpa.get('max_replicas'), 0)} pods")
-            return "<br>".join(values) or "Static replicas"
-        hpa = configuration.get("hpa") or {}
-        if not hpa.get("enabled"):
-            return "Static replicas"
-        hot_pod = hpa.get("hot_pod_cpu") or hpa.get("hotPodCpu") or {}
-        kind = "HPA (CPU)"
-        if hot_pod.get("enabled"):
-            if (
-                hot_pod.get("source") == "thread_stats_excluding_jit"
-                and hot_pod.get("strategy") == "replica_demand"
-                and hot_pod.get("replace_cpu_trigger")
-            ):
-                kind = "KEDA (Thread Stats CPU excluding JIT)"
-            else:
-                kind = "KEDA (CPU average + hot-pod guard)"
-        minimum = hpa.get("min_replicas", hpa.get("minReplicas"))
-        maximum = hpa.get("max_replicas", hpa.get("maxReplicas"))
-        return f"{kind}, {number(minimum, 0)}–{number(maximum, 0)} pods"
-
     ckc_profiles = {"ckc", "ckc-sync", "ckc-spring-boot"}
 
     def warmup_status(target: TargetReport) -> str:
@@ -1310,8 +1281,28 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     if any(msk_instance_types):
         row("MSK broker type", [escaped(instance_type) for instance_type in msk_instance_types])
     row("Consumer execution model", [execution_model(target) for target in targets])
-    row("Autoscaling configuration", [autoscaling_configuration(target) for target in targets])
-    if not any(target_uses_hpa(target) for target in targets):
+    target_autoscalers = [autoscalers(target) for target in targets]
+    all_autoscalers = [autoscaler for group in target_autoscalers for autoscaler in group]
+    if all_autoscalers:
+        cells = []
+        for group in target_autoscalers:
+            summaries = []
+            for autoscaler in group:
+                heading = f"{autoscaler.kind} · {autoscaler.pods} pods"
+                settings = [
+                    heading,
+                    *(f"{label}: {value}" for label, value in autoscaler.targets.items()),
+                    f"Signal: {autoscaler.signal}",
+                ]
+                if autoscaler.workload:
+                    settings = [f"{autoscaler.workload}: " + " · ".join(settings)]
+                settings.extend(
+                    f"{label}: {value}" for label, value in differing_settings(autoscaler, all_autoscalers).items()
+                )
+                summaries.extend(escaped(setting) for setting in settings)
+            cells.append("<br>".join(summaries) or "Static replicas")
+        row("Autoscaling configuration", cells)
+    else:
         row("Static replicas", [replica_configuration(target) for target in targets])
     row("CPU request", [resource_value(target, "requests", "cpu") for target in targets])
     row("CPU limit", [resource_value(target, "limits", "cpu") for target in targets])
@@ -1551,9 +1542,29 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     network_counter_rows = render_network_counter_rows([target.network_counters for target in targets])
     del lines[network_counter_start:]
 
+    lines.extend(["</tbody></table>", ""])
+    if all_autoscalers:
+        lines.extend(["<details>", "<summary>Autoscaling details</summary>"])
+        for target, group in zip(targets, target_autoscalers):
+            if not group:
+                continue
+            lines.append(f"<p><strong>{escaped(target.name)}</strong></p>")
+            for autoscaler in group:
+                if autoscaler.workload:
+                    lines.append(f"<p><strong>{escaped(autoscaler.workload)}</strong></p>")
+                settings = {
+                    "Autoscaler": autoscaler.kind,
+                    "Pods": autoscaler.pods,
+                    **autoscaler.targets,
+                    "Signal": autoscaler.signal,
+                    **autoscaler.settings,
+                }
+                lines.append("<p>" + "<br>".join(
+                    f"{escaped(label)}: {escaped(value)}" for label, value in settings.items()
+                ) + "</p>")
+        lines.extend(["</details>", ""])
+
     lines.extend([
-        "</tbody></table>",
-        "",
         "Kafka client settings show effective values after shared defaults and per-topic overrides.",
         "",
     ])
