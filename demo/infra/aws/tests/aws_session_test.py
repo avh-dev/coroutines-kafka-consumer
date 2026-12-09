@@ -1787,7 +1787,7 @@ class AwsSessionTest(unittest.TestCase):
         self.assertEqual("html", panel["options"]["mode"])
         self.assertEqual(3, panel["gridPos"]["h"])
         panel_html = panel["options"]["content"]
-        self.assertTrue(panel_html.startswith('<div><code>smoke</code>, base TPS <code>5000</code> | '))
+        self.assertTrue(panel_html.split(">", 1)[1].startswith("<code>smoke</code>, base TPS <code>5000</code> | "))
         self.assertIn(">spring-kafka</a>", panel_html)
         self.assertIn(">ckc</a>", panel_html)
         self.assertNotIn("<table", panel_html)
@@ -1807,10 +1807,12 @@ class AwsSessionTest(unittest.TestCase):
             self.assertEqual(expression, pane["queries"][0]["expr"])
 
         spring, ckc = [query for query in dashboard["annotations"]["list"] if not query.get("builtIn")]
-        self.assertNotEqual(spring["iconColor"], ckc["iconColor"])
+        self.assertEqual(["#6D1F62", "#705DA0"], [spring["iconColor"], ckc["iconColor"]])
         for query, marker in zip((spring, ckc), markers, strict=True):
+            self.assertEqual([query["name"]], marker["tags"])
             self.assertEqual(query["target"]["tags"], marker["tags"])
-            self.assertIn(f'border:1px solid {query["iconColor"]}', panel_html)
+            self.assertEqual("measurement started", marker["text"])
+            self.assertIn(f'background-color:{query["iconColor"]};color:#fff', panel_html)
 
     def test_controller_builds_portable_experiment_root_from_target_results(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
