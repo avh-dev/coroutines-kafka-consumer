@@ -83,6 +83,9 @@ class AwsSessionTest(unittest.TestCase):
             definition["workload"].pop("measurement_windows")
             definition["workload"]["load"].pop("load_profile")
             target, = definition["targets"]
+            env = target["runtime"]["env"]
+            self.assertEqual("DEBUG", env["LOGGING_LEVEL_AVH_CKC_WARMUP_LIFECYCLE"])
+            self.assertNotIn("LOGGING_LEVEL_AVH_CKC_WARMUP_FORWARDING", env)
             target.pop("annotation_label")
             target["application"]["hpa"].pop("target_cpu_utilization_percentage")
         self.assertEqual(control, candidate)
