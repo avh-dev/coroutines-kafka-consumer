@@ -231,6 +231,7 @@
 | [DEMO-115](#demo-115) | Pass the demo warm-up in-flight delegation limit to the shared context. | DONE |
 | [DEMO-116](#demo-116) | Enable traffic warm-up in the Spring Boot demo profile. | DONE |
 | [DEMO-117](#demo-117) | Simplify application Thread Stats categories. | DONE |
+| [DEMO-118](#demo-118) | Use warm-up attempt results for demo metrics and library logs for audit evidence. | DONE |
 | [INFRA-1](#infra-1) | Add AWS runner and load-lab scaffolding for reproducible cloud load and resiliency testing.                                                                                                          | DONE |
 | [INFRA-2](#infra-2) | Restructure AWS and shared observability assets, update local environment wiring, and align packaging scripts for demo services.                                                                    | DONE |
 | [INFRA-3](#infra-3) | Split lab lifecycle from test-run orchestration, move app/stubs deployment to Helm profiles, add MSK-backed minimal lab profile, and switch the AWS runner to a public-subnet SSM-only setup without NAT. | DONE |
@@ -7913,3 +7914,13 @@ Keep existing Kotlin observers and Spring events during migration.
 Verify both Python parsers against emitted Kafka integration test logs.
 Identify attempts before discovery by participant IDs. Report overload skips and incomplete cleanup as distinct outcomes.
 Passed 171 warm-up unit tests, 6 Kafka startup tests, 67 starter tests, and 29 Python tests.
+
+<a id="demo-118"></a>
+### DEMO-118 - Use warm-up attempt results in both demo profiles
+
+_Date: 2026-12-10_
+
+Record recipient metrics from the attempt result in both CKC profiles.
+Use library DEBUG logs for transitions and confirmed appends.
+Verify main readiness, metrics, and audit coordinates in the Spring Boot demo.
+Passed all 123 demo tests, including the two Kafka scenarios.

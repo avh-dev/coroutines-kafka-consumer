@@ -10,7 +10,6 @@ import avh.ckc.core.metrics.RecordDropReason
 import avh.ckc.core.metrics.RecordHandoffReason
 import avh.ckc.demo.DemoTopics
 import avh.ckc.demo.config.DemoApplicationProperties
-import avh.ckc.demo.consumer.logWarmupForwarded
 import avh.ckc.demo.logDropped
 import avh.ckc.demo.logFailed
 import avh.ckc.demo.logHandedOff
@@ -293,7 +292,6 @@ object DemoConsumers {
                 ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG to StringSerializer::class.java,
                 ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG to valueSerializer
             )
-            onForwarded(::logWarmupForwarded)
         }
     }
 }

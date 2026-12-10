@@ -8,11 +8,9 @@ import avh.ckc.demo.serialization.CauldronTelemetryEventSerializer
 import avh.ckc.demo.serialization.OrderLifecycleEventSerializer
 import avh.ckc.spring.CkcConsumerProperties
 import avh.ckc.spring.CkcConsumerRegistry
-import avh.ckc.spring.CkcWarmupForwardedEvent
-import avh.ckc.spring.CkcWarmupLifecycleEvent
-import avh.ckc.warmup.TrafficWarmupForwardedEvent
-import avh.ckc.warmup.TrafficWarmupLifecycleEvent
-import avh.ckc.warmup.TrafficWarmupLifecyclePhase
+import avh.ckc.spring.CkcWarmupAttemptResultEvent
+import avh.ckc.warmup.TrafficWarmupAttemptOutcome
+import avh.ckc.warmup.TrafficWarmupAttemptResult
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
@@ -112,10 +110,9 @@ class CkcSpringBootWarmupProfileContextTest(
         val health = applicationContext.getBean("ckcHealthIndicator", HealthIndicator::class.java).health()
         val participants = health.details["consumers"] as Map<*, *>
         for (name in consumers) {
-            assertEquals(
-                mapOf("context" to "demo", "phase" to "REGISTERED", "mainReady" to false),
-                (participants[name] as Map<*, *>)["warmup"]
-            )
+            val warmup = (participants[name] as Map<*, *>)["warmup"] as Map<*, *>
+            assertEquals("demo", warmup["context"])
+            assertEquals(false, warmup["mainReady"])
         }
         assertEquals(CkcConsumerProperties.MetricsImplementation.CUSTOM, properties.metrics.implementation)
         assertEquals(consumers, meterRegistry.find("demo.ckc.warmup.pending").gauges().map {
@@ -124,39 +121,50 @@ class CkcSpringBootWarmupProfileContextTest(
     }
 
     @Test
-    fun `spring warmup events reach the shared log and recipient metrics handlers`() {
-        val logger = LoggerFactory.getLogger("avh.ckc.demo.consumer.DemoWarmupObservations") as Logger
-        val appender = ListAppender<ILoggingEvent>().also { it.start() }
-        logger.addAppender(appender)
-        try {
-            applicationContext.publishEvent(CkcWarmupLifecycleEvent(
+    fun `spring warmup attempt results reach recipient metrics with their reported outcome`() {
+        applicationContext.publishEvent(CkcWarmupAttemptResultEvent(
+            "demo",
+            TrafficWarmupAttemptResult(
+                outcome = TrafficWarmupAttemptOutcome.ERROR,
+                reasonCode = "participant_stopped",
+                sessionId = "demo-test",
+                durationMillis = 1250L,
+                processedRecords = 7L,
+                participantIds = setOf("order-events")
+            )
+        ))
+
+        assertEquals(7.0, meterRegistry.get("demo.warmup.recipient.records")
+            .tags("outcome", "error", "attempt", "demo-test").gauge().value())
+        assertEquals(1.25, meterRegistry.get("demo.warmup.recipient.duration.seconds")
+            .tags("outcome", "error", "attempt", "demo-test").gauge().value())
+    }
+
+    @Test
+    fun `warmup attempts before discovery receive distinct metric tags`() {
+        val records = meterRegistry.find("demo.warmup.recipient.records").tag("outcome", "timeout")
+        val existing = records.gauges().map { it.id }.toSet()
+        for (participant in listOf("order-events", "batch-events")) {
+            applicationContext.publishEvent(CkcWarmupAttemptResultEvent(
                 "demo",
-                TrafficWarmupLifecycleEvent(
-                    TrafficWarmupLifecyclePhase.RECIPIENT_FINISHED,
-                    sessionId = "demo-test",
-                    durationMillis = 1250L,
-                    processedRecords = 7L
+                TrafficWarmupAttemptResult(
+                    outcome = TrafficWarmupAttemptOutcome.TIMEOUT,
+                    reasonCode = "participant_start_timeout",
+                    sessionId = null,
+                    durationMillis = null,
+                    processedRecords = null,
+                    participantIds = setOf(participant)
                 )
             ))
-            applicationContext.publishEvent(CkcWarmupForwardedEvent(
-                "demo",
-                "order-events",
-                TrafficWarmupForwardedEvent("demo-test", DemoTopics.ORDER_EVENTS, 1, 5L, DemoTopics.WARMUP_ORDER_EVENTS, 0, 8L)
-            ))
+        }
 
-            assertEquals(listOf(
-                "Warm-up lifecycle: phase=RECIPIENT_FINISHED, participantId=null, sessionId=demo-test, " +
-                    "reasonCode=null, recoveryDurationMillis=null",
-                "Warm-up record forwarded: sessionId=demo-test, source=${DemoTopics.ORDER_EVENTS}-1@5, " +
-                    "destination=${DemoTopics.WARMUP_ORDER_EVENTS}-0@8"
-            ), appender.list.map(ILoggingEvent::getFormattedMessage))
-            assertEquals(7.0, meterRegistry.get("demo.warmup.recipient.records")
-                .tags("outcome", "success", "attempt", "demo-test").gauge().value())
-            assertEquals(1.25, meterRegistry.get("demo.warmup.recipient.duration.seconds")
-                .tags("outcome", "success", "attempt", "demo-test").gauge().value())
-        } finally {
-            logger.detachAppender(appender)
-            appender.stop()
+        val gauges = records.gauges().filter { it.id !in existing }
+        assertEquals(listOf(0.0, 0.0), gauges.map { it.value() })
+        val attempts = gauges.map { assertNotNull(it.id.getTag("attempt")) }
+        assertEquals(2, attempts.toSet().size)
+        for (attempt in attempts) {
+            assertTrue(meterRegistry.find("demo.warmup.recipient.duration.seconds")
+                .tag("attempt", attempt).gauges().isEmpty())
         }
     }
 

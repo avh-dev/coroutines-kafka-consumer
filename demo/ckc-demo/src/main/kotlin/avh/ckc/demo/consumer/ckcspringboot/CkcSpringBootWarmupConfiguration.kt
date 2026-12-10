@@ -1,10 +1,8 @@
 package avh.ckc.demo.consumer.ckcspringboot
 
-import avh.ckc.demo.consumer.logWarmupForwarded
-import avh.ckc.demo.consumer.recordWarmupLifecycle
+import avh.ckc.demo.consumer.recordWarmupAttempt
 import avh.ckc.spring.CkcConsumerProperties
-import avh.ckc.spring.CkcWarmupForwardedEvent
-import avh.ckc.spring.CkcWarmupLifecycleEvent
+import avh.ckc.spring.CkcWarmupAttemptResultEvent
 import io.micrometer.core.instrument.MeterRegistry
 import org.apache.kafka.common.config.SslConfigs
 import org.springframework.beans.factory.config.BeanPostProcessor
@@ -17,13 +15,8 @@ import org.springframework.context.event.EventListener
 @Profile("ckc-spring-boot")
 class CkcSpringBootWarmupConfiguration(private val meterRegistry: MeterRegistry) {
     @EventListener
-    fun onWarmupLifecycle(event: CkcWarmupLifecycleEvent) {
-        recordWarmupLifecycle(event.event, meterRegistry)
-    }
-
-    @EventListener
-    fun onWarmupForwarded(event: CkcWarmupForwardedEvent) {
-        logWarmupForwarded(event.event)
+    fun onWarmupAttemptResult(event: CkcWarmupAttemptResultEvent) {
+        recordWarmupAttempt(event.result, meterRegistry)
     }
 
     companion object {

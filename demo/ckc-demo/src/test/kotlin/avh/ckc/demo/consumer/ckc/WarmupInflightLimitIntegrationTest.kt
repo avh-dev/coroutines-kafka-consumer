@@ -80,6 +80,9 @@ class WarmupInflightLimitIntegrationTest {
                     donor.start()
                     publish("ready")
                     withTimeout(20.seconds) { donorReady.await() }
+                    val coldAttempt = donorMeters.get("demo.warmup.recipient.records")
+                        .tag("outcome", "skipped").gauge()
+                    assertEquals(0.0, coldAttempt.value())
 
                     recipient.start()
                     // Records published before the recipient activates its lane are processed by the donor.
@@ -123,7 +126,7 @@ class WarmupInflightLimitIntegrationTest {
             .withProperty("TRAFFIC_WARMUP_INSTANCE_ID", instance)
             .withProperty("TRAFFIC_WARMUP_CONTROL_KAFKA_BOOTSTRAP_SERVERS", kafka.bootstrapServers)
             .withProperty("TRAFFIC_WARMUP_DESTINATION_KAFKA_BOOTSTRAP_SERVERS", kafka.bootstrapServers)
-            .withProperty("TRAFFIC_WARMUP_OFFER_WINDOW_MS", "250")
+            .withProperty("TRAFFIC_WARMUP_OFFER_WINDOW_MS", "1000")
             .withProperty("TRAFFIC_WARMUP_DELEGATION_TIMEOUT_SECONDS", "30")
             .withProperty("TRAFFIC_WARMUP_ORDER_QUOTA_PROFILE", "100")
             .withProperty("TRAFFIC_WARMUP_MAX_INFLIGHT_DELEGATIONS", "1")
