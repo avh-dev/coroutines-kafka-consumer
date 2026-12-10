@@ -115,6 +115,7 @@
 | [CORE-116](#core-116) | Persist at-least-once processing progress behind an open offset gap. | DONE |
 | [CORE-117](#core-117) | Skip or complete traffic warm-up when a main consumer group is overloaded. | DONE |
 | [CORE-118](#core-118) | Drive warm-up admission and completion from main-consumer backpressure pauses. | DONE |
+| [CORE-119](#core-119) | Expose consumer construction, record handlers, and lifecycle to Java. | DONE |
 | [DEMO-1](#demo-1) | Add a Spring Boot demo application with shared protobuf contracts, local docker-compose environment, Prometheus endpoint, and order query API for comparing CKC and Spring Kafka consumers.           | DONE |
 | [DEMO-2](#demo-2) | README added to `ckc-demo` and `ckc-demo-contracts`                                                                                                       | DONE |
 | [DEMO-3](#demo-3) | Extend the local demo environment with Grafana/Prometheus provisioning, a prebuilt CKC dashboard, local LT-oriented stub support, and improve CKC demo failure visibility in logs.                    | DONE |
@@ -7886,3 +7887,16 @@ Surface differing settings directly in the comparison for matching autoscaler ty
 Show the static replica row when the experiment has no autoscalers.
 Regenerated the two open internal-lab reports and verified rendering against saved AWS results.
 Passed 292 internal-lab, 107 AWS, and 100 shared orchestration unit tests.
+
+<a id="core-119"></a>
+### CORE-119 - Expose the consumer builder and lifecycle to Java
+
+_Date: 2026-12-10_
+
+Use the existing consumer builder and validation from Java and the Kotlin DSL.
+Support synchronous handlers, asynchronous handlers returning a completion stage, and Java durations.
+Expose readiness, termination, and graceful stop as futures.
+Route cancellation from synchronous and asynchronous Java handlers through the record failure policy while the pipeline is active.
+Wait for the original stage on assignment loss and preserve the existing handoff timeout.
+Passed 263 core unit tests and five Java integration tests against Kafka.
+Compiled the warm-up module and Spring Boot starter.

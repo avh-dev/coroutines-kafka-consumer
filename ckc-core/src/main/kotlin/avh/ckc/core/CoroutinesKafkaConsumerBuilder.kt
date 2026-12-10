@@ -7,17 +7,29 @@ import avh.ckc.core.metrics.RecordDropReason
 import avh.ckc.core.processing.AdmittedRecordInterceptor
 import avh.ckc.core.processing.localRecordInterceptor
 import avh.ckc.core.processing.runtime.isStaleRecord
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.future.await
+import kotlinx.coroutines.withContext
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.common.TopicPartition
+import java.time.Duration as JavaDuration
+import java.util.concurrent.CompletionException
+import java.util.concurrent.CompletionStage
+import java.util.function.Consumer
+import java.util.function.Function
 import java.util.regex.Pattern
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toKotlinDuration
 
 /**
- * Builder for the public Kotlin DSL used to create [CoroutinesKafkaConsumer] instances.
+ * Builder for creating [CoroutinesKafkaConsumer] instances from Java or the Kotlin DSL.
  *
  * Aggregates consumer runtime settings, topic subscription mode, processing semantics,
  * failure handling, and the main record handler into a single user-facing definition.
@@ -84,6 +96,35 @@ class CoroutinesKafkaConsumerBuilder<K, V> {
     var recoveryTimeout: Duration = 120.seconds
     /** Delay between recoverable Kafka-client recreation attempts. */
     var recoveryRetryBackoff: Duration = 1.seconds
+
+    /** Sets the periodic offset commit interval, with millisecond precision. */
+    fun setCommitInterval(interval: JavaDuration) {
+        commitIntervalMs = interval.toMillis()
+    }
+
+    fun setFreshnessMaxRecordAge(age: JavaDuration?) {
+        freshnessMaxRecordAge = age?.toKotlinDuration()
+    }
+
+    fun setPartitionHandoffTimeout(timeout: JavaDuration) {
+        partitionHandoffTimeout = timeout.toKotlinDuration()
+    }
+
+    fun setShutdownDrainTimeout(timeout: JavaDuration) {
+        shutdownDrainTimeout = timeout.toKotlinDuration()
+    }
+
+    fun setProcessingCancellationTimeout(timeout: JavaDuration) {
+        processingCancellationTimeout = timeout.toKotlinDuration()
+    }
+
+    fun setRecoveryTimeout(timeout: JavaDuration) {
+        recoveryTimeout = timeout.toKotlinDuration()
+    }
+
+    fun setRecoveryRetryBackoff(backoff: JavaDuration) {
+        recoveryRetryBackoff = backoff.toKotlinDuration()
+    }
 
     /**
      * Dispatcher used for the main user-defined record handler.
@@ -163,6 +204,47 @@ class CoroutinesKafkaConsumerBuilder<K, V> {
     }
 
     /**
+     * Processes each record synchronously on the configured processing dispatcher.
+     * Cancellation thrown by an external operation follows the retry and failure policy as a [CompletionException].
+     */
+    fun handleSync(handler: Consumer<in ConsumerRecord<K, V>>) {
+        handleJava { record -> handler.accept(record) }
+    }
+
+    /**
+     * Waits for the handler's stage before finishing record processing.
+     * Exceptional completion, including cancellation of the stage, follows the retry and failure
+     * policy. Stage cancellation is reported as a [CompletionException] with its original cause.
+     * During CKC cancellation, the pipeline remains active until the stage settles. The runtime
+     * still applies [processingCancellationTimeout] when waiting for a lost partition.
+     */
+    fun handleAsync(handler: Function<in ConsumerRecord<K, V>, out CompletionStage<*>>) {
+        handleJava { record ->
+            val stage = handler.apply(record)
+            // Cancelling a CompletableFuture view of the stage can leave the Java operation running.
+            withContext(NonCancellable) { stage.await() }
+        }
+    }
+
+    private fun handleJava(handler: suspend (ConsumerRecord<K, V>) -> Unit) {
+        handle { record ->
+            val context = currentCoroutineContext()
+            context.ensureActive()
+            try {
+                handler(record)
+            } catch (error: Throwable) {
+                if (error.isFatalJvmError()) throw error
+                context.ensureActive()
+                if (error is CancellationException) {
+                    throw CompletionException("Kafka record handler was cancelled", error)
+                }
+                throw error
+            }
+            context.ensureActive()
+        }
+    }
+
+    /**
      * Registers the single runtime extension for this builder. It receives a factory snapshot and
      * the main Kafka properties at build time. Return the main consumer and attach any coordinating
      * lifecycle before it starts. The extension owns auxiliary runtimes and their cleanup.
@@ -174,7 +256,8 @@ class CoroutinesKafkaConsumerBuilder<K, V> {
         runtimeExtension = extension
     }
 
-    internal fun build(consumerProperties: Map<String, Any?>): CoroutinesKafkaConsumer<K, V> =
+    /** Builds a consumer from the supplied Kafka client properties. Call [CoroutinesKafkaConsumer.start] to start it. */
+    fun build(consumerProperties: Map<String, Any?>): CoroutinesKafkaConsumer<K, V> =
         runtimeExtension?.invoke(runtimeFactory(), consumerProperties.toMap())
             ?: buildSubscribed(consumerProperties, localRecordInterceptor())
 
@@ -308,8 +391,7 @@ class CoroutinesKafkaConsumerBuilder<K, V> {
 /**
  * Creates a [CoroutinesKafkaConsumer] using a Kotlin DSL.
  *
- * This is the main public entry point for library users. Raw Kafka client properties
- * are supplied separately, while consumer behaviour is configured inside [block].
+ * Raw Kafka client properties are supplied separately, while consumer behaviour is configured inside [block].
  */
 fun <K, V> coroutinesKafkaConsumer(
     consumerProperties: Map<String, Any?>,
