@@ -2,7 +2,7 @@ package avh.ckc.warmup.recipient
 
 import avh.ckc.warmup.TrafficWarmupAttemptOutcome
 import avh.ckc.warmup.TrafficWarmupAttemptResult
-import avh.ckc.warmup.TrafficWarmupContextConfiguration
+import avh.ckc.warmup.TrafficWarmupContextBuilder
 import avh.ckc.warmup.TrafficWarmupLifecycleEvent
 import avh.ckc.warmup.TrafficWarmupLifecyclePhase
 import avh.ckc.warmup.WarmupOverloadDecision
@@ -62,7 +62,7 @@ import org.slf4j.LoggerFactory
  * A shared monitor orders attempt transitions with participant start, stop, and broker fencing.
  */
 internal class WarmupRecipientAttempt(
-    private val configuration: TrafficWarmupContextConfiguration,
+    private val configuration: TrafficWarmupContextBuilder,
     private val instanceId: WarmupInstanceId,
     private val namespace: WarmupControlNamespace,
     private val participants: List<RegisteredTrafficWarmupParticipant>,

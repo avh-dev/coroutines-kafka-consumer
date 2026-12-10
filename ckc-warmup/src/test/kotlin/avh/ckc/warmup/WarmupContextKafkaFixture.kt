@@ -103,11 +103,11 @@ internal abstract class WarmupContextKafkaFixture {
     protected fun faultInjectionContext(
         namespace: String,
         controlTopic: String,
-        configure: TrafficWarmupContextConfiguration.() -> Unit = {},
+        configure: TrafficWarmupContextBuilder.() -> Unit = {},
         subscriptionAdminFactory: (Map<String, Any?>) -> Admin = Admin::create,
         send: suspend WarmupControlChannel.(WarmupControlMessage) -> RecordMetadata = { send(it) }
     ): TrafficWarmupContext {
-        val configuration = TrafficWarmupContextConfiguration().apply {
+        val configuration = TrafficWarmupContextBuilder().apply {
             this.namespace = namespace
             this.controlTopic = controlTopic
             controlProducerProperties = kafkaConnection()
@@ -173,7 +173,7 @@ internal abstract class WarmupContextKafkaFixture {
                 participantId, source, warmup,
                 mappingFingerprint(
                     participantId,
-                    TrafficWarmupConsumerConfiguration.Mapping(source, warmup, quota),
+                    TrafficWarmupParticipantBuilder.Mapping(source, warmup, quota),
                     warmupConsumerProperties
                 ),
                 quota

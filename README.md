@@ -162,37 +162,113 @@ dependencies {
 }
 ```
 
+#### Kotlin
+
 ```kotlin
 import avh.ckc.core.coroutinesKafkaConsumer
 import avh.ckc.warmup.trafficWarmup
 import avh.ckc.warmup.trafficWarmupContext
+import org.apache.kafka.common.serialization.StringDeserializer
 import org.apache.kafka.common.serialization.StringSerializer
 
-val warmupKafka = mapOf("bootstrap.servers" to "localhost:9092")
-val context = trafficWarmupContext {
-    namespace = "orders-service"
-    controlTopic = "warmup.control"
-    controlProducerProperties = warmupKafka
-    controlConsumerProperties = warmupKafka
-    maxInflightDelegations = 4
-}
-
-val consumer = coroutinesKafkaConsumer<String, String>(kafkaProperties) {
-    topics("orders")
-    trafficWarmup(context, "orders") {
-        mapTopic("orders", "warmup.orders")
-        warmupConsumerProperties = warmupKafka
-        forwardingProducerProperties = warmupKafka + mapOf(
-            "key.serializer" to StringSerializer::class.java,
-            "value.serializer" to StringSerializer::class.java
-        )
+suspend fun main() {
+    val kafka = mapOf("bootstrap.servers" to "localhost:9092")
+    val context = trafficWarmupContext {
+        namespace = "orders-service"
+        controlTopic = "warmup.control"
+        controlProducerProperties = kafka
+        controlConsumerProperties = kafka
+        maxInflightDelegations = 4
     }
-    handle { record -> processOrder(record.value()) }
+
+    val consumer = coroutinesKafkaConsumer<String, String>(kafka + mapOf(
+        "group.id" to "orders-service",
+        "key.deserializer" to StringDeserializer::class.java,
+        "value.deserializer" to StringDeserializer::class.java
+    )) {
+        topics("orders")
+        trafficWarmup(context, "orders") {
+            mapTopic("orders", "warmup.orders")
+            warmupConsumerProperties = kafka
+            forwardingProducerProperties = kafka + mapOf(
+                "key.serializer" to StringSerializer::class.java,
+                "value.serializer" to StringSerializer::class.java
+            )
+        }
+        handle { record -> println(record.value()) }
+    }
+
+    try {
+        consumer.start()
+        consumer.awaitReady()
+        println("Main consumer is ready. Press Enter to stop.")
+        readlnOrNull()
+    } finally {
+        consumer.stop()
+    }
 }
 ```
 
-Provision the control topic and a single-partition destination topic before starting the consumer.
-Instances that share a namespace use the same participant IDs and mappings.
+#### Java
+
+```java
+import avh.ckc.core.CoroutinesKafkaConsumerBuilder;
+import avh.ckc.warmup.TrafficWarmupContextBuilder;
+import avh.ckc.warmup.TrafficWarmupParticipantBuilder;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
+
+import java.time.Duration;
+import java.util.Map;
+
+public class WarmupExample {
+    public static void main(String[] args) throws Exception {
+        var contextBuilder = new TrafficWarmupContextBuilder();
+        contextBuilder.setNamespace("orders-service");
+        contextBuilder.setControlTopic("warmup.control");
+        var kafka = Map.of("bootstrap.servers", "localhost:9092");
+        contextBuilder.setControlProducerProperties(kafka);
+        contextBuilder.setControlConsumerProperties(kafka);
+        contextBuilder.setWarmupDuration(Duration.ofSeconds(30));
+        contextBuilder.setMaxInflightDelegations(4);
+        var context = contextBuilder.build();
+
+        var consumerBuilder = new CoroutinesKafkaConsumerBuilder<String, String>();
+        consumerBuilder.topics("orders");
+        consumerBuilder.handleSync(record -> System.out.println(record.value()));
+        var participant = new TrafficWarmupParticipantBuilder<String, String>();
+        participant.mapTopic("orders", "warmup.orders");
+        participant.setWarmupConsumerProperties(kafka);
+        participant.setForwardingProducerProperties(Map.of(
+                "bootstrap.servers", kafka.get("bootstrap.servers"),
+                "key.serializer", StringSerializer.class,
+                "value.serializer", StringSerializer.class
+        ));
+        participant.attachTo(consumerBuilder, context, "orders");
+        var consumer = consumerBuilder.build(Map.of(
+                "bootstrap.servers", kafka.get("bootstrap.servers"),
+                "group.id", "orders-service",
+                "key.deserializer", StringDeserializer.class,
+                "value.deserializer", StringDeserializer.class
+        ));
+
+        try {
+            consumer.start();
+            consumer.awaitReadyAsync().join();
+            System.out.println("Main consumer is ready. Press Enter to stop.");
+            System.in.read();
+        } finally {
+            consumer.stopAsync().join();
+        }
+    }
+}
+```
+
+Create the main topic `orders` and the single-partition topics `warmup.control` and
+`warmup.orders` before running either example. Peers use the same namespace, participant
+IDs, and mappings. Build all participants in a local context before starting the first one.
+If recipient cleanup is incomplete, main readiness fails. Call `stop()` in Kotlin or
+`stopAsync()` in Java again if cleanup remains incomplete.
 
 `context.participantSnapshot("orders")` reports main-consumer readiness.
 Use `onAttemptResult` on the context configuration to observe one result per recipient attempt.
