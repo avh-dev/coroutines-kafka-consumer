@@ -489,7 +489,9 @@ class TrafficWarmupContext internal constructor(
                 onCompleted = { launchRequestedMainRuntimes(states) },
                 onCleanupIncomplete = { failParticipantReadiness(states, it) },
                 activeOverload = { overloadReports.active(groupsFor(states)) },
-                onOverloadDecision = { event -> states.forEach { it.participant.recordOverloadDecision(event) } },
+                onOverloadDecision = { report, decision ->
+                    states.forEach { it.participant.recordOverloadDecision(report, decision) }
+                },
                 onAttemptResult = ::observeAttemptResult
             )
             recipientAttempts[attempt] = states

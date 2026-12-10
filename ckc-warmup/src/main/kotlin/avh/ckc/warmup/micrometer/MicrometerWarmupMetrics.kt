@@ -3,7 +3,7 @@ package avh.ckc.warmup.micrometer
 import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.core.metrics.LifecycleOutcome
 import avh.ckc.core.metrics.micrometer.MicrometerConsumerMeterBinding
-import avh.ckc.warmup.TrafficWarmupOverloadEvent
+import avh.ckc.warmup.WarmupOverloadDecision
 import avh.ckc.warmup.WarmupFallbackReason
 import avh.ckc.warmup.WarmupMetrics
 import avh.ckc.warmup.WarmupResultDeliveryFailureReason
@@ -85,16 +85,35 @@ internal class MicrometerWarmupMetrics<K, V>(
         }
     }
 
-    override fun onWarmupOverloadDecision(event: TrafficWarmupOverloadEvent) {
-        binding.extensionSummary("warmup.overload.decision.queue.fill", *event.tags()).record(event.queueFillFraction)
+    override fun onWarmupOverloadDecision(
+        groupId: String,
+        sourceInstanceId: String,
+        sourceParticipantId: String,
+        decision: WarmupOverloadDecision,
+        queueFillFraction: Double
+    ) {
+        binding.extensionSummary("warmup.overload.decision.queue.fill",
+            *overloadTags(groupId, sourceInstanceId, sourceParticipantId, decision)).record(queueFillFraction)
     }
 
-    override fun onWarmupOverloadAssignment(event: TrafficWarmupOverloadEvent) {
-        binding.extensionTimer("warmup.overload.assignment.duration", *event.tags())
-            .record(checkNotNull(event.assignmentDelayMillis), TimeUnit.MILLISECONDS)
+    override fun onWarmupOverloadAssignment(
+        groupId: String,
+        sourceInstanceId: String,
+        sourceParticipantId: String,
+        decision: WarmupOverloadDecision,
+        assignmentDelayMillis: Long
+    ) {
+        binding.extensionTimer("warmup.overload.assignment.duration",
+            *overloadTags(groupId, sourceInstanceId, sourceParticipantId, decision))
+            .record(assignmentDelayMillis, TimeUnit.MILLISECONDS)
     }
 
-    private fun TrafficWarmupOverloadEvent.tags() = arrayOf(
+    private fun overloadTags(
+        groupId: String,
+        sourceInstanceId: String,
+        sourceParticipantId: String,
+        decision: WarmupOverloadDecision
+    ) = arrayOf(
         "group" to groupId,
         "source_instance" to sourceInstanceId,
         "source_consumer" to sourceParticipantId,

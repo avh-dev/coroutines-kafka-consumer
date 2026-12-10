@@ -5,7 +5,7 @@ import avh.ckc.warmup.TrafficWarmupAttemptResult
 import avh.ckc.warmup.TrafficWarmupContextConfiguration
 import avh.ckc.warmup.TrafficWarmupLifecycleEvent
 import avh.ckc.warmup.TrafficWarmupLifecyclePhase
-import avh.ckc.warmup.TrafficWarmupOverloadDecision
+import avh.ckc.warmup.WarmupOverloadDecision
 import avh.ckc.warmup.protocol.MainConsumerGroup
 import avh.ckc.warmup.protocol.MainGroupOverload
 import avh.ckc.warmup.protocol.SessionEnded
@@ -84,7 +84,7 @@ class WarmupRecipientAttemptOverloadTest {
         assertEquals("main_group_overload", attempt.outcome()?.reasonCode)
         assertEquals(TrafficWarmupAttemptOutcome.SKIPPED, results.single().outcome)
         assertEquals("main_group_overload", results.single().reasonCode)
-        assertEquals(TrafficWarmupOverloadDecision.SKIP,
+        assertEquals(WarmupOverloadDecision.SKIP,
             events.single { it.phase == TrafficWarmupLifecyclePhase.OVERLOAD_DECISION }.overload?.decision)
     }
 }

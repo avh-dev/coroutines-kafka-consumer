@@ -117,6 +117,7 @@
 | [CORE-118](#core-118) | Drive warm-up admission and completion from main-consumer backpressure pauses. | DONE |
 | [CORE-119](#core-119) | Expose consumer construction, record handlers, and lifecycle to Java. | DONE |
 | [CORE-120](#core-120) | Add warm-up readiness, attempt results, and DEBUG diagnostics. | DONE |
+| [CORE-121](#core-121) | Keep detailed warm-up transitions internal and decouple overload metrics from lifecycle events. | DONE |
 | [DEMO-1](#demo-1) | Add a Spring Boot demo application with shared protobuf contracts, local docker-compose environment, Prometheus endpoint, and order query API for comparing CKC and Spring Kafka consumers.           | DONE |
 | [DEMO-2](#demo-2) | README added to `ckc-demo` and `ckc-demo-contracts`                                                                                                       | DONE |
 | [DEMO-3](#demo-3) | Extend the local demo environment with Grafana/Prometheus provisioning, a prebuilt CKC dashboard, local LT-oriented stub support, and improve CKC demo failure visibility in logs.                    | DONE |
@@ -7936,3 +7937,13 @@ Enable confirmed forwarding logs for the audited Spring Boot scale-up qualificat
 Verify manifest environment variables and parser compatibility with library log messages.
 Verified logger levels in Spring Boot and rendered manifests for all nine affected definitions.
 Passed 292 internal-lab, 107 AWS, and 100 shared orchestration tests.
+
+<a id="core-121"></a>
+### CORE-121 - Reduce the public warm-up diagnostics API
+
+_Date: 2026-12-10_
+
+Use main readiness and attempt results in the starter and keep detailed transitions internal.
+Pass overload metric fields directly to the metrics sink.
+Verify that experiment parsers still read the library DEBUG logs.
+Passed 171 warm-up unit tests, 13 warm-up Kafka tests, 66 starter tests, 123 demo tests, and 29 Python tests.

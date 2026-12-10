@@ -5,7 +5,7 @@ import avh.ckc.warmup.TrafficWarmupAttemptResult
 import avh.ckc.warmup.TrafficWarmupContextConfiguration
 import avh.ckc.warmup.TrafficWarmupLifecycleEvent
 import avh.ckc.warmup.TrafficWarmupLifecyclePhase
-import avh.ckc.warmup.TrafficWarmupOverloadDecision
+import avh.ckc.warmup.WarmupOverloadDecision
 import avh.ckc.warmup.TrafficWarmupOverloadEvent
 import avh.ckc.warmup.broker.BROKER_DRAINING
 import avh.ckc.warmup.broker.WarmupBrokerDrain
@@ -78,7 +78,7 @@ internal class WarmupRecipientAttempt(
     private val onCompleted: () -> Unit,
     private val onCleanupIncomplete: (Throwable) -> Unit,
     private val activeOverload: () -> MainGroupOverload? = { null },
-    private val onOverloadDecision: (TrafficWarmupOverloadEvent) -> Unit = {},
+    private val onOverloadDecision: (MainGroupOverload, WarmupOverloadDecision) -> Unit = { _, _ -> },
     private val onAttemptResult: (TrafficWarmupAttemptResult) -> Unit = {}
 ) {
     /** Terminal result, including whether unfinished cleanup prevented main startup. */
@@ -108,7 +108,7 @@ internal class WarmupRecipientAttempt(
     private var brokerInterruptionReason: String? = null
     private var watchOverload = false
     private val overloadSignal = CompletableDeferred<MainGroupOverload>()
-    private var overloadDecision: Pair<MainGroupOverload, TrafficWarmupOverloadEvent>? = null
+    private var overloadDecision: Pair<MainGroupOverload, WarmupOverloadDecision>? = null
 
     fun onOverload(report: MainGroupOverload) {
         if (synchronized(lock) { watchOverload && terminalOutcome == null }) overloadSignal.complete(report)
@@ -116,13 +116,14 @@ internal class WarmupRecipientAttempt(
 
     fun recordFirstMainAssignment(participant: RegisteredTrafficWarmupParticipant, timestamp: Long) {
         val (report, decision) = overloadDecision ?: return
-        val assigned = decision.copy(assignmentDelayMillis = (timestamp - report.detectedAtMillis).coerceAtLeast(0))
+        val delayMillis = (timestamp - report.detectedAtMillis).coerceAtLeast(0)
+        val assigned = report.overloadEvent(decision, delayMillis)
         log.info("First main partitions assigned after warm-up overload decision={} group={} participant={} " +
             "source_instance={} source_consumer={} queue_fill={} detected_epoch_ms={} assigned_epoch_ms={} delay_ms={}",
             assigned.decision, assigned.groupId, participant.participantId.value, assigned.sourceInstanceId,
             assigned.sourceParticipantId, assigned.queueFillFraction, report.detectedAtMillis, timestamp,
             assigned.assignmentDelayMillis)
-        participant.recordOverloadAssignment(assigned)
+        participant.recordOverloadAssignment(report, decision, delayMillis)
         observe(TrafficWarmupLifecycleEvent(
             TrafficWarmupLifecyclePhase.OVERLOAD_MAIN_ASSIGNED, participant.participantId.value, overload = assigned
         ))
@@ -130,19 +131,21 @@ internal class WarmupRecipientAttempt(
 
     fun madeOverloadDecision(): Boolean = overloadDecision != null
 
-    private fun decideOverload(report: MainGroupOverload, decision: TrafficWarmupOverloadDecision) {
-        val event = TrafficWarmupOverloadEvent(
-            report.senderInstanceId.value, report.source.value, report.group.groupId,
-            checkNotNull(report.queueFillFraction), decision
-        )
-        overloadDecision = report to event
+    private fun decideOverload(report: MainGroupOverload, decision: WarmupOverloadDecision) {
+        val event = report.overloadEvent(decision)
+        overloadDecision = report to decision
         log.info("Warm-up overload decision={} group={} cluster={} source_instance={} source_consumer={} " +
             "detected_epoch_ms={} queue_fill={}",
             decision, event.groupId, report.group.clusterId, event.sourceInstanceId, event.sourceParticipantId,
             report.detectedAtMillis, event.queueFillFraction)
-        onOverloadDecision(event)
+        onOverloadDecision(report, decision)
         observe(TrafficWarmupLifecycleEvent(TrafficWarmupLifecyclePhase.OVERLOAD_DECISION, overload = event))
     }
+
+    private fun MainGroupOverload.overloadEvent(decision: WarmupOverloadDecision, delayMillis: Long? = null) =
+        TrafficWarmupOverloadEvent(
+            senderInstanceId.value, source.value, group.groupId, checkNotNull(queueFillFraction), decision, delayMillis
+        )
 
     fun prepareWorkflow(): Job = synchronized(lock) {
         check(workflow == null) { "Warm-up recipient workflow already prepared" }
@@ -277,7 +280,7 @@ internal class WarmupRecipientAttempt(
 
     private fun skipIfOverloaded(report: MainGroupOverload? = activeOverload()): Boolean {
         if (report == null) return false
-        decideOverload(report, TrafficWarmupOverloadDecision.SKIP)
+        decideOverload(report, WarmupOverloadDecision.SKIP)
         completeRecipientPhase("main_group_overload")
         return true
     }
@@ -371,7 +374,7 @@ internal class WarmupRecipientAttempt(
         if (earlyOverload != null && !synchronized(lock) { readinessStarted }) {
             // Before any readiness can be published, no donor can have forwarded records.
             preparing.cancelAndJoin()
-            decideOverload(earlyOverload, TrafficWarmupOverloadDecision.SKIP)
+            decideOverload(earlyOverload, WarmupOverloadDecision.SKIP)
             rollbackRecipient("main_group_overload")
             null
         } else preparing.await()
@@ -389,7 +392,7 @@ internal class WarmupRecipientAttempt(
                 failure.onAwait { it }
                 brokerDrain.onAwait { null }
                 overloadSignal.onAwait {
-                    decideOverload(it, TrafficWarmupOverloadDecision.COMPLETE_EARLY)
+                    decideOverload(it, WarmupOverloadDecision.COMPLETE_EARLY)
                     null
                 }
             }

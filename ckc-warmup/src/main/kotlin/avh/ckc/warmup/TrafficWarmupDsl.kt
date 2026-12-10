@@ -152,6 +152,8 @@ class TrafficWarmupContextConfiguration {
      */
     var parentContext: CoroutineContext = Dispatchers.Default
 
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var lifecycleObserver: (TrafficWarmupLifecycleEvent) -> Unit = {}
     internal var attemptResultObserver: (TrafficWarmupAttemptResult) -> Unit = {}
 
@@ -170,7 +172,8 @@ class TrafficWarmupContextConfiguration {
      * during a locked transition. Calls can overlap. Keep them thread-safe and non-blocking and
      * avoid reentering lifecycle operations. Exceptions of type [Exception] are logged and ignored.
      */
-    fun onLifecycleEvent(observer: (TrafficWarmupLifecycleEvent) -> Unit) {
+    @JvmSynthetic
+    internal fun onLifecycleEvent(observer: (TrafficWarmupLifecycleEvent) -> Unit) {
         lifecycleObserver = observer
     }
 }
@@ -227,7 +230,9 @@ class TrafficWarmupConsumerConfiguration<K, V> internal constructor() {
     )
 
     internal val mappings = linkedMapOf<String, Mapping>()
-    internal var forwardingObserver: (TrafficWarmupForwardedEvent) -> Unit = {}
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var forwardingObserver: ((TrafficWarmupForwardedEvent) -> Unit)? = null
 
     /**
      * Recipient connection for every mapping of this participant. Defaults to an empty map.
@@ -278,90 +283,11 @@ class TrafficWarmupConsumerConfiguration<K, V> internal constructor() {
      * and non-blocking. Exceptions of type [Exception] are
      * logged and ignored by the donor.
      */
-    fun onForwarded(observer: (TrafficWarmupForwardedEvent) -> Unit) {
+    @JvmSynthetic
+    internal fun onForwarded(observer: (TrafficWarmupForwardedEvent) -> Unit) {
         forwardingObserver = observer
     }
 }
-
-/** Observable transitions of the shared recipient attempt and individual participants. */
-enum class TrafficWarmupLifecyclePhase {
-    /** A participant requested start and can join the shared startup. */
-    WAITING_FOR_PARTICIPANTS,
-    /** The context opened discovery for a recipient session. */
-    DISCOVERING,
-    /** Warm-up consumers are ready and the recipient accepted the readiness publication. */
-    READY,
-    /** The warm-up period has started. */
-    WARMING,
-    /** The recipient detected an interruption and recorded its first reason. */
-    WARMUP_INTERRUPTED,
-    /** The context is draining the recipient session and delivering results. */
-    COMPLETING,
-    /** An active overload signal caused the recipient to skip or finish warming. */
-    OVERLOAD_DECISION,
-    /** The participant received its first non-empty main assignment following an overload decision. */
-    OVERLOAD_MAIN_ASSIGNED,
-    /** The recipient selected cold startup after cleanup. */
-    COLD_FALLBACK,
-    /** A participant's main runtime completed Kafka readiness. */
-    MAIN_READY,
-    /** A participant completed its stop cleanup. */
-    PARTICIPANT_STOPPED,
-    /** The context could not establish initial control readiness. */
-    CONTROL_UNAVAILABLE,
-    /** The recipient attempt recorded its outcome, including any incomplete cleanup. */
-    RECIPIENT_FINISHED
-}
-
-/**
- * Event emitted by [TrafficWarmupContextConfiguration.onLifecycleEvent].
- *
- * [participantId] is set for participant-scoped events. [sessionId] is set after discovery assigns
- * one, or on [TrafficWarmupLifecyclePhase.MAIN_READY] when reporting recovery. [reasonCode] records
- * an interruption or fallback when available. [durationMillis] measures from warming start to the
- * recipient summary and is absent if warming never started. [processedRecords] counts queued
- * terminal handler outcomes, including failures. It excludes policy discards and is absent on other
- * events. [recoveryDurationMillis] is set when main readiness follows a recorded interruption.
- */
-data class TrafficWarmupLifecycleEvent(
-    val phase: TrafficWarmupLifecyclePhase,
-    val participantId: String? = null,
-    val sessionId: String? = null,
-    val reasonCode: String? = null,
-    val durationMillis: Long? = null,
-    val processedRecords: Long? = null,
-    /** Elapsed time between observing a warm-up interruption and this participant becoming MAIN_READY. */
-    val recoveryDurationMillis: Long? = null,
-    val overload: TrafficWarmupOverloadEvent? = null,
-    /** Participants sharing the recipient attempt for a group-scoped event. */
-    val participantIds: Set<String> = emptySet()
-)
-
-/** Details of an overload transition. Assignment latency is measured from detection at the source. */
-data class TrafficWarmupOverloadEvent(
-    val sourceInstanceId: String,
-    val sourceParticipantId: String,
-    val groupId: String,
-    val queueFillFraction: Double,
-    val decision: TrafficWarmupOverloadDecision,
-    val assignmentDelayMillis: Long? = null
-)
-
-enum class TrafficWarmupOverloadDecision { SKIP, COMPLETE_EARLY }
-
-/**
- * Kafka coordinates of a confirmed forwarding append. [sessionId] correlates within one
- * logical recipient session. Source and destination offsets refer to their respective partitions.
- */
-data class TrafficWarmupForwardedEvent(
-    val sessionId: String,
-    val sourceTopic: String,
-    val sourcePartition: Int,
-    val sourceOffset: Long,
-    val destinationTopic: String,
-    val destinationPartition: Int,
-    val destinationOffset: Long
-)
 
 /**
  * Creates the context shared by one or more typed consumers. Configure each consumer with

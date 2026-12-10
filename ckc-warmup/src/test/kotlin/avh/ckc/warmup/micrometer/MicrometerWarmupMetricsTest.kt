@@ -4,9 +4,8 @@ import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.core.metrics.LifecycleOutcome
 import avh.ckc.core.metrics.micrometer.MicrometerConsumerMetricsSchema
 import avh.ckc.core.metrics.micrometer.micrometerConsumerMetrics
-import avh.ckc.warmup.TrafficWarmupOverloadDecision
-import avh.ckc.warmup.TrafficWarmupOverloadEvent
 import avh.ckc.warmup.WarmupFallbackReason
+import avh.ckc.warmup.WarmupOverloadDecision
 import avh.ckc.warmup.WarmupResultDeliveryFailureReason
 import avh.ckc.warmup.WarmupResultMetricOutcome
 import avh.ckc.warmup.defaultWarmupMetrics
@@ -24,11 +23,10 @@ class MicrometerWarmupMetricsTest {
         val metrics = defaultWarmupMetrics(micrometerConsumerMetrics<String, String>(
             MicrometerConsumerMetricsSchema(registry, metricPrefix = "test")
         ))
-        val event = TrafficWarmupOverloadEvent("pod-1", "orders", "orders-group", 0.9,
-            TrafficWarmupOverloadDecision.COMPLETE_EARLY)
-        metrics.onWarmupOverloadSignal(event.groupId, event.sourceInstanceId, event.queueFillFraction, true)
-        metrics.onWarmupOverloadDecision(event)
-        metrics.onWarmupOverloadAssignment(event.copy(assignmentDelayMillis = 1250))
+        val decision = WarmupOverloadDecision.COMPLETE_EARLY
+        metrics.onWarmupOverloadSignal("orders-group", "pod-1", 0.9, true)
+        metrics.onWarmupOverloadDecision("orders-group", "pod-1", "orders", decision, 0.9)
+        metrics.onWarmupOverloadAssignment("orders-group", "pod-1", "orders", decision, 1250)
 
         assertEquals(1.0, registry.get("test.ckc.warmup.overload.signal")
             .tags("source_instance", "pod-1", "group", "orders-group", "state", "active").counter().count())
@@ -36,6 +34,7 @@ class MicrometerWarmupMetricsTest {
             .tags("source_instance", "pod-1", "source_consumer", "orders", "decision", "complete_early")
             .summary().totalAmount())
         assertEquals(1250.0, registry.get("test.ckc.warmup.overload.assignment.duration")
+            .tags("group", "orders-group", "source_instance", "pod-1", "source_consumer", "orders", "decision", "complete_early")
             .timer().totalTime(TimeUnit.MILLISECONDS))
     }
 

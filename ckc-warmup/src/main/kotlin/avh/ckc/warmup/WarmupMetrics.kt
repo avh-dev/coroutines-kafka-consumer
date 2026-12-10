@@ -57,11 +57,26 @@ interface WarmupMetrics<K, V> {
     fun onWarmupOverloadSignal(groupId: String, sourceInstanceId: String, queueFillFraction: Double?, active: Boolean) = Unit
 
     /** Reports a recipient's overload decision with the source and its observed queue fill. */
-    fun onWarmupOverloadDecision(event: TrafficWarmupOverloadEvent) = Unit
+    fun onWarmupOverloadDecision(
+        groupId: String,
+        sourceInstanceId: String,
+        sourceParticipantId: String,
+        decision: WarmupOverloadDecision,
+        queueFillFraction: Double
+    ) = Unit
 
     /** Reports the first non-empty main assignment after an overload decision. */
-    fun onWarmupOverloadAssignment(event: TrafficWarmupOverloadEvent) = Unit
+    fun onWarmupOverloadAssignment(
+        groupId: String,
+        sourceInstanceId: String,
+        sourceParticipantId: String,
+        decision: WarmupOverloadDecision,
+        assignmentDelayMillis: Long
+    ) = Unit
 }
+
+/** How a recipient reacts to main-group overload. */
+enum class WarmupOverloadDecision { SKIP, COMPLETE_EARLY }
 
 /** Recipient processing result observed by the donor. */
 enum class WarmupResultMetricOutcome {
