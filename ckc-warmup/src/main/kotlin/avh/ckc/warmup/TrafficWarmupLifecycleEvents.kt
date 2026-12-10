@@ -31,7 +31,7 @@ internal enum class TrafficWarmupLifecyclePhase {
 }
 
 /**
- * Event emitted by [TrafficWarmupContextConfiguration.onLifecycleEvent].
+ * Event emitted by [TrafficWarmupContextBuilder.onLifecycleEvent].
  *
  * [participantId] is set for participant-scoped events. [sessionId] is set after discovery assigns
  * one, or on [TrafficWarmupLifecyclePhase.MAIN_READY] when reporting recovery. [reasonCode] records

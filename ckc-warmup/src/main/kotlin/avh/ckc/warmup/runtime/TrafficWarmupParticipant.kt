@@ -3,7 +3,7 @@ package avh.ckc.warmup.runtime
 import avh.ckc.core.CoroutinesKafkaConsumer
 import avh.ckc.core.extension.ConsumerRuntimeFactory
 import avh.ckc.core.metrics.ConsumerMetrics
-import avh.ckc.warmup.TrafficWarmupConsumerConfiguration
+import avh.ckc.warmup.TrafficWarmupParticipantBuilder
 import avh.ckc.warmup.TrafficWarmupForwardedEvent
 import avh.ckc.warmup.WarmupMetrics
 import avh.ckc.warmup.WarmupOverloadDecision
@@ -262,7 +262,7 @@ internal fun validateWarmupParticipantConnections(
 
 internal fun mappingFingerprint(
     participantId: WarmupParticipantId,
-    mapping: TrafficWarmupConsumerConfiguration.Mapping,
+    mapping: TrafficWarmupParticipantBuilder.Mapping,
     warmupConsumerProperties: Map<String, Any?>
 ): String = UUID.nameUUIDFromBytes(
     listOf(

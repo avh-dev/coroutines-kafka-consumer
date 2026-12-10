@@ -2,7 +2,7 @@ package avh.ckc.warmup.recipient
 
 import avh.ckc.warmup.TrafficWarmupAttemptOutcome
 import avh.ckc.warmup.TrafficWarmupAttemptResult
-import avh.ckc.warmup.TrafficWarmupContextConfiguration
+import avh.ckc.warmup.TrafficWarmupContextBuilder
 import avh.ckc.warmup.TrafficWarmupLifecycleEvent
 import avh.ckc.warmup.TrafficWarmupLifecyclePhase
 import avh.ckc.warmup.WarmupOverloadDecision
@@ -49,7 +49,7 @@ class WarmupRecipientAttemptOverloadTest {
             }
         }
         val attempt = WarmupRecipientAttempt(
-            configuration = TrafficWarmupContextConfiguration(),
+            configuration = TrafficWarmupContextBuilder(),
             instanceId = WarmupInstanceId("recipient"),
             namespace = namespace,
             participants = emptyList(),

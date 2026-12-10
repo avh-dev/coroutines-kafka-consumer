@@ -9,10 +9,12 @@ import avh.ckc.warmup.protocol.WarmupTopicMapping
 import avh.ckc.warmup.runtime.TrafficWarmupParticipant
 import avh.ckc.warmup.runtime.mappingFingerprint
 import avh.ckc.warmup.runtime.validateWarmupParticipantConnections
-import java.util.UUID
+import java.time.Duration as JavaDuration
+import java.util.function.Consumer
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toKotlinDuration
 import kotlinx.coroutines.Dispatchers
 
 /**
@@ -24,12 +26,12 @@ import kotlinx.coroutines.Dispatchers
  * required properties. Main consumer properties are configured at the core builder. Control,
  * broker lifecycle, and participant destination clients have independent connections.
  */
-class TrafficWarmupContextConfiguration {
+class TrafficWarmupContextBuilder {
     /**
-     * Identity of this context, random by default. Each live peer needs a distinct non-blank
-     * ID of at most 255 characters, without control characters.
+     * Identity of this context. Each build generates a fresh ID when this is null. An explicit ID
+     * must be non-blank, at most 255 characters, and free of control characters. Live peers need distinct IDs.
      */
-    var instanceId: String = UUID.randomUUID().toString()
+    var instanceId: String? = null
 
     /**
      * Routing namespace shared by compatible peers. Set a non-blank value of at most 255
@@ -162,8 +164,8 @@ class TrafficWarmupContextConfiguration {
      * consumer groups. Keep the observer thread-safe and non-blocking and avoid reentering
      * lifecycle operations. Exceptions of type [Exception] are logged and ignored.
      */
-    fun onAttemptResult(observer: (TrafficWarmupAttemptResult) -> Unit) {
-        attemptResultObserver = observer
+    fun onAttemptResult(observer: Consumer<in TrafficWarmupAttemptResult>) {
+        attemptResultObserver = observer::accept
     }
 
     /**
@@ -175,6 +177,90 @@ class TrafficWarmupContextConfiguration {
     @JvmSynthetic
     internal fun onLifecycleEvent(observer: (TrafficWarmupLifecycleEvent) -> Unit) {
         lifecycleObserver = observer
+    }
+
+    fun setWarmupDuration(duration: JavaDuration) {
+        warmupDuration = duration.toKotlinDuration()
+    }
+
+    fun setOverloadStartupGrace(duration: JavaDuration) {
+        overloadStartupGrace = duration.toKotlinDuration()
+    }
+
+    fun setOverloadPauseHold(duration: JavaDuration) {
+        overloadPauseHold = duration.toKotlinDuration()
+    }
+
+    fun setOfferWindow(duration: JavaDuration) {
+        offerWindow = duration.toKotlinDuration()
+    }
+
+    fun setParticipantStartTimeout(timeout: JavaDuration) {
+        participantStartTimeout = timeout.toKotlinDuration()
+    }
+
+    fun setPreparationTimeout(timeout: JavaDuration) {
+        preparationTimeout = timeout.toKotlinDuration()
+    }
+
+    fun setCompletionTimeout(timeout: JavaDuration) {
+        completionTimeout = timeout.toKotlinDuration()
+    }
+
+    fun setDelegationTimeout(timeout: JavaDuration) {
+        delegationTimeout = timeout.toKotlinDuration()
+    }
+
+    fun setDonorLivenessTimeout(timeout: JavaDuration) {
+        donorLivenessTimeout = timeout.toKotlinDuration()
+    }
+
+    fun setServiceThreadIdleTimeout(timeout: JavaDuration) {
+        serviceThreadIdleTimeout = timeout.toKotlinDuration()
+    }
+
+    /** Enables the optional broker supervisor handshake with a Java duration. */
+    fun brokerLifecycle(topic: String, kafkaProperties: Map<String, Any?>, operationTimeout: JavaDuration) {
+        brokerLifecycle {
+            this.topic = topic
+            this.kafkaProperties = kafkaProperties
+            this.operationTimeout = operationTimeout.toKotlinDuration()
+        }
+    }
+
+    /** Builds a context using a snapshot of this builder's current settings. */
+    fun build(): TrafficWarmupContext = TrafficWarmupContext(snapshot())
+
+    private fun snapshot() = TrafficWarmupContextBuilder().also { copy ->
+        copy.instanceId = instanceId
+        copy.namespace = namespace
+        copy.controlTopic = controlTopic
+        copy.controlProducerProperties = controlProducerProperties.snapshotKafkaProperties()
+        copy.controlConsumerProperties = controlConsumerProperties.snapshotKafkaProperties()
+        copy.warmupDuration = warmupDuration
+        copy.overloadStartupGrace = overloadStartupGrace
+        copy.overloadPauseHold = overloadPauseHold
+        copy.offerWindow = offerWindow
+        copy.participantStartTimeout = participantStartTimeout
+        copy.preparationTimeout = preparationTimeout
+        copy.completionTimeout = completionTimeout
+        copy.delegationTimeout = delegationTimeout
+        copy.donorLivenessTimeout = donorLivenessTimeout
+        copy.maxDonorSessions = maxDonorSessions
+        copy.serviceThreadLimit = serviceThreadLimit
+        copy.serviceThreadIdleTimeout = serviceThreadIdleTimeout
+        copy.maxAggregateQuotaPerSecond = maxAggregateQuotaPerSecond
+        copy.maxInflightDelegations = maxInflightDelegations
+        copy.parentContext = parentContext
+        copy.lifecycleObserver = lifecycleObserver
+        copy.attemptResultObserver = attemptResultObserver
+        brokerLifecycleConfiguration?.let { broker ->
+            copy.brokerLifecycle {
+                topic = broker.topic
+                kafkaProperties = broker.kafkaProperties.snapshotKafkaProperties()
+                operationTimeout = broker.operationTimeout
+            }
+        }
     }
 }
 
@@ -222,7 +308,7 @@ class TrafficWarmupMappingConfiguration internal constructor() {
 }
 
 /** Kafka connections and topic mappings owned by one typed participant. */
-class TrafficWarmupConsumerConfiguration<K, V> internal constructor() {
+class TrafficWarmupParticipantBuilder<K, V> {
     internal data class Mapping(
         val sourceTopic: String,
         val warmupTopic: String,
@@ -265,6 +351,7 @@ class TrafficWarmupConsumerConfiguration<K, V> internal constructor() {
      * If a destination name also appears in a main subscription, startup checks the Kafka cluster IDs.
      * A confirmed overlap or unavailable cluster identity disables warm-up for the context.
      */
+    @JvmOverloads
     fun mapTopic(
         sourceTopic: String,
         warmupTopic: String,
@@ -273,6 +360,14 @@ class TrafficWarmupConsumerConfiguration<K, V> internal constructor() {
         val quota = TrafficWarmupMappingConfiguration().apply(block).toProtocolQuota()
         require(mappings.putIfAbsent(sourceTopic, Mapping(sourceTopic, warmupTopic, quota)) == null) {
             "Source topic $sourceTopic already has a warm-up mapping"
+        }
+    }
+
+    /** Maps topics with an explicit quota profile and a Java duration. */
+    fun mapTopic(sourceTopic: String, warmupTopic: String, quotaProfile: String, quotaInterval: JavaDuration) {
+        mapTopic(sourceTopic, warmupTopic) {
+            this.quotaProfile = quotaProfile
+            this.quotaInterval = quotaInterval.toKotlinDuration()
         }
     }
 
@@ -287,6 +382,79 @@ class TrafficWarmupConsumerConfiguration<K, V> internal constructor() {
     internal fun onForwarded(observer: (TrafficWarmupForwardedEvent) -> Unit) {
         forwardingObserver = observer
     }
+
+    /**
+     * Adds warm-up to [consumerBuilder]. The participant is registered under [participantId] when
+     * that consumer is built. Build every participant in [context] before starting any of them.
+     */
+    fun attachTo(
+        consumerBuilder: CoroutinesKafkaConsumerBuilder<K, V>,
+        context: TrafficWarmupContext,
+        participantId: String
+    ) {
+        val id = WarmupParticipantId(participantId)
+        val mappings = this.mappings.toMap()
+        val warmupConsumerProperties = this.warmupConsumerProperties.snapshotKafkaProperties()
+        val forwardingProducerProperties = this.forwardingProducerProperties.snapshotKafkaProperties()
+        val metrics = this.metrics
+        val forwardingObserver = this.forwardingObserver
+        consumerBuilder.extendRuntime { runtimeFactory, consumerProperties ->
+            val configuredTopics = requireNotNull(runtimeFactory.subscribedTopics) {
+                "Traffic warm-up requires an explicit topic subscription"
+            }
+            require(mappings.isNotEmpty()) {
+                "At least one warm-up topic mapping is required"
+            }
+            require(mappings.keys.all(configuredTopics::contains)) {
+                "Every warm-up source topic must belong to the main consumer subscription"
+            }
+            validateWarmupParticipantConnections(warmupConsumerProperties, forwardingProducerProperties)
+            val protocolMappings = mappings.values.map { mapping ->
+                WarmupTopicMapping(
+                    participantId = id,
+                    sourceTopic = mapping.sourceTopic,
+                    warmupTopic = mapping.warmupTopic,
+                    mappingFingerprint = mappingFingerprint(
+                        id,
+                        mapping,
+                        warmupConsumerProperties
+                    ),
+                    quota = mapping.quota
+                )
+            }
+            context.register(id) {
+                val dataPlane = WarmupParticipantDataPlane<K, V>()
+                val main = runtimeFactory.subscribed(consumerProperties, dataPlane)
+                TrafficWarmupParticipant(
+                    participantId = id,
+                    mappings = protocolMappings,
+                    warmupConsumerProperties = warmupConsumerProperties,
+                    forwardingProducerProperties = forwardingProducerProperties,
+                    mainProperties = consumerProperties,
+                    mainTopics = configuredTopics,
+                    runtimeFactory = runtimeFactory,
+                    mainConsumer = main,
+                    dataPlane = dataPlane,
+                    metrics = runtimeFactory.metrics,
+                    warmupMetrics = metrics ?: defaultWarmupMetrics(runtimeFactory.metrics),
+                    delegationTimeoutMillis = context.delegationTimeoutMillis(),
+                    inflightDelegations = context.inflightDelegations,
+                    canDelegate = context::canDelegate,
+                    recipientShutdownTimeoutMillis = context.recipientShutdownTimeoutMillis(),
+                    serviceDispatcher = context.serviceDispatcher(),
+                    forwardingObserver = forwardingObserver
+                )
+            }
+        }
+    }
+}
+
+typealias TrafficWarmupContextConfiguration = TrafficWarmupContextBuilder
+typealias TrafficWarmupConsumerConfiguration<K, V> = TrafficWarmupParticipantBuilder<K, V>
+
+@JvmSynthetic
+internal fun Map<String, Any?>.snapshotKafkaProperties(): Map<String, Any?> = mapValues { (_, value) ->
+    if (value is List<*>) value.toList() else value
 }
 
 /**
@@ -294,71 +462,18 @@ class TrafficWarmupConsumerConfiguration<K, V> internal constructor() {
  * [trafficWarmup] before starting any participant. The context lives until all participants stop.
  */
 fun trafficWarmupContext(
-    block: TrafficWarmupContextConfiguration.() -> Unit
-): TrafficWarmupContext = TrafficWarmupContext(TrafficWarmupContextConfiguration().apply(block))
+    block: TrafficWarmupContextBuilder.() -> Unit
+): TrafficWarmupContext = TrafficWarmupContextBuilder().apply(block).build()
 
 /**
  * Registers a typed consumer under a unique non-blank [participantId] of at most 255 characters
  * in [context] when the consumer is built. Configure an explicit main topic subscription and
- * at least one mapping.
- * Build every participant before the first start. The consumer retains the core lifecycle API
- * and reports readiness only after its main runtime establishes Kafka assignment.
+ * at least one mapping. Build every participant before the first start.
  */
 fun <K, V> CoroutinesKafkaConsumerBuilder<K, V>.trafficWarmup(
     context: TrafficWarmupContext,
     participantId: String,
-    block: TrafficWarmupConsumerConfiguration<K, V>.() -> Unit
+    block: TrafficWarmupParticipantBuilder<K, V>.() -> Unit
 ) {
-    val id = WarmupParticipantId(participantId)
-    val configuration = TrafficWarmupConsumerConfiguration<K, V>().apply(block)
-    extendRuntime { runtimeFactory, consumerProperties ->
-        val configuredTopics = requireNotNull(runtimeFactory.subscribedTopics) {
-            "Traffic warm-up requires an explicit topic subscription"
-        }
-        require(configuration.mappings.isNotEmpty()) {
-            "At least one warm-up topic mapping is required"
-        }
-        require(configuration.mappings.keys.all(configuredTopics::contains)) {
-            "Every warm-up source topic must belong to the main consumer subscription"
-        }
-        val warmupConsumerProperties = configuration.warmupConsumerProperties.toMap()
-        val forwardingProducerProperties = configuration.forwardingProducerProperties.toMap()
-        validateWarmupParticipantConnections(warmupConsumerProperties, forwardingProducerProperties)
-        val protocolMappings = configuration.mappings.values.map { mapping ->
-            WarmupTopicMapping(
-                participantId = id,
-                sourceTopic = mapping.sourceTopic,
-                warmupTopic = mapping.warmupTopic,
-                mappingFingerprint = mappingFingerprint(
-                    id,
-                    mapping,
-                    warmupConsumerProperties
-                ),
-                quota = mapping.quota
-            )
-        }
-        val dataPlane = WarmupParticipantDataPlane<K, V>()
-        val main = runtimeFactory.subscribed(consumerProperties, dataPlane)
-        val participant = TrafficWarmupParticipant(
-            participantId = id,
-            mappings = protocolMappings,
-            warmupConsumerProperties = warmupConsumerProperties,
-            forwardingProducerProperties = forwardingProducerProperties,
-            mainProperties = consumerProperties,
-            mainTopics = configuredTopics,
-            runtimeFactory = runtimeFactory,
-            mainConsumer = main,
-            dataPlane = dataPlane,
-            metrics = runtimeFactory.metrics,
-            warmupMetrics = configuration.metrics ?: defaultWarmupMetrics(runtimeFactory.metrics),
-            delegationTimeoutMillis = context.delegationTimeoutMillis(),
-            inflightDelegations = context.inflightDelegations,
-            canDelegate = context::canDelegate,
-            recipientShutdownTimeoutMillis = context.recipientShutdownTimeoutMillis(),
-            serviceDispatcher = context.serviceDispatcher(),
-            forwardingObserver = configuration.forwardingObserver
-        )
-        main.manageLifecycle(context.register(participant))
-        main
-    }
+    TrafficWarmupParticipantBuilder<K, V>().apply(block).attachTo(this, context, participantId)
 }

@@ -34,7 +34,7 @@ class TrafficWarmupContextLifecycleTest {
     fun `stop owns and closes a launched main runtime before delayed readiness`() = runBlocking {
         val fallbackReasons = mutableListOf<String?>()
         val results = mutableListOf<TrafficWarmupAttemptResult>()
-        val context = TrafficWarmupContext(TrafficWarmupContextConfiguration().apply {
+        val context = TrafficWarmupContext(TrafficWarmupContextBuilder().apply {
             instanceId = "lifecycle-test"
             namespace = "global5-v6-lifecycle-test"
             controlTopic = "warmup-control"
@@ -143,7 +143,7 @@ class TrafficWarmupContextLifecycleTest {
         val fallback = CompletableDeferred<String?>()
         val first = DelayedMainParticipant("first", "source-first", "warmup-first")
         val second = DelayedMainParticipant("second", "source-second", "warmup-second")
-        val context = TrafficWarmupContext(TrafficWarmupContextConfiguration().apply {
+        val context = TrafficWarmupContext(TrafficWarmupContextBuilder().apply {
             namespace = "stop-before-recipient-start"
             controlTopic = "warmup-control"
             onLifecycleEvent { event ->
@@ -186,7 +186,7 @@ class TrafficWarmupContextLifecycleTest {
     }
 
     private fun fallbackContext(id: String): TrafficWarmupContext =
-        TrafficWarmupContext(TrafficWarmupContextConfiguration().apply {
+        TrafficWarmupContext(TrafficWarmupContextBuilder().apply {
             instanceId = id
             namespace = "global5-v6-$id"
             controlTopic = "warmup-control"

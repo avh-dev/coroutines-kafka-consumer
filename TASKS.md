@@ -118,6 +118,7 @@
 | [CORE-119](#core-119) | Expose consumer construction, record handlers, and lifecycle to Java. | DONE |
 | [CORE-120](#core-120) | Add warm-up readiness, attempt results, and DEBUG diagnostics. | DONE |
 | [CORE-121](#core-121) | Keep detailed warm-up transitions internal and decouple overload metrics from lifecycle events. | DONE |
+| [CORE-122](#core-122) | Expose warm-up builders for Java and Kotlin. | DONE |
 | [DEMO-1](#demo-1) | Add a Spring Boot demo application with shared protobuf contracts, local docker-compose environment, Prometheus endpoint, and order query API for comparing CKC and Spring Kafka consumers.           | DONE |
 | [DEMO-2](#demo-2) | README added to `ckc-demo` and `ckc-demo-contracts`                                                                                                       | DONE |
 | [DEMO-3](#demo-3) | Extend the local demo environment with Grafana/Prometheus provisioning, a prebuilt CKC dashboard, local LT-oriented stub support, and improve CKC demo failure visibility in logs.                    | DONE |
@@ -7947,3 +7948,15 @@ Use main readiness and attempt results in the starter and keep detailed transiti
 Pass overload metric fields directly to the metrics sink.
 Verify that experiment parsers still read the library DEBUG logs.
 Passed 171 warm-up unit tests, 13 warm-up Kafka tests, 66 starter tests, 123 demo tests, and 29 Python tests.
+
+<a id="core-122"></a>
+### CORE-122 - Expose warm-up builders for Java and Kotlin
+
+_Date: 2026-12-10_
+
+Use the same context and participant builders from Java and the Kotlin DSL.
+Exercise warm-up, cold startup, and retryable cleanup from Java against Kafka.
+Show the startup and shutdown path for both languages in the README.
+Compiled both README examples for JVM 11.
+Generate a new default identity per context and copy list-valued Kafka settings in context and participant snapshots.
+Passed 172 warm-up unit tests, 11 warm-up Kafka tests, 66 starter tests, and 123 demo tests.

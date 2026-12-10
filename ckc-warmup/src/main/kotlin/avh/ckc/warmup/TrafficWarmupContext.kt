@@ -1,5 +1,6 @@
 package avh.ckc.warmup
 
+import avh.ckc.core.CoroutinesKafkaConsumer
 import avh.ckc.core.extension.ManagedConsumerLifecycle
 import avh.ckc.core.isFatalJvmError
 import avh.ckc.warmup.broker.WarmupBrokerDrain
@@ -27,6 +28,7 @@ import avh.ckc.warmup.protocol.WarmupParticipantId
 import avh.ckc.warmup.recipient.WarmupRecipientAttempt
 import avh.ckc.warmup.runtime.RegisteredTrafficWarmupParticipant
 import avh.ckc.warmup.runtime.BackpressureOverloadDetector
+import avh.ckc.warmup.runtime.TrafficWarmupParticipant
 import avh.ckc.warmup.runtime.WarmupDiscoveryRuntime
 import avh.ckc.warmup.runtime.WarmupExecutionDispatchers
 import avh.ckc.warmup.runtime.OVERLOAD_SIGNAL_TTL
@@ -76,7 +78,7 @@ import org.slf4j.LoggerFactory
  * waiting caller is cancelled.
  */
 class TrafficWarmupContext internal constructor(
-    private val configuration: TrafficWarmupContextConfiguration,
+    private val configuration: TrafficWarmupContextBuilder,
     private val subscriptionAdminFactory: (Map<String, Any?>) -> Admin = Admin::create,
     private val controlTransportFactory: (
         WarmupControlTransportConfiguration, WarmupControlMessageHandler, CoroutineScope,
@@ -114,41 +116,13 @@ class TrafficWarmupContext internal constructor(
     private val log = LoggerFactory.getLogger(javaClass)
     private val lifecycleLog = LoggerFactory.getLogger("avh.ckc.warmup.lifecycle")
     private val lock = Any()
-    private val instanceId = WarmupInstanceId(configuration.instanceId)
+    private val instanceId = configuration.instanceId?.let(::WarmupInstanceId) ?: WarmupInstanceId.random()
     private val namespace = WarmupControlNamespace(configuration.namespace)
     private val donorQuotaPhases = WarmupDonorQuotaPhases()
     private val delegationAdmissionOpen = AtomicBoolean(configuration.brokerLifecycleConfiguration == null)
     internal val inflightDelegations = Semaphore(configuration.maxInflightDelegations.also {
         require(it > 0) { "maxInflightDelegations must be positive" }
     })
-    private val execution = WarmupExecutionDispatchers(
-        configuration.instanceId,
-        configuration.serviceThreadLimit,
-        configuration.serviceThreadIdleTimeout
-    )
-    private val lifecycleJob = SupervisorJob(configuration.parentContext[Job])
-    private val scope = CoroutineScope(
-        configuration.parentContext.minusKey(Job) + execution.coordination + lifecycleJob +
-            CoroutineName("TrafficWarmupContext")
-    )
-    private val allStartsRequested = CompletableDeferred<Unit>()
-    private val participants = linkedMapOf<WarmupParticipantId, ParticipantState>()
-    private var registrationFrozen = false
-    private var sharedClosed = false
-    private val recipientAttempts = linkedMapOf<WarmupRecipientAttempt, List<ParticipantState>>()
-    private var brokerCleanup: Deferred<Set<String>>? = null
-    private var brokerLifecycle: WarmupBrokerLifecycle? = null
-    private var protocolStartup: Deferred<String?>? = null
-    private var mainGroups = emptyMap<WarmupParticipantId, MainConsumerGroup>()
-    private val overloadReports = WarmupGroupOverloadReports()
-    private var overloadPublisher: WarmupGroupOverloadPublisher? = null
-
-    private lateinit var transport: WarmupControlChannel
-    private lateinit var donorStore: LogicalWarmupDonorSessionStore
-    private lateinit var donorSessionManager: WarmupDonorSessionManager<LogicalWarmupDonorSession>
-    private lateinit var runtime: WarmupDiscoveryRuntime<LogicalWarmupDonorSession>
-    private val additionalRecipientRuntimes = mutableListOf<WarmupDiscoveryRuntime<LogicalWarmupDonorSession>>()
-    private var recipientRuntimeFactory: (() -> WarmupDiscoveryRuntime<LogicalWarmupDonorSession>)? = null
 
     init {
         require(configuration.controlTopic.isNotBlank()) { "Warm-up control topic must not be blank" }
@@ -183,6 +157,35 @@ class TrafficWarmupContext internal constructor(
         }
     }
 
+    private val execution = WarmupExecutionDispatchers(
+        instanceId.value,
+        configuration.serviceThreadLimit,
+        configuration.serviceThreadIdleTimeout
+    )
+    private val lifecycleJob = SupervisorJob(configuration.parentContext[Job])
+    private val scope = CoroutineScope(
+        configuration.parentContext.minusKey(Job) + execution.coordination + lifecycleJob +
+            CoroutineName("TrafficWarmupContext")
+    )
+    private val allStartsRequested = CompletableDeferred<Unit>()
+    private val participants = linkedMapOf<WarmupParticipantId, ParticipantState>()
+    private var registrationFrozen = false
+    private var sharedClosed = false
+    private val recipientAttempts = linkedMapOf<WarmupRecipientAttempt, List<ParticipantState>>()
+    private var brokerCleanup: Deferred<Set<String>>? = null
+    private var brokerLifecycle: WarmupBrokerLifecycle? = null
+    private var protocolStartup: Deferred<String?>? = null
+    private var mainGroups = emptyMap<WarmupParticipantId, MainConsumerGroup>()
+    private val overloadReports = WarmupGroupOverloadReports()
+    private var overloadPublisher: WarmupGroupOverloadPublisher? = null
+
+    private lateinit var transport: WarmupControlChannel
+    private lateinit var donorStore: LogicalWarmupDonorSessionStore
+    private lateinit var donorSessionManager: WarmupDonorSessionManager<LogicalWarmupDonorSession>
+    private lateinit var runtime: WarmupDiscoveryRuntime<LogicalWarmupDonorSession>
+    private val additionalRecipientRuntimes = mutableListOf<WarmupDiscoveryRuntime<LogicalWarmupDonorSession>>()
+    private var recipientRuntimeFactory: (() -> WarmupDiscoveryRuntime<LogicalWarmupDonorSession>)? = null
+
     /** Returns the current state of a registered participant, or null for an unknown ID. */
     fun participantSnapshot(participantId: String): TrafficWarmupParticipantSnapshot? = synchronized(lock) {
         participants[WarmupParticipantId(participantId)]?.let { state ->
@@ -196,14 +199,30 @@ class TrafficWarmupContext internal constructor(
         (configuration.completionTimeout.inWholeMilliseconds / 2).coerceAtLeast(1)
     internal fun serviceDispatcher() = execution.blocking
 
-    internal fun register(participant: RegisteredTrafficWarmupParticipant): ManagedConsumerLifecycle {
-        val state = synchronized(lock) {
-            check(!registrationFrozen) { "Warm-up participants must be registered before the first start" }
-            check(participants.putIfAbsent(participant.participantId, ParticipantState(participant)) == null) {
-                "Warm-up participant ${participant.participantId.value} is already registered"
-            }
-            participants.getValue(participant.participantId)
+    internal fun register(participant: RegisteredTrafficWarmupParticipant): ManagedConsumerLifecycle = synchronized(lock) {
+        checkRegistration(participant.participantId)
+        registerParticipant(participant)
+    }
+
+    internal fun <K, V> register(
+        participantId: WarmupParticipantId,
+        createParticipant: () -> TrafficWarmupParticipant<K, V>
+    ): CoroutinesKafkaConsumer<K, V> = synchronized(lock) {
+        checkRegistration(participantId)
+        val participant = createParticipant()
+        participant.mainConsumer.also { it.manageLifecycle(registerParticipant(participant)) }
+    }
+
+    private fun checkRegistration(participantId: WarmupParticipantId) {
+        check(!registrationFrozen && !sharedClosed) { "Warm-up participants must be registered before the first start" }
+        check(participantId !in participants) {
+            "Warm-up participant ${participantId.value} is already registered"
         }
+    }
+
+    private fun registerParticipant(participant: RegisteredTrafficWarmupParticipant): ManagedConsumerLifecycle {
+        val state = ParticipantState(participant)
+        participants[participant.participantId] = state
         return object : ManagedConsumerLifecycle {
             override fun start() = requestStart(state)
             override suspend fun awaitReady() = state.ready.await()
