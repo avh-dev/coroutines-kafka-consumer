@@ -1,5 +1,7 @@
 package avh.ckc.warmup.recipient
 
+import avh.ckc.warmup.TrafficWarmupAttemptOutcome
+import avh.ckc.warmup.TrafficWarmupAttemptResult
 import avh.ckc.warmup.TrafficWarmupContextConfiguration
 import avh.ckc.warmup.TrafficWarmupLifecycleEvent
 import avh.ckc.warmup.TrafficWarmupLifecyclePhase
@@ -36,6 +38,7 @@ class WarmupRecipientAttemptOverloadTest {
         val waitCancelled = CompletableDeferred<Unit>()
         val mainStarted = CompletableDeferred<Unit>()
         val events = mutableListOf<TrafficWarmupLifecycleEvent>()
+        val results = mutableListOf<TrafficWarmupAttemptResult>()
         val namespace = WarmupControlNamespace("namespace")
         val awaitStage: suspend () -> Boolean = {
             waiting.complete(Unit)
@@ -63,7 +66,8 @@ class WarmupRecipientAttemptOverloadTest {
             },
             observe = events::add,
             onCompleted = { mainStarted.complete(Unit) },
-            onCleanupIncomplete = { throw it }
+            onCleanupIncomplete = { throw it },
+            onAttemptResult = { results += it }
         )
         attempt.prepareWorkflow().start()
         withTimeout(1_000) { waiting.await() }
@@ -78,6 +82,8 @@ class WarmupRecipientAttemptOverloadTest {
         assertTrue(waitCancelled.isCompleted)
         assertEquals(0L, testScheduler.currentTime)
         assertEquals("main_group_overload", attempt.outcome()?.reasonCode)
+        assertEquals(TrafficWarmupAttemptOutcome.SKIPPED, results.single().outcome)
+        assertEquals("main_group_overload", results.single().reasonCode)
         assertEquals(TrafficWarmupOverloadDecision.SKIP,
             events.single { it.phase == TrafficWarmupLifecyclePhase.OVERLOAD_DECISION }.overload?.decision)
     }

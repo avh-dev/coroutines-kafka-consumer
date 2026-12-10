@@ -1,7 +1,14 @@
 package avh.ckc.spring
 
+import avh.ckc.warmup.TrafficWarmupAttemptResult
 import avh.ckc.warmup.TrafficWarmupForwardedEvent
 import avh.ckc.warmup.TrafficWarmupLifecycleEvent
+
+/** Spring event carrying one recipient attempt result from a named warm-up context. */
+data class CkcWarmupAttemptResultEvent(
+    val contextName: String,
+    val result: TrafficWarmupAttemptResult
+)
 
 /** Spring event carrying a transition from a named warm-up context. */
 data class CkcWarmupLifecycleEvent(

@@ -1,8 +1,14 @@
 package avh.ckc.spring
 
+import avh.ckc.warmup.TrafficWarmupAttemptOutcome
 import avh.ckc.warmup.TrafficWarmupLifecyclePhase
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.AppenderBase
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -21,7 +27,9 @@ import org.apache.kafka.clients.producer.ProducerConfig
 import org.apache.kafka.clients.producer.ProducerRecord
 import org.apache.kafka.common.serialization.StringSerializer
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 import org.springframework.boot.actuate.health.HealthIndicator
 import org.springframework.boot.actuate.health.Status
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext
@@ -34,7 +42,7 @@ import org.testcontainers.utility.DockerImageName
 @Testcontainers(disabledWithoutDocker = true)
 class CkcWarmupKafkaTest {
     @Test
-    fun `shared context warms both consumers and Spring publishes actual forwarding coordinates`() {
+    fun `shared context reports one result and logs confirmed forwarding coordinates`(): Unit = WarmupDebugLogs().use { logs ->
         val topics = createTopics()
         val donor = WarmupTestEvents()
         val recipient = WarmupTestEvents()
@@ -79,6 +87,28 @@ class CkcWarmupKafkaTest {
                         assertThat(finished.contextName).isEqualTo("shared")
                         assertThat(finished.event.reasonCode).isNull()
                         assertThat(finished.event.processedRecords).isGreaterThanOrEqualTo(2)
+                        val attempt = recipient.attempts.single()
+                        assertThat(attempt.contextName).isEqualTo("shared")
+                        assertThat(attempt.result.outcome).isEqualTo(TrafficWarmupAttemptOutcome.SUCCESS)
+                        assertThat(attempt.result.reasonCode).isNull()
+                        assertThat(attempt.result.sessionId).isEqualTo(finished.event.sessionId)
+                        assertThat(attempt.result.durationMillis).isEqualTo(finished.event.durationMillis).isPositive()
+                        assertThat(attempt.result.processedRecords).isEqualTo(finished.event.processedRecords)
+                        val sessionId = checkNotNull(attempt.result.sessionId)
+                        val lifecycle = logs.messages("avh.ckc.warmup.lifecycle")
+                            .filter { ", instanceId=recipient, " in it }
+                            .map { it.substringBefore(", recoveryDurationMillis") }
+                        val finishedLine = "Warm-up lifecycle: phase=RECIPIENT_FINISHED, " +
+                            "participantId=null, sessionId=$sessionId, reasonCode=null"
+                        assertThat(lifecycle).containsSubsequence(
+                            "Warm-up lifecycle: phase=WARMING, participantId=null, sessionId=$sessionId, reasonCode=null",
+                            "Warm-up lifecycle: phase=COMPLETING, participantId=null, sessionId=$sessionId, reasonCode=null",
+                            finishedLine
+                        )
+                        assertThat(lifecycle.drop(lifecycle.indexOf(finishedLine) + 1)).contains(
+                            "Warm-up lifecycle: phase=MAIN_READY, participantId=orders, sessionId=null, reasonCode=null",
+                            "Warm-up lifecycle: phase=MAIN_READY, participantId=batches, sessionId=null, reasonCode=null"
+                        )
                         assertThat(recipient.lifecycle.map { it.event.phase })
                             .doesNotContain(TrafficWarmupLifecyclePhase.COLD_FALLBACK)
                         destinations.forEach { (destination, source) ->
@@ -94,6 +124,10 @@ class CkcWarmupKafkaTest {
                             assertThat(forwarded.event.sourcePartition).isZero()
                             assertThat(forwarded.event.sourceOffset).isEqualTo(sourceOffsets[source to processed.value()])
                             assertThat(forwarded.event.destinationPartition).isEqualTo(processed.partition())
+                            val append = "Warm-up record forwarded: sessionId=$sessionId, " +
+                                "source=$source-0@${forwarded.event.sourceOffset}, " +
+                                "destination=$destination-${processed.partition()}@${processed.offset()}"
+                            assertThat(logs.messages("avh.ckc.warmup.forwarding").filter { it == append }).containsExactly(append)
 
                             val meters = donorContext.getBean(SimpleMeterRegistry::class.java)
                             assertThat(meters.get("custom.ckc.warmup.delegated")
@@ -117,9 +151,78 @@ class CkcWarmupKafkaTest {
                 assertMainReady(context, events, "orders")
                 assertThat(warmupState(context, "batches")["phase"]).isEqualTo("REGISTERED")
                 assertThat(events.lifecycle.map { it.event.reasonCode }).contains("participant_start_timeout")
+                val attempt = events.attempts.single().result
+                assertThat(attempt.outcome).isEqualTo(TrafficWarmupAttemptOutcome.TIMEOUT)
+                assertThat(attempt.reasonCode).isEqualTo("participant_start_timeout")
+                assertThat(attempt.sessionId).isNull()
+                assertThat(attempt.durationMillis).isNull()
+                assertThat(attempt.processedRecords).isNull()
                 context.getBean(CkcConsumerRegistry::class.java).start("batches")
                 assertMainReady(context, events, "orders", "batches")
                 assertThat(events.lifecycle.map { it.event.phase }).doesNotContain(TrafficWarmupLifecyclePhase.WARMING)
+            }
+    }
+
+    private class WarmupDebugLogs : AppenderBase<ILoggingEvent>(), AutoCloseable {
+        private val loggers = listOf("avh.ckc.warmup.lifecycle", "avh.ckc.warmup.forwarding")
+            .map { LoggerFactory.getLogger(it) as Logger }
+            .associateWith { it.level }
+        private val messages = CopyOnWriteArrayList<Pair<String, String>>()
+
+        init {
+            start()
+            loggers.keys.forEach { logger ->
+                logger.addAppender(this)
+                logger.level = Level.DEBUG
+            }
+        }
+
+        override fun append(event: ILoggingEvent) {
+            if (event.level == Level.DEBUG) messages += event.loggerName to event.formattedMessage
+        }
+
+        fun messages(loggerName: String): List<String> = messages.filter { it.first == loggerName }.map { it.second }
+
+        override fun close() {
+            loggers.forEach { (logger, level) ->
+                logger.level = level
+                logger.detachAppender(this)
+            }
+            stop()
+        }
+    }
+
+    @Test
+    fun `attempt results identify both consumer groups when discovery never starts`() {
+        val topics = createTopics()
+        val events = WarmupTestEvents()
+        kafkaRunner(topics, events, "two-groups")
+            .withPropertyValues(
+                "ckc.consumers.batches.group-id=${topics.batches}",
+                "ckc.consumers.batches.auto-startup=false",
+                "ckc.warmup.contexts.shared.participant-start-timeout=250ms"
+            )
+            .run { context ->
+                assertMainReady(context, events, "orders")
+                await { events.attempts.size >= 2 }
+                val attempts = events.attempts.toList()
+                assertThat(attempts.map { it.result.participantIds })
+                    .containsExactlyInAnyOrder(setOf("orders"), setOf("batches"))
+                for (attempt in attempts) {
+                    assertThat(attempt.contextName).isEqualTo("shared")
+                    assertThat(attempt.result.outcome).isEqualTo(TrafficWarmupAttemptOutcome.TIMEOUT)
+                    assertThat(attempt.result.reasonCode).isEqualTo("participant_start_timeout")
+                    assertThat(attempt.result.sessionId).isNull()
+                }
+                val legacyParticipantIds = events.lifecycle
+                    .filter { it.event.phase == TrafficWarmupLifecyclePhase.RECIPIENT_FINISHED }
+                    .map { it.event.participantIds }
+                assertThat(legacyParticipantIds).containsExactlyInAnyOrder(setOf("orders"), setOf("batches"))
+
+                context.getBean(CkcConsumerRegistry::class.java).start("batches")
+                assertMainReady(context, events, "orders", "batches")
+                assertThat(events.attempts).containsExactlyInAnyOrderElementsOf(attempts)
+                assertThat(events.lifecycle.map { it.event.phase }).doesNotContain(TrafficWarmupLifecyclePhase.DISCOVERING)
             }
     }
 
@@ -151,6 +254,57 @@ class CkcWarmupKafkaTest {
                     assertThat(exited.get()).isZero()
                     val health = context.getBean("ckcHealthIndicator", HealthIndicator::class.java)
                     assertThat(health.health().details["failedConsumers"]).isEqualTo(emptyList<String>())
+                }
+        }
+    }
+
+    @Test
+    fun `stopping during warming reports an error when recipient cleanup is incomplete`() {
+        val topics = createTopics()
+        val donor = WarmupTestEvents()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val recipient = WarmupTestEvents { record ->
+            if (record.topic() == topics.warmupOrders) {
+                entered.complete(Unit)
+                withContext(NonCancellable) { release.await() }
+            }
+        }
+
+        kafkaRunner(topics, donor, "donor").run { donorContext ->
+            assertColdStartup(donorContext, donor)
+            kafkaRunner(topics, recipient, "stop-cleanup")
+                .withPropertyValues(
+                    "ckc.lifecycle.terminal-failure-action=REPORT_ONLY",
+                    "ckc.warmup.contexts.shared.warmup-duration=30s",
+                    "ckc.warmup.contexts.shared.completion-timeout=2s",
+                    "ckc.warmup.contexts.shared.delegation-timeout=30s"
+                )
+                .run { context ->
+                    try {
+                        await { recipient.lifecycle.any { it.event.phase == TrafficWarmupLifecyclePhase.WARMING } }
+                        withProducer { producer ->
+                            runBlocking {
+                                withTimeout(6_000) {
+                                    while (!entered.isCompleted) {
+                                        produce(producer, topics.orders, "hold")
+                                        delay(150)
+                                    }
+                                }
+                            }
+                        }
+                        val registry = context.getBean(CkcConsumerRegistry::class.java)
+                        assertThatThrownBy { registry.stop("orders") }.hasStackTraceContaining("cleanup")
+
+                        val attempt = recipient.attempts.single().result
+                        assertThat(attempt.reasonCode).isEqualTo("participant_stopped")
+                        assertThat(attempt.outcome).isEqualTo(TrafficWarmupAttemptOutcome.ERROR)
+                        assertThat(warmupState(context, "batches")["mainReady"]).isEqualTo(false)
+                        assertThat((context.consumerDetails("batches")["runtime"] as Map<*, *>)["started"])
+                            .isEqualTo(false)
+                    } finally {
+                        release.complete(Unit)
+                    }
                 }
         }
     }
@@ -278,6 +432,12 @@ class CkcWarmupKafkaTest {
         assertMainReady(context, events, "orders", "batches")
         assertThat(events.lifecycle.map { it.event.phase }).contains(TrafficWarmupLifecyclePhase.COLD_FALLBACK)
         assertThat(events.lifecycle.map { it.event.reasonCode }).contains("incomplete_donor_coverage")
+        val attempt = events.attempts.single().result
+        assertThat(attempt.outcome).isEqualTo(TrafficWarmupAttemptOutcome.SKIPPED)
+        assertThat(attempt.reasonCode).isEqualTo("incomplete_donor_coverage")
+        assertThat(attempt.sessionId).isNotBlank()
+        assertThat(attempt.durationMillis).isNull()
+        assertThat(attempt.processedRecords).isZero()
     }
 
     private fun assertMainReady(

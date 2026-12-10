@@ -75,6 +75,7 @@ internal class WarmupDonorSession<K, V>(
     private enum class State { ADMITTED, ACTIVE, DRAINING, FAILED, CLOSED }
 
     private val log = LoggerFactory.getLogger(javaClass)
+    private val forwardingLog = LoggerFactory.getLogger("avh.ckc.warmup.forwarding")
     private val quota = IntervalQuota(
         profile = quotaProfile,
         interval = quotaInterval,
@@ -176,6 +177,7 @@ internal class WarmupDonorSession<K, V>(
                 val sendStarted = System.nanoTime()
                 val acknowledgement = sendUntilResultsEnd(record, destination, delegation)
                 acknowledged = true
+                val sendDurationNanos = System.nanoTime() - sendStarted
                 val forwarded = WarmupForwardedEvent(
                     sessionId = sessionId,
                     sourceTopicPartition = TopicPartition(record.topic(), record.partition()),
@@ -183,7 +185,15 @@ internal class WarmupDonorSession<K, V>(
                     destinationTopicPartition = acknowledgement.topicPartition,
                     destinationOffset = acknowledgement.offset
                 )
-                observe { observer.onForwarded(record, forwarded, System.nanoTime() - sendStarted) }
+                if (forwardingLog.isDebugEnabled) {
+                    forwardingLog.debug(
+                        "Warm-up record forwarded: sessionId={}, source={}-{}@{}, destination={}-{}@{}",
+                        sessionId.value, record.topic(), record.partition(), record.offset(),
+                        acknowledgement.topicPartition.topic(), acknowledgement.topicPartition.partition(),
+                        acknowledgement.offset
+                    )
+                }
+                observe { observer.onForwarded(record, forwarded, sendDurationNanos) }
                 val recordId = WarmupRecordId(sessionId, acknowledgement.topicPartition, acknowledgement.offset)
                 val waitStarted = System.nanoTime()
                 val outcome = tracker.await(recordId, delegationTimeout, delegation)
