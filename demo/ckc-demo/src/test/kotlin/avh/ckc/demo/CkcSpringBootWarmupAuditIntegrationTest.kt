@@ -3,11 +3,10 @@ package avh.ckc.demo
 import avh.ckc.demo.audit.auditTopicId
 import avh.ckc.demo.proto.OrderLifecycleEvent
 import avh.ckc.demo.serialization.OrderLifecycleEventSerializer
-import avh.ckc.spring.CkcWarmupForwardedEvent
-import avh.ckc.spring.CkcWarmupLifecycleEvent
-import avh.ckc.warmup.TrafficWarmupLifecyclePhase.MAIN_READY
-import avh.ckc.warmup.TrafficWarmupLifecyclePhase.RECIPIENT_FINISHED
-import avh.ckc.warmup.TrafficWarmupLifecyclePhase.WARMING
+import avh.ckc.spring.CkcWarmupAttemptResultEvent
+import avh.ckc.warmup.TrafficWarmupAttemptOutcome
+import avh.ckc.warmup.TrafficWarmupAttemptResult
+import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.AppenderBase
@@ -15,6 +14,7 @@ import io.micrometer.core.instrument.MeterRegistry
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit.SECONDS
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.delay
@@ -28,6 +28,7 @@ import org.apache.kafka.common.serialization.StringSerializer
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
 import org.springframework.boot.WebApplicationType
+import org.springframework.boot.actuate.health.HealthIndicator
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ApplicationListener
 import org.springframework.context.ConfigurableApplicationContext
@@ -60,47 +61,88 @@ class CkcSpringBootWarmupAuditIntegrationTest {
             }
         }
         val logger = LoggerFactory.getLogger("AUDIT_TCP") as Logger
+        val diagnostics = CopyOnWriteArrayList<WarmupLog>()
+        val diagnosticsAppender = object : AppenderBase<ILoggingEvent>() {
+            override fun append(event: ILoggingEvent) {
+                val message = event.formattedMessage
+                if (message.startsWith("Warm-up lifecycle:") || message.startsWith("Warm-up record forwarded:")) {
+                    diagnostics += WarmupLog(event.loggerName, event.level, message)
+                }
+            }
+        }
+        val root = LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME) as Logger
 
         val donor = WarmupEvents()
         val recipient = WarmupEvents()
         try {
             startApplication("donor", donor).use { donorContext ->
-                await { donor.mainReady() }
-                startApplication("recipient", recipient).use { recipientContext ->
+                await { mainReadiness(donorContext) == participants.associateWith { true } }
+                assertEquals(TrafficWarmupAttemptOutcome.SKIPPED, donor.results.single().outcome)
+                val recipientApplication = startApplication("recipient", recipient) {
                     appender.start()
                     logger.addAppender(appender)
-                    await { recipient.lifecycle.any { it.event.phase == WARMING } }
+                    diagnosticsAppender.start()
+                    root.addAppender(diagnosticsAppender)
+                }
+                recipientApplication.use { recipientContext ->
+                    await {
+                        diagnostics.any {
+                            it.logger == lifecycleLogger && it.level == Level.DEBUG &&
+                                it.message.startsWith("Warm-up lifecycle: phase=WARMING,") &&
+                                ", instanceId=recipient, " in it.message
+                        }
+                    }
+                    assertEquals(participants.associateWith { false }, mainReadiness(recipientContext))
+                    val publishedOffsets = mutableSetOf<Long>()
                     KafkaProducer(connection, StringSerializer(), OrderLifecycleEventSerializer()).use { producer ->
                         runBlocking {
                             withTimeout(8_000) {
                                 var key = 0
-                                while (donor.forwarded.isEmpty()) {
+                                while (diagnostics.none { forwarding.matches(it.message) }) {
                                     val record = ProducerRecord(
                                         DemoTopics.ORDER_EVENTS, "order-${key++}", OrderLifecycleEvent.getDefaultInstance()
                                     )
-                                    producer.send(record).get(5, SECONDS)
+                                    publishedOffsets += producer.send(record).get(5, SECONDS).offset()
                                     delay(150)
                                 }
                             }
                         }
                     }
 
-                    val forwarded = donor.forwarded.first().event
-                    val source = listOf(
-                        "C", auditTopicId(forwarded.sourceTopic).toString(),
-                        forwarded.sourcePartition.toString(), forwarded.sourceOffset.toString()
-                    )
-                    val destination = listOf(
-                        "C", auditTopicId(forwarded.destinationTopic).toString(),
-                        forwarded.destinationPartition.toString(), forwarded.destinationOffset.toString()
-                    )
-                    await { recipient.mainReady() }
-                    assertNull(recipient.lifecycle.single { it.event.phase == RECIPIENT_FINISHED }.event.reasonCode)
-                    val destinationAudits = audit.filter { it.take(4) == destination }
-                    val sourceAudits = audit.filter { it.take(4) == source }
-                    assertEquals(1, destinationAudits.size, "recipient audit for $destination")
-                    assertEquals(1, sourceAudits.size, "donor audit for $source")
-                    assertEquals(destinationAudits.single()[5], sourceAudits.single()[5])
+                    await { mainReadiness(recipientContext) == participants.associateWith { true } }
+                    val result = recipient.results.single()
+                    assertEquals(TrafficWarmupAttemptOutcome.SUCCESS, result.outcome)
+                    assertEquals(participants, result.participantIds)
+                    assertNull(result.reasonCode)
+                    val session = assertNotNull(result.sessionId)
+                    val appends = diagnostics.filter { it.message.startsWith("Warm-up record forwarded: sessionId=$session,") }
+                    assertTrue(appends.isNotEmpty())
+                    assertEquals(appends.size, appends.distinctBy { it.message }.size)
+                    assertTrue(appends.all { it.logger == forwardingLogger && it.level == Level.DEBUG })
+                    assertTrue(diagnostics.filter { it.message.startsWith("Warm-up lifecycle:") }
+                        .all { it.logger == lifecycleLogger && it.level == Level.DEBUG })
+                    for (append in appends) {
+                        val (_, sourceTopic, sourcePartition, sourceOffset, destinationTopic, destinationPartition, destinationOffset) =
+                            assertNotNull(forwarding.matchEntire(append.message)).destructured
+                        assertEquals(DemoTopics.ORDER_EVENTS, sourceTopic)
+                        assertEquals(DemoTopics.WARMUP_ORDER_EVENTS, destinationTopic)
+                        assertTrue(sourceOffset.toLong() in publishedOffsets)
+                        val source = listOf("C", auditTopicId(sourceTopic).toString(), sourcePartition, sourceOffset)
+                        val destination = listOf(
+                            "C", auditTopicId(destinationTopic).toString(), destinationPartition, destinationOffset
+                        )
+                        val destinationAudits = audit.filter { it.take(4) == destination }
+                        val sourceAudits = audit.filter { it.take(4) == source }
+                        assertEquals(1, destinationAudits.size, "recipient audit for $destination")
+                        assertEquals(1, sourceAudits.size, "donor audit for $source")
+                        assertEquals(destinationAudits.single()[5], sourceAudits.single()[5])
+                    }
+                    val meters = recipientContext.getBean(MeterRegistry::class.java)
+                    assertEquals(appends.size.toLong(), result.processedRecords)
+                    assertEquals(appends.size.toDouble(), meters.get("demo.warmup.recipient.records")
+                        .tags("outcome", "success", "attempt", session).gauge().value())
+                    assertEquals(assertNotNull(result.durationMillis) / 1000.0, meters.get("demo.warmup.recipient.duration.seconds")
+                        .tags("outcome", "success", "attempt", session).gauge().value())
                     for (context in listOf(donorContext, recipientContext)) {
                         val registry = context.getBean(MeterRegistry::class.java)
                         assertTrue(registry.meters.none { it.id.name.startsWith("demo.ckc.") })
@@ -108,12 +150,18 @@ class CkcSpringBootWarmupAuditIntegrationTest {
                 }
             }
         } finally {
+            root.detachAppender(diagnosticsAppender)
+            diagnosticsAppender.stop()
             logger.detachAppender(appender)
             appender.stop()
         }
     }
 
-    private fun startApplication(instance: String, events: WarmupEvents): ConfigurableApplicationContext =
+    private fun startApplication(
+        instance: String,
+        events: WarmupEvents,
+        initialize: () -> Unit = {}
+    ): ConfigurableApplicationContext =
         SpringApplicationBuilder(DemoApplication::class.java)
             .profiles("ckc-spring-boot")
             .web(WebApplicationType.NONE)
@@ -125,6 +173,7 @@ class CkcSpringBootWarmupAuditIntegrationTest {
                 )
             })
             .listeners(events)
+            .initializers({ initialize() })
             .run(
                 "--KAFKA_ENABLED=true",
                 "--KAFKA_BOOTSTRAP_SERVERS=${kafka.bootstrapServers}",
@@ -134,6 +183,8 @@ class CkcSpringBootWarmupAuditIntegrationTest {
                 "--TRAFFIC_WARMUP_DESTINATION_KAFKA_BOOTSTRAP_SERVERS=${kafka.bootstrapServers}",
                 "--TRAFFIC_WARMUP_OFFER_WINDOW_MS=1000",
                 "--TRAFFIC_WARMUP_DURATION_SECONDS=12",
+                "--logging.level.$lifecycleLogger=DEBUG",
+                "--logging.level.$forwardingLogger=DEBUG",
                 "--AUDIT_LOG_ENABLED=true",
                 "--demo.audit.enabled=\${AUDIT_LOG_ENABLED}",
                 "--demo.consumers.processing-enabled=false",
@@ -142,6 +193,16 @@ class CkcSpringBootWarmupAuditIntegrationTest {
                     "com.linecorp.armeria.spring.actuate.ArmeriaSpringActuatorAutoConfiguration"
             )
 
+    private fun mainReadiness(context: ConfigurableApplicationContext): Map<String, Boolean> {
+        val health = context.getBean("ckcHealthIndicator", HealthIndicator::class.java).health()
+        val consumers = health.details["consumers"] as Map<*, *>
+        return participants.associateWith { name ->
+            val consumer = consumers[name] as Map<*, *>
+            val warmup = consumer["warmup"] as Map<*, *>
+            warmup["mainReady"] == true
+        }
+    }
+
     private fun await(condition: () -> Boolean) = runBlocking {
         withTimeout(25_000) {
             while (!condition()) delay(25)
@@ -149,20 +210,24 @@ class CkcSpringBootWarmupAuditIntegrationTest {
     }
 
     private class WarmupEvents : ApplicationListener<PayloadApplicationEvent<*>> {
-        val lifecycle = CopyOnWriteArrayList<CkcWarmupLifecycleEvent>()
-        val forwarded = CopyOnWriteArrayList<CkcWarmupForwardedEvent>()
+        val results = CopyOnWriteArrayList<TrafficWarmupAttemptResult>()
 
         override fun onApplicationEvent(event: PayloadApplicationEvent<*>) {
-            when (val payload = event.payload) {
-                is CkcWarmupLifecycleEvent -> lifecycle += payload
-                is CkcWarmupForwardedEvent -> forwarded += payload
-            }
+            val payload = event.payload
+            if (payload is CkcWarmupAttemptResultEvent && payload.contextName == "demo") results += payload.result
         }
-
-        fun mainReady(): Boolean = lifecycle.count { it.event.phase == MAIN_READY } == 3
     }
 
+    private data class WarmupLog(val logger: String, val level: Level, val message: String)
+
     companion object {
+        private val participants = setOf("order-events", "batch-events", "cauldron-events")
+        private const val lifecycleLogger = "avh.ckc.warmup.lifecycle"
+        private const val forwardingLogger = "avh.ckc.warmup.forwarding"
+        private val forwarding = Regex(
+            """Warm-up record forwarded: sessionId=([^,\s]+), source=(\S+)-(\d+)@(\d+), destination=(\S+)-(\d+)@(\d+)"""
+        )
+
         @Container
         @JvmStatic
         val kafka = KafkaContainer(DockerImageName.parse("apache/kafka-native:3.8.0"))

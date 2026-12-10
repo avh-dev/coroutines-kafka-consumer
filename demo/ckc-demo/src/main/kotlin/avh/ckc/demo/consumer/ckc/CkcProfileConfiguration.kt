@@ -8,7 +8,7 @@ import avh.ckc.demo.config.kafkaConnectionProperties
 import avh.ckc.demo.config.kafkaConsumerProperties
 import avh.ckc.demo.consumer.DemoProcessingDispatcher
 import avh.ckc.demo.consumer.DemoProcessingDispatcherFactory
-import avh.ckc.demo.consumer.recordWarmupLifecycle
+import avh.ckc.demo.consumer.recordWarmupAttempt
 import avh.ckc.demo.proto.BatchLifecycleEvent
 import avh.ckc.demo.proto.CauldronTelemetryEvent
 import avh.ckc.demo.proto.OrderLifecycleEvent
@@ -216,7 +216,7 @@ internal class CkcConsumerRuntime(
             maxDonorSessions = warmup.maxDonorSessions
             maxAggregateQuotaPerSecond = warmup.maxAggregateQuotaPerSecond
             maxInflightDelegations = warmup.maxInflightDelegations
-            onLifecycleEvent { event -> recordWarmupLifecycle(event, meterRegistry) }
+            onAttemptResult { result -> recordWarmupAttempt(result, meterRegistry) }
         }
         return DemoConsumers.TrafficWarmup(
             context = context,
