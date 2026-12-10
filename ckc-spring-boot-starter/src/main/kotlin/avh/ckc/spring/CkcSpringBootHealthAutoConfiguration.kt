@@ -72,7 +72,6 @@ private class CkcHealthIndicator(
             warmup?.let {
                 put("warmup", mapOf(
                     "context" to it.context,
-                    "phase" to it.phase,
                     "mainReady" to (it.mainReady && running && !failed && !runtime.stopped)
                 ))
             }

@@ -124,7 +124,7 @@ internal class WarmupGroupOverloadIntegrationTest : WarmupContextKafkaFixture() 
             assertFalse(decision.isCompleted)
             kafkaMetadataAvailable.set(true)
             val overload = withTimeout(5.seconds) { decision.await() }
-            assertEquals(TrafficWarmupOverloadDecision.COMPLETE_EARLY, overload.decision)
+            assertEquals(WarmupOverloadDecision.COMPLETE_EARLY, overload.decision)
             assertEquals(group.id, overload.groupId)
             sourceGate.complete(Unit)
             withTimeout(15.seconds) { recipient.awaitReady() }
@@ -198,7 +198,7 @@ internal class WarmupGroupOverloadIntegrationTest : WarmupContextKafkaFixture() 
             val outcome = withTimeout(15.seconds) { decision.await() }
             val report = withTimeout(3.seconds) { sourceReport.await() }
             assertTrue(report.detectedAtMillis - firstAssignment in 14_900L..15_100L)
-            assertEquals(TrafficWarmupOverloadDecision.COMPLETE_EARLY, outcome.decision)
+            assertEquals(WarmupOverloadDecision.COMPLETE_EARLY, outcome.decision)
             assertEquals(pressure.participant, outcome.sourceParticipantId)
             secondGate.complete(Unit)
             withTimeout(15.seconds) { recipient.awaitReady() }
@@ -260,7 +260,7 @@ internal class WarmupGroupOverloadIntegrationTest : WarmupContextKafkaFixture() 
             assertFalse(cleared.isCompleted)
             recipient.start()
             awaitFor {
-                events.any { it.overload?.decision == TrafficWarmupOverloadDecision.SKIP } &&
+                events.any { it.overload?.decision == WarmupOverloadDecision.SKIP } &&
                     events.any { it.phase == TrafficWarmupLifecyclePhase.WARMING }
             }
             withTimeout(15.seconds) { recipient.awaitReady() }
@@ -322,7 +322,7 @@ internal class WarmupGroupOverloadIntegrationTest : WarmupContextKafkaFixture() 
             assertFalse(events[handlingPeer].any { it.phase == TrafficWarmupLifecyclePhase.MAIN_READY })
             events.forEach { lifecycle ->
                 val decision = lifecycle.single { it.phase == TrafficWarmupLifecyclePhase.OVERLOAD_DECISION }
-                assertEquals(TrafficWarmupOverloadDecision.COMPLETE_EARLY, decision.overload?.decision)
+                assertEquals(WarmupOverloadDecision.COMPLETE_EARLY, decision.overload?.decision)
             }
             finishDelegation.complete(Unit)
             withTimeout(15.seconds) { recipients.awaitReady() }

@@ -194,6 +194,11 @@ val consumer = coroutinesKafkaConsumer<String, String>(kafkaProperties) {
 Provision the control topic and a single-partition destination topic before starting the consumer.
 Instances that share a namespace use the same participant IDs and mappings.
 
+`context.participantSnapshot("orders")` reports main-consumer readiness.
+Use `onAttemptResult` on the context configuration to observe one result per recipient attempt.
+For transition diagnostics, set `avh.ckc.warmup.lifecycle` to `DEBUG`. The independent
+`avh.ckc.warmup.forwarding` logger emits Kafka coordinates for each confirmed append at `DEBUG`.
+
 A main consumer gets a one-time `overloadStartupGrace` of 15 seconds from its first non-empty
 assignment. A backpressure pause still active at the end of that period, or any backpressure pause
 after it, triggers overload. The report stays active while any partition remains paused or until
@@ -205,9 +210,10 @@ without renewal.
 An active report skips discovery for that group's new recipients. During warm-up it starts the
 normal donor drain and preserves in-flight record processing before the main consumers join.
 Participants with the same configured bootstrap endpoints and group ID share a recipient attempt.
-The lifecycle events `OVERLOAD_DECISION` and `OVERLOAD_MAIN_ASSIGNED` identify the source,
-observed fill, and decision. The latter records elapsed time from source detection to the first
-non-empty main assignment. Micrometer exposes these through `warmup.overload.signal`,
+The lifecycle DEBUG transitions `OVERLOAD_DECISION` and `OVERLOAD_MAIN_ASSIGNED` mark the decision
+and assignment. The accompanying overload logs identify the source, observed queue fill, and decision.
+The assignment log includes elapsed time from source detection to the first non-empty main assignment.
+Micrometer exposes these through `warmup.overload.signal`,
 `warmup.overload.signal.queue.fill`, `warmup.overload.decision.queue.fill`, and
 `warmup.overload.assignment.duration` under the consumer's configured prefix.
 

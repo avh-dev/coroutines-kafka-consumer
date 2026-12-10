@@ -3,8 +3,6 @@ package avh.ckc.spring
 import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.core.metrics.micrometer.MicrometerConsumerMetricsSchema
 import avh.ckc.core.metrics.micrometer.micrometerConsumerMetrics
-import avh.ckc.warmup.TrafficWarmupLifecycleEvent
-import avh.ckc.warmup.TrafficWarmupLifecyclePhase
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import java.util.concurrent.CopyOnWriteArrayList
 import org.apache.kafka.clients.consumer.ConsumerRecord
@@ -20,25 +18,9 @@ import org.springframework.boot.test.context.assertj.AssertableApplicationContex
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
-import org.springframework.context.ApplicationEventPublisher
 import org.springframework.context.event.EventListener
 
 class CkcWarmupAutoConfigurationTest {
-    @Test
-    fun `legacy phases are displayed without reporting main readiness from events`() {
-        val context = CkcWarmupContext(
-            "shared",
-            CkcWarmupProperties.Context(namespace = "test", controlTopic = "control", controlCluster = "control"),
-            mapOf("control" to CkcConsumerProperties.Cluster(linkedMapOf("bootstrap.servers" to "localhost:19093"))),
-            ApplicationEventPublisher { }
-        )
-
-        context.recordPhase(TrafficWarmupLifecycleEvent(TrafficWarmupLifecyclePhase.MAIN_READY, "orders"))
-        context.recordPhase(TrafficWarmupLifecycleEvent(TrafficWarmupLifecyclePhase.WAITING_FOR_PARTICIPANTS, "orders"))
-
-        assertThat(context.snapshot("orders")).isEqualTo(CkcWarmupStateSnapshot("shared", "MAIN_READY", false))
-    }
-
     @Test
     fun `disabled warmup ignores an unknown context`() {
         val events = WarmupTestEvents()
@@ -53,7 +35,7 @@ class CkcWarmupAutoConfigurationTest {
                 assertThat(context.consumerDetails("orders")).doesNotContainKey("warmup")
                 assertThat(context.getBean(SimpleMeterRegistry::class.java).find("app.ckc.warmup.pending").gauges())
                     .isEmpty()
-                assertThat(events.lifecycle).isEmpty()
+                assertThat(events.attempts).isEmpty()
             }
     }
 
@@ -100,7 +82,7 @@ class CkcWarmupAutoConfigurationTest {
                     assertThat(warmupGauges.map { it.id.getTag("consumer_id") }).containsExactlyInAnyOrder("orders", "batches")
                 }
                 assertThat(context.consumerDetails("orders")["warmup"])
-                    .isEqualTo(mapOf("context" to "shared", "phase" to "REGISTERED", "mainReady" to false))
+                    .isEqualTo(mapOf("context" to "shared", "mainReady" to false))
             }
     }
 }
@@ -172,24 +154,12 @@ internal class WarmupTestTopics(private val prefix: String) {
 internal class WarmupTestEvents(
     private val beforeProcessed: suspend (ConsumerRecord<String, String>) -> Unit = {}
 ) {
-    val lifecycle = CopyOnWriteArrayList<CkcWarmupLifecycleEvent>()
-    val forwarded = CopyOnWriteArrayList<CkcWarmupForwardedEvent>()
     val attempts = CopyOnWriteArrayList<CkcWarmupAttemptResultEvent>()
     val processed = CopyOnWriteArrayList<ConsumerRecord<String, String>>()
 
     suspend fun process(record: ConsumerRecord<String, String>) {
         beforeProcessed(record)
         processed += record
-    }
-
-    @EventListener
-    fun onLifecycle(event: CkcWarmupLifecycleEvent) {
-        lifecycle += event
-    }
-
-    @EventListener
-    fun onForwarded(event: CkcWarmupForwardedEvent) {
-        forwarded += event
     }
 
     @EventListener

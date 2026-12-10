@@ -5,8 +5,8 @@ import avh.ckc.core.extension.ConsumerRuntimeFactory
 import avh.ckc.core.metrics.ConsumerMetrics
 import avh.ckc.warmup.TrafficWarmupConsumerConfiguration
 import avh.ckc.warmup.TrafficWarmupForwardedEvent
-import avh.ckc.warmup.TrafficWarmupOverloadEvent
 import avh.ckc.warmup.WarmupMetrics
+import avh.ckc.warmup.WarmupOverloadDecision
 import avh.ckc.warmup.dataplane.KafkaWarmupRecordSender
 import avh.ckc.warmup.dataplane.WarmupCompletionOutbox
 import avh.ckc.warmup.dataplane.WarmupDataPlaneObserver
@@ -21,6 +21,7 @@ import avh.ckc.warmup.donor.WarmupDonorQuotaPhases
 import avh.ckc.warmup.donor.WarmupDonorSession
 import avh.ckc.warmup.donor.WarmupDonorSessionLifecycle
 import avh.ckc.warmup.kafka.buildWarmupRecipientConsumerProperties
+import avh.ckc.warmup.protocol.MainGroupOverload
 import avh.ckc.warmup.protocol.SessionAccepted
 import avh.ckc.warmup.protocol.WarmupParticipantId
 import avh.ckc.warmup.protocol.WarmupSessionId
@@ -65,8 +66,8 @@ internal interface RegisteredTrafficWarmupParticipant {
     suspend fun stopMain()
     suspend fun awaitMainTermination()
     fun recordOverloadSignal(groupId: String, sourceInstanceId: String, fill: Double?, active: Boolean) = Unit
-    fun recordOverloadDecision(event: TrafficWarmupOverloadEvent) = Unit
-    fun recordOverloadAssignment(event: TrafficWarmupOverloadEvent) = Unit
+    fun recordOverloadDecision(report: MainGroupOverload, decision: WarmupOverloadDecision) = Unit
+    fun recordOverloadAssignment(report: MainGroupOverload, decision: WarmupOverloadDecision, delayMillis: Long) = Unit
 }
 
 /** Owns the typed main runtime and builds its mapping-local donor and recipient resources. */
@@ -87,7 +88,7 @@ internal class TrafficWarmupParticipant<K, V>(
     private val canDelegate: () -> Boolean,
     private val recipientShutdownTimeoutMillis: Long,
     private val serviceDispatcher: CoroutineDispatcher,
-    private val forwardingObserver: (TrafficWarmupForwardedEvent) -> Unit
+    private val forwardingObserver: ((TrafficWarmupForwardedEvent) -> Unit)?
 ) : RegisteredTrafficWarmupParticipant {
     private val log = LoggerFactory.getLogger(javaClass)
     private val metricsObserver = WarmupMetricsObserver(warmupMetrics)
@@ -99,7 +100,7 @@ internal class TrafficWarmupParticipant<K, V>(
             durationNanos: Long
         ) {
             metricsObserver.onForwarded(record, event, durationNanos)
-            forwardingObserver(event.toPublicEvent())
+            forwardingObserver?.invoke(event.toForwardingObservation())
         }
     }
 
@@ -194,12 +195,19 @@ internal class TrafficWarmupParticipant<K, V>(
         onWarmupOverloadSignal(groupId, sourceInstanceId, fill, active)
     }
 
-    override fun recordOverloadDecision(event: TrafficWarmupOverloadEvent) = recordOverloadMetric {
-        onWarmupOverloadDecision(event)
+    override fun recordOverloadDecision(report: MainGroupOverload, decision: WarmupOverloadDecision) = recordOverloadMetric {
+        onWarmupOverloadDecision(
+            report.group.groupId, report.senderInstanceId.value, report.source.value,
+            decision, checkNotNull(report.queueFillFraction)
+        )
     }
 
-    override fun recordOverloadAssignment(event: TrafficWarmupOverloadEvent) = recordOverloadMetric {
-        onWarmupOverloadAssignment(event)
+    override fun recordOverloadAssignment(
+        report: MainGroupOverload,
+        decision: WarmupOverloadDecision,
+        delayMillis: Long
+    ) = recordOverloadMetric {
+        onWarmupOverloadAssignment(report.group.groupId, report.senderInstanceId.value, report.source.value, decision, delayMillis)
     }
 
     private inline fun recordOverloadMetric(record: WarmupMetrics<K, V>.() -> Unit) {
@@ -210,7 +218,7 @@ internal class TrafficWarmupParticipant<K, V>(
         }
     }
 
-    private fun WarmupForwardedEvent.toPublicEvent() = TrafficWarmupForwardedEvent(
+    private fun WarmupForwardedEvent.toForwardingObservation() = TrafficWarmupForwardedEvent(
         sessionId = sessionId.value,
         sourceTopic = sourceTopicPartition.topic(),
         sourcePartition = sourceTopicPartition.partition(),

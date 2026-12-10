@@ -235,9 +235,8 @@ main assignment. A backpressure pause that survives this period, or begins later
 group report. It stays active until every partition resumes and
 `ckc.warmup.contexts.<name>.overload-pause-hold` (default `5s`) elapses from the latest
 qualifying pause. An active report skips
-discovery or starts the normal drain for an existing warm-up. The `OVERLOAD_DECISION` and
-`OVERLOAD_MAIN_ASSIGNED` events expose the decision and assignment timing independently of
-the consumer's Actuator readiness phase.
+discovery or starts the normal drain for an existing warm-up. The lifecycle DEBUG log marks
+the decision and first main assignment with `OVERLOAD_DECISION` and `OVERLOAD_MAIN_ASSIGNED`.
 
 The starter registers all participants before calling their first `start()`, including consumers
 with `auto-startup: false`. Start those consumers through `CkcConsumerRegistry` within the shared
@@ -246,16 +245,18 @@ that already requested start fall back to their main subscriptions and late star
 their main subscriptions. Set all participants to manual startup if the application needs to
 control when the shared attempt begins.
 
-Spring `@EventListener` methods can receive `CkcWarmupLifecycleEvent` and
-`CkcWarmupForwardedEvent`. The payloads include the context name and the original warm-up event.
-Forwarding events also include the donor consumer name. Spring's default synchronous listeners
-run on the warm-up threads or the caller of `start()` and `stop()`. Keep them thread-safe,
-non-blocking, and free of calls back into lifecycle operations. Consumers use their configured metrics binding, including
-`MICROMETER`, `CUSTOM`, and `NONE`.
+Spring `@EventListener` methods can receive `CkcWarmupAttemptResultEvent` once per recipient attempt.
+It carries the context name, outcome, reason, participant IDs, and any available session ID,
+duration, and processed-record count. Keep synchronous listeners thread-safe and non-blocking,
+and avoid calling back into lifecycle operations. Consumers use their configured metrics binding,
+including `MICROMETER`, `CUSTOM`, and `NONE`.
 
-Actuator adds `warmup` details to each participating consumer, including `context`, `phase`, and
-`mainReady`. The phase reaches `MAIN_READY` after the main runtime obtains Kafka assignment and
-positions, whether it warms successfully or falls back to cold startup. Use `mainReady` for startup
+Set `logging.level.avh.ckc.warmup.lifecycle=DEBUG` to trace transitions. Set
+`logging.level.avh.ckc.warmup.forwarding=DEBUG` to trace Kafka coordinates for each confirmed append.
+
+Actuator adds `warmup.context` and `warmup.mainReady` details to each participating consumer.
+The main runtime becomes ready after obtaining its Kafka assignment and positions, following either
+a successful warm-up or a cold start. Use `mainReady` for startup
 readiness and `running` to see whether the starter has requested start. Terminal failures appear
 in `failedConsumers` and set health to `DOWN`, including failures before the main runtime starts.
 The consumer's `terminalFailure` details contain the exception class and message observed by the starter.
