@@ -22,6 +22,7 @@ import avh.ckc.core.processing.runtime.AtLeastOnceNoOrderingRecordProcessingRunt
 import avh.ckc.core.processing.runtime.AtLeastOnceOrderingRecordProcessingRuntime
 import avh.ckc.core.processing.runtime.FreshnessFirstDropOldestRecordProcessingRuntime
 import avh.ckc.core.processing.runtime.FreshnessFirstReplacePendingByKeyRecordProcessingRuntime
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
 import kotlin.concurrent.Volatile
@@ -42,6 +43,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.future.future
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -111,7 +113,7 @@ private typealias ProcessingRuntimeFactory<K, V> = (
  * - worker coroutine startup and failure propagation;
  * - dispatch of typed Kafka records into the processing pipeline.
  *
- * Public users are expected to construct instances via [coroutinesKafkaConsumer].
+ * Construct instances via [CoroutinesKafkaConsumerBuilder] or [coroutinesKafkaConsumer].
  * This class keeps the low-level constructor for internal wiring and tests.
  */
 class CoroutinesKafkaConsumer<K, V> internal constructor(
@@ -378,6 +380,9 @@ class CoroutinesKafkaConsumer<K, V> internal constructor(
         awaitRuntimeReady()
     }
 
+    /** Java equivalent of [awaitReady]. Cancelling the future cancels the wait. */
+    fun awaitReadyAsync(): CompletableFuture<Void?> = lifecycleFuture { awaitReady() }
+
     internal suspend fun awaitRuntimeReady() {
         check(started) { "Consumer must be started before awaiting readiness" }
         try {
@@ -436,6 +441,9 @@ class CoroutinesKafkaConsumer<K, V> internal constructor(
         stopRuntime()
     }
 
+    /** Java equivalent of [stop]. Cleanup continues if the returned future is cancelled. */
+    fun stopAsync(): CompletableFuture<Void?> = lifecycleFuture { stop() }.copy()
+
     internal suspend fun stopRuntime() {
         val deferred = prepareForStop()
         deferred.await()
@@ -464,6 +472,15 @@ class CoroutinesKafkaConsumer<K, V> internal constructor(
         }
         awaitRuntimeTermination()
     }
+
+    /** Java equivalent of [awaitTermination]. Cancelling the future cancels the wait. */
+    fun awaitTerminationAsync(): CompletableFuture<Void?> = lifecycleFuture { awaitTermination() }
+
+    private fun lifecycleFuture(action: suspend () -> Unit): CompletableFuture<Void?> =
+        CoroutineScope(Dispatchers.Default).future {
+            action()
+            null
+        }
 
     internal suspend fun awaitRuntimeTermination() {
         termination.await()?.let { throw it }
