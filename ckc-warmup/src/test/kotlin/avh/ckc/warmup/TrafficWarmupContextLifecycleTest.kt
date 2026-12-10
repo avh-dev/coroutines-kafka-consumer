@@ -23,6 +23,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.mock
@@ -32,11 +33,13 @@ class TrafficWarmupContextLifecycleTest {
     @Test
     fun `stop owns and closes a launched main runtime before delayed readiness`() = runBlocking {
         val fallbackReasons = mutableListOf<String?>()
+        val results = mutableListOf<TrafficWarmupAttemptResult>()
         val context = TrafficWarmupContext(TrafficWarmupContextConfiguration().apply {
             instanceId = "lifecycle-test"
             namespace = "global5-v6-lifecycle-test"
             controlTopic = "warmup-control"
             participantStartTimeout = 1.seconds
+            onAttemptResult { results += it }
             onLifecycleEvent { event ->
                 if (event.phase == TrafficWarmupLifecyclePhase.COLD_FALLBACK) {
                     fallbackReasons += event.reasonCode
@@ -48,6 +51,8 @@ class TrafficWarmupContextLifecycleTest {
         val firstLifecycle = context.register(first)
         val secondLifecycle = context.register(second)
 
+        assertNull(context.participantSnapshot("unknown"))
+        assertEquals(TrafficWarmupParticipantSnapshot("first", false), context.participantSnapshot("first"))
         firstLifecycle.start()
         secondLifecycle.start()
         withTimeout(5.seconds) {
@@ -56,6 +61,14 @@ class TrafficWarmupContextLifecycleTest {
         }
         second.allowReadiness.complete(Unit)
         withTimeout(5.seconds) { secondLifecycle.awaitReady() }
+        assertEquals(TrafficWarmupParticipantSnapshot("first", false), context.participantSnapshot("first"))
+        assertEquals(TrafficWarmupParticipantSnapshot("second", true), context.participantSnapshot("second"))
+        assertEquals(
+            listOf(TrafficWarmupAttemptResult(
+                TrafficWarmupAttemptOutcome.ERROR, "protocol_initialization_failed", null, null, null, setOf("first", "second")
+            )),
+            results
+        )
 
         withTimeout(5.seconds) { firstLifecycle.stop() }
 
@@ -65,6 +78,8 @@ class TrafficWarmupContextLifecycleTest {
         assertEquals(listOf("protocol_initialization_failed"), fallbackReasons)
 
         secondLifecycle.stop()
+        assertEquals(TrafficWarmupParticipantSnapshot("second", false), context.participantSnapshot("second"))
+        assertEquals(1, results.size)
     }
 
     @Test
@@ -265,6 +280,6 @@ class TrafficWarmupContextLifecycleTest {
             action.error?.let { throw it }
         }
 
-        override suspend fun awaitMainTermination() = Unit
+        override suspend fun awaitMainTermination() = stopped.await()
     }
 }

@@ -116,6 +116,7 @@
 | [CORE-117](#core-117) | Skip or complete traffic warm-up when a main consumer group is overloaded. | DONE |
 | [CORE-118](#core-118) | Drive warm-up admission and completion from main-consumer backpressure pauses. | DONE |
 | [CORE-119](#core-119) | Expose consumer construction, record handlers, and lifecycle to Java. | DONE |
+| [CORE-120](#core-120) | Add warm-up readiness, attempt results, and DEBUG diagnostics. | DONE |
 | [DEMO-1](#demo-1) | Add a Spring Boot demo application with shared protobuf contracts, local docker-compose environment, Prometheus endpoint, and order query API for comparing CKC and Spring Kafka consumers.           | DONE |
 | [DEMO-2](#demo-2) | README added to `ckc-demo` and `ckc-demo-contracts`                                                                                                       | DONE |
 | [DEMO-3](#demo-3) | Extend the local demo environment with Grafana/Prometheus provisioning, a prebuilt CKC dashboard, local LT-oriented stub support, and improve CKC demo failure visibility in logs.                    | DONE |
@@ -7900,3 +7901,15 @@ Route cancellation from synchronous and asynchronous Java handlers through the r
 Wait for the original stage on assignment loss and preserve the existing handoff timeout.
 Passed 263 core unit tests and five Java integration tests against Kafka.
 Compiled the warm-up module and Spring Boot starter.
+
+<a id="core-120"></a>
+### CORE-120 - Add warm-up readiness, attempt results, and DEBUG diagnostics
+
+_Date: 2026-12-10_
+
+Expose main-consumer readiness by participant and one result per recipient attempt.
+Publish compatible lifecycle transitions and confirmed forwarding coordinates through independent DEBUG loggers.
+Keep existing Kotlin observers and Spring events during migration.
+Verify both Python parsers against emitted Kafka integration test logs.
+Identify attempts before discovery by participant IDs. Report overload skips and incomplete cleanup as distinct outcomes.
+Passed 171 warm-up unit tests, 6 Kafka startup tests, 67 starter tests, and 29 Python tests.

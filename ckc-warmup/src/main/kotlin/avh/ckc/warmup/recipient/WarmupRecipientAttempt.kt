@@ -1,5 +1,7 @@
 package avh.ckc.warmup.recipient
 
+import avh.ckc.warmup.TrafficWarmupAttemptOutcome
+import avh.ckc.warmup.TrafficWarmupAttemptResult
 import avh.ckc.warmup.TrafficWarmupContextConfiguration
 import avh.ckc.warmup.TrafficWarmupLifecycleEvent
 import avh.ckc.warmup.TrafficWarmupLifecyclePhase
@@ -29,6 +31,7 @@ import avh.ckc.warmup.runtime.WarmupCompletionResult
 import avh.ckc.warmup.runtime.WarmupDiscoveryResult
 import avh.ckc.warmup.runtime.WarmupDiscoveryRuntime
 import avh.ckc.warmup.runtime.mappingFingerprint
+import java.util.Collections
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.TimeSource
@@ -75,7 +78,8 @@ internal class WarmupRecipientAttempt(
     private val onCompleted: () -> Unit,
     private val onCleanupIncomplete: (Throwable) -> Unit,
     private val activeOverload: () -> MainGroupOverload? = { null },
-    private val onOverloadDecision: (TrafficWarmupOverloadEvent) -> Unit = {}
+    private val onOverloadDecision: (TrafficWarmupOverloadEvent) -> Unit = {},
+    private val onAttemptResult: (TrafficWarmupAttemptResult) -> Unit = {}
 ) {
     /** Terminal result, including whether unfinished cleanup prevented main startup. */
     data class Outcome(val reasonCode: String?, val cleanupFailure: Throwable? = null)
@@ -90,6 +94,7 @@ internal class WarmupRecipientAttempt(
     )
 
     private val log = LoggerFactory.getLogger(javaClass)
+    private val participantIds = Collections.unmodifiableSet(participants.mapTo(linkedSetOf()) { it.participantId.value })
     private val protocolRuntime get() = checkNotNull(runtime)
     private var terminalOutcome: Outcome? = null
     private var workflow: Job? = null
@@ -622,14 +627,14 @@ internal class WarmupRecipientAttempt(
     }
 
     private fun completeRecipientPhase(reasonCode: String?) {
-        val summary = synchronized(lock) {
+        val result = synchronized(lock) {
             if (terminalOutcome != null) return
-            val summary = recipientSummary(reasonCode)
+            val result = recipientResult(reasonCode, outcomeForReason(reasonCode))
             terminalOutcome = Outcome(reasonCode)
             clearResources()
-            summary
+            result
         }
-        observe(summary)
+        publishResult(result)
         if (reasonCode != null) {
             observe(TrafficWarmupLifecyclePhase.COLD_FALLBACK, reasonCode = reasonCode)
         }
@@ -643,23 +648,45 @@ internal class WarmupRecipientAttempt(
         val failure = IllegalStateException(
             "Warm-up cleanup incomplete: $reasonCode; " + cleanup.diagnostics.joinToString()
         )
-        val summary = synchronized(lock) {
+        val result = synchronized(lock) {
             if (terminalOutcome != null) return
             terminalOutcome = Outcome(reasonCode, failure)
             // Publish participant readiness failure in the same transition seen by start and stop.
             onCleanupIncomplete(failure)
-            recipientSummary(reasonCode)
+            recipientResult(reasonCode, TrafficWarmupAttemptOutcome.ERROR)
         }
-        observe(summary)
+        publishResult(result)
     }
 
-    private fun recipientSummary(reasonCode: String?) = TrafficWarmupLifecycleEvent(
-        TrafficWarmupLifecyclePhase.RECIPIENT_FINISHED,
+    private fun outcomeForReason(reasonCode: String?): TrafficWarmupAttemptOutcome =
+        when (reasonCode) {
+            null -> TrafficWarmupAttemptOutcome.SUCCESS
+            "incomplete_donor_coverage", "participant_stopped", "main_group_overload" -> TrafficWarmupAttemptOutcome.SKIPPED
+            "donor_acceptance_timeout", "donor_completion_timeout", "donor_liveness_timeout",
+            "participant_start_timeout", "metadata_timeout", "consumer_preparation_timeout",
+            "result_delivery_timeout", "recipient_cleanup_timeout" -> TrafficWarmupAttemptOutcome.TIMEOUT
+            else -> TrafficWarmupAttemptOutcome.ERROR
+        }
+
+    private fun recipientResult(reasonCode: String?, outcome: TrafficWarmupAttemptOutcome) = TrafficWarmupAttemptResult(
+        outcome = outcome,
         sessionId = activeRecipient?.request?.sessionId?.value,
         reasonCode = reasonCode,
         durationMillis = warmingStarted?.elapsedNow()?.inWholeMilliseconds,
-        processedRecords = activeOutbox?.processedRecords() ?: 0L
+        processedRecords = activeOutbox?.processedRecords(),
+        participantIds = participantIds
     )
+
+    private fun publishResult(result: TrafficWarmupAttemptResult) {
+        observe(TrafficWarmupLifecycleEvent(
+            TrafficWarmupLifecyclePhase.RECIPIENT_FINISHED,
+            sessionId = result.sessionId,
+            reasonCode = result.reasonCode,
+            durationMillis = result.durationMillis,
+            processedRecords = result.processedRecords ?: 0L
+        ))
+        onAttemptResult(result)
+    }
 
     suspend fun retryIncompleteCleanup() {
         val cleanup = synchronized(lock) { activeCleanup } ?: return

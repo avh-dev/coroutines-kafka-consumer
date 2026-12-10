@@ -112,6 +112,7 @@ class TrafficWarmupContext internal constructor(
         CancellationException("Consumer stopped before main readiness")
 
     private val log = LoggerFactory.getLogger(javaClass)
+    private val lifecycleLog = LoggerFactory.getLogger("avh.ckc.warmup.lifecycle")
     private val lock = Any()
     private val instanceId = WarmupInstanceId(configuration.instanceId)
     private val namespace = WarmupControlNamespace(configuration.namespace)
@@ -179,6 +180,13 @@ class TrafficWarmupContext internal constructor(
             require(broker.operationTimeout.isFinite() && broker.operationTimeout.inWholeMilliseconds in 1..Int.MAX_VALUE) {
                 "Broker lifecycle operation timeout must be finite and positive"
             }
+        }
+    }
+
+    /** Returns the current state of a registered participant, or null for an unknown ID. */
+    fun participantSnapshot(participantId: String): TrafficWarmupParticipantSnapshot? = synchronized(lock) {
+        participants[WarmupParticipantId(participantId)]?.let { state ->
+            TrafficWarmupParticipantSnapshot(participantId, state.mainReady && !state.stopRequested)
         }
     }
 
@@ -481,7 +489,8 @@ class TrafficWarmupContext internal constructor(
                 onCompleted = { launchRequestedMainRuntimes(states) },
                 onCleanupIncomplete = { failParticipantReadiness(states, it) },
                 activeOverload = { overloadReports.active(groupsFor(states)) },
-                onOverloadDecision = { event -> states.forEach { it.participant.recordOverloadDecision(event) } }
+                onOverloadDecision = { event -> states.forEach { it.participant.recordOverloadDecision(event) } },
+                onAttemptResult = ::observeAttemptResult
             )
             recipientAttempts[attempt] = states
             states.forEach { it.recipientAttempt = attempt }
@@ -641,8 +650,8 @@ class TrafficWarmupContext internal constructor(
                 }
             }
             if (publishReady) {
-                observe(attempt.mainReadyEvent(state.participant.participantId))
                 monitorMainTermination(state)
+                observe(attempt.mainReadyEvent(state.participant.participantId))
             }
         } catch (error: Throwable) {
             launchFinished.complete(Unit)
@@ -693,7 +702,10 @@ class TrafficWarmupContext internal constructor(
                     error
                 )
             } finally {
-                val unexpectedlyUnavailable = synchronized(lock) { !state.stopRequested }
+                val unexpectedlyUnavailable = synchronized(lock) {
+                    state.mainReady = false
+                    !state.stopRequested
+                }
                 if (unexpectedlyUnavailable && ::donorSessionManager.isInitialized) {
                     synchronized(lock) {
                         state.groupLookup?.cancel()
@@ -754,10 +766,25 @@ class TrafficWarmupContext internal constructor(
         observe(TrafficWarmupLifecycleEvent(phase, participantId.value))
 
     private fun observe(event: TrafficWarmupLifecycleEvent) {
+        lifecycleLog.debug(
+            "Warm-up lifecycle: phase={}, participantId={}, sessionId={}, reasonCode={}, " +
+                "recoveryDurationMillis={}, durationMillis={}, processedRecords={}, instanceId={}, participantIds={}",
+            event.phase, event.participantId, event.sessionId, event.reasonCode,
+            event.recoveryDurationMillis, event.durationMillis, event.processedRecords, instanceId.value,
+            event.participantIds
+        )
         try {
             configuration.lifecycleObserver(event)
         } catch (error: Exception) {
             log.warn("Traffic warm-up lifecycle observer failed", error)
+        }
+    }
+
+    private fun observeAttemptResult(result: TrafficWarmupAttemptResult) {
+        try {
+            configuration.attemptResultObserver(result)
+        } catch (error: Exception) {
+            log.warn("Traffic warm-up attempt result observer failed", error)
         }
     }
 }

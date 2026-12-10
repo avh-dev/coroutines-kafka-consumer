@@ -153,6 +153,16 @@ class TrafficWarmupContextConfiguration {
     var parentContext: CoroutineContext = Dispatchers.Default
 
     internal var lifecycleObserver: (TrafficWarmupLifecycleEvent) -> Unit = {}
+    internal var attemptResultObserver: (TrafficWarmupAttemptResult) -> Unit = {}
+
+    /**
+     * Replaces the observer for terminal recipient attempt results. Calls can overlap across
+     * consumer groups. Keep the observer thread-safe and non-blocking and avoid reentering
+     * lifecycle operations. Exceptions of type [Exception] are logged and ignored.
+     */
+    fun onAttemptResult(observer: (TrafficWarmupAttemptResult) -> Unit) {
+        attemptResultObserver = observer
+    }
 
     /**
      * Installs one observer for this context, replacing any previous observer. The default is a

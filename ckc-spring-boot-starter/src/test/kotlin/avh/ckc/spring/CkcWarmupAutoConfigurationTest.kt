@@ -25,7 +25,7 @@ import org.springframework.context.event.EventListener
 
 class CkcWarmupAutoConfigurationTest {
     @Test
-    fun `a late waiting event cannot replace main readiness`() {
+    fun `legacy phases are displayed without reporting main readiness from events`() {
         val context = CkcWarmupContext(
             "shared",
             CkcWarmupProperties.Context(namespace = "test", controlTopic = "control", controlCluster = "control"),
@@ -36,7 +36,7 @@ class CkcWarmupAutoConfigurationTest {
         context.recordPhase(TrafficWarmupLifecycleEvent(TrafficWarmupLifecyclePhase.MAIN_READY, "orders"))
         context.recordPhase(TrafficWarmupLifecycleEvent(TrafficWarmupLifecyclePhase.WAITING_FOR_PARTICIPANTS, "orders"))
 
-        assertThat(context.snapshot("orders")).isEqualTo(CkcWarmupStateSnapshot("shared", "MAIN_READY", true))
+        assertThat(context.snapshot("orders")).isEqualTo(CkcWarmupStateSnapshot("shared", "MAIN_READY", false))
     }
 
     @Test
@@ -174,6 +174,7 @@ internal class WarmupTestEvents(
 ) {
     val lifecycle = CopyOnWriteArrayList<CkcWarmupLifecycleEvent>()
     val forwarded = CopyOnWriteArrayList<CkcWarmupForwardedEvent>()
+    val attempts = CopyOnWriteArrayList<CkcWarmupAttemptResultEvent>()
     val processed = CopyOnWriteArrayList<ConsumerRecord<String, String>>()
 
     suspend fun process(record: ConsumerRecord<String, String>) {
@@ -189,6 +190,11 @@ internal class WarmupTestEvents(
     @EventListener
     fun onForwarded(event: CkcWarmupForwardedEvent) {
         forwarded += event
+    }
+
+    @EventListener
+    fun onAttemptResult(event: CkcWarmupAttemptResultEvent) {
+        attempts += event
     }
 }
 

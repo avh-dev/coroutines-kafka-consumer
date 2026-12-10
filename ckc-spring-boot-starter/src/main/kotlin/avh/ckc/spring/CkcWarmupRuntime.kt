@@ -111,6 +111,7 @@ internal class CkcWarmupContext(
                 recordPhase(event)
                 events.publishEvent(CkcWarmupLifecycleEvent(name, event))
             }
+            onAttemptResult { result -> events.publishEvent(CkcWarmupAttemptResultEvent(name, result)) }
         }
     } catch (error: IllegalArgumentException) {
         throw IllegalArgumentException("Invalid ckc.warmup.contexts.$name: ${error.message}", error)
@@ -150,7 +151,7 @@ internal class CkcWarmupContext(
                 (groupPhases[consumer] ?: contextPhase ?: participantPhase).name
             else -> participantPhase.name
         }
-        return CkcWarmupStateSnapshot(name, phase, participantPhase == TrafficWarmupLifecyclePhase.MAIN_READY)
+        return CkcWarmupStateSnapshot(name, phase, runtime.participantSnapshot(consumer)?.mainReady == true)
     }
 }
 
