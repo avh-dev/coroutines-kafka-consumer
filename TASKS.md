@@ -631,6 +631,7 @@
 | [INFRA-415](#infra-415) | Compact the experiment navigation panel in Grafana result bundles. | DONE |
 | [INFRA-416](#infra-416) | Match Grafana annotation tags, markers, and target badge colors. | DONE |
 | [INFRA-417](#infra-417) | Show compact autoscaling summaries and expandable settings in experiment reports. | DONE |
+| [INFRA-418](#infra-418) | Enable library warm-up DEBUG logs for experiment diagnostics. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7924,3 +7925,14 @@ Record recipient metrics from the attempt result in both CKC profiles.
 Use library DEBUG logs for transitions and confirmed appends.
 Verify main readiness, metrics, and audit coordinates in the Spring Boot demo.
 Passed all 123 demo tests, including the two Kafka scenarios.
+
+<a id="infra-418"></a>
+### INFRA-418 - Enable library warm-up DEBUG logs in experiments
+
+_Date: 2026-12-10_
+
+Enable lifecycle logs for broker loss and drain scenarios, scale-up verification, and the AWS placement comparison.
+Enable confirmed forwarding logs for the audited Spring Boot scale-up qualification.
+Verify manifest environment variables and parser compatibility with library log messages.
+Verified logger levels in Spring Boot and rendered manifests for all nine affected definitions.
+Passed 292 internal-lab, 107 AWS, and 100 shared orchestration tests.

@@ -83,7 +83,10 @@ class ChaosScenariosTest(unittest.TestCase):
 
     def test_warming_guard_uses_each_sessions_latest_phase(self) -> None:
         logs = "\n".join(
-            f"Warm-up lifecycle: phase={phase}, participantId=null, sessionId={session}, reasonCode=null"
+            "2026-12-10T07:51:21.279Z DEBUG avh.ckc.warmup.lifecycle - "
+            f"Warm-up lifecycle: phase={phase}, participantId=null, sessionId={session}, reasonCode=null, "
+            "recoveryDurationMillis=null, durationMillis=null, processedRecords=null, "
+            "instanceId=recipient, participantIds=[order-events, batch-events, cauldron-events]"
             for phase, session in [
                 ("WARMING", "finished"), ("WARMING", "one"), ("WARMING", "two"),
                 ("COMPLETING", "finished"), ("MAIN_READY", "null"),
@@ -119,13 +122,19 @@ class ChaosScenariosTest(unittest.TestCase):
         mappings = chaos_runner.warmup_scale_up.MAPPINGS
 
         def event(phase, participant="null", session="null", reason="null"):
-            return f"Warm-up lifecycle: phase={phase}, participantId={participant}, sessionId={session}, reasonCode={reason}"
+            return (
+                "2026-12-10T07:51:21.279Z DEBUG avh.ckc.warmup.lifecycle - "
+                f"Warm-up lifecycle: phase={phase}, participantId={participant}, sessionId={session}, reasonCode={reason}, "
+                "recoveryDurationMillis=null, durationMillis=null, processedRecords=null, "
+                "instanceId=demo, participantIds=[order-events, batch-events, cauldron-events]"
+            )
 
         ready = [event("MAIN_READY", participant) for participant in mappings]
         cold = event("COLD_FALLBACK", reason="incomplete_donor_coverage")
         donor = "\n".join([cold, *ready])
         successful = "\n".join([event("WARMING", session="one"), event("RECIPIENT_FINISHED", session="one"), *ready])
         forwardings = "\n".join(
+            "2026-12-10T07:51:21.323Z DEBUG avh.ckc.warmup.forwarding - "
             f"Warm-up record forwarded: sessionId=one, source={source}-2@7, destination={destination}-0@5"
             for source, destination, _, _ in mappings.values()
         )
@@ -168,7 +177,10 @@ class ChaosScenariosTest(unittest.TestCase):
                 self.assertEqual(status, proof["status"])
                 if status == "passed":
                     self.assertEqual("one", proof["session"])
-                    self.assertEqual(set(mappings), set(proof["offsets"]))
+                    self.assertEqual(
+                        {participant: [{"source": [2, 7], "destination": [0, 5]}] for participant in mappings},
+                        proof["offsets"],
+                    )
                 else:
                     self.assertIn("COLD_FALLBACK", proof["error"])
 

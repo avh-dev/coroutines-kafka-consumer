@@ -33,6 +33,8 @@ class DeploymentPlanTest(unittest.TestCase):
 
                 self.assertEqual("ckc-spring-boot", env["SPRING_PROFILES_ACTIVE"])
                 self.assertEqual("true", env["AUDIT_LOG_ENABLED"])
+                self.assertEqual("DEBUG", env["LOGGING_LEVEL_AVH_CKC_WARMUP_LIFECYCLE"])
+                self.assertEqual("DEBUG", env["LOGGING_LEVEL_AVH_CKC_WARMUP_FORWARDING"])
                 self.assertEqual("PLAINTEXT", env["DEMO_KAFKA_SECURITY_PROTOCOL"])
                 self.assertEqual("main-kafka:9092", env["KAFKA_BOOTSTRAP_SERVERS"])
                 self.assertEqual(1, plan["application"]["configuration"]["replicas"])
@@ -287,6 +289,8 @@ class DeploymentPlanTest(unittest.TestCase):
                application["spec"]["template"]["spec"]["containers"][0]["env"]}
         self.assertEqual(topic, env["TRAFFIC_WARMUP_BROKER_LIFECYCLE_TOPIC"])
         self.assertEqual("application-kafka:9092", env["DEMO_KAFKA_BOOTSTRAP_SERVERS"])
+        self.assertEqual("DEBUG", env["LOGGING_LEVEL_AVH_CKC_WARMUP_LIFECYCLE"])
+        self.assertNotIn("LOGGING_LEVEL_AVH_CKC_WARMUP_FORWARDING", env)
 
     def test_materializes_internal_lab_warmup_transport_qualification(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/ckc-shared-partition-warmup-transport-qualification.yaml"
