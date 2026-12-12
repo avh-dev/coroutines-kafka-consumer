@@ -159,7 +159,17 @@ def sample_line(metric_name: str, labels: dict[str, Any], value: Any, timestamp:
         instant = float(timestamp)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(number) or not math.isfinite(instant):
+    if not math.isfinite(instant):
+        return None
+    if math.isnan(number) and metric_name in {
+        "thread_stats_group_cpu_concentration_threads",
+        "thread_stats_category_cpu_concentration_threads",
+    }:
+        # Preserve unavailable intervals so a restored gauge does not hold a previous reading.
+        rendered_value = "NaN"
+    elif math.isfinite(number):
+        rendered_value = f"{number:.17g}"
+    else:
         return None
     rendered = [
         f'{name}="{escape_label(label)}"'
@@ -167,7 +177,7 @@ def sample_line(metric_name: str, labels: dict[str, Any], value: Any, timestamp:
         if name != "__name__"
     ]
     suffix = "{" + ",".join(rendered) + "}" if rendered else ""
-    return f"{metric_name}{suffix} {number:.17g} {instant:.3f}"
+    return f"{metric_name}{suffix} {rendered_value} {instant:.3f}"
 
 
 def write_openmetrics(

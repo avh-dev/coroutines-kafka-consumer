@@ -58,6 +58,13 @@ finalize_result_module = load_module(
 
 
 class AwsSessionTest(unittest.TestCase):
+    def test_warmup_image_packaging_uses_shared_launcher_rules_and_versioned_agent(self) -> None:
+        build = (AWS_ROOT / "scripts/libexec/build-and-push.sh").read_text()
+        self.assertIn(":stageThreadStatsAgent", build)
+        self.assertIn('cp -R demo/infra/shared/warmup-kafka/. "${warmup_context}/"', build)
+        self.assertIn("s/^threadStatsVersion=//p' gradle.properties", build)
+        self.assertIn('build/internal-lab/thread-stats-agent/${thread_stats_version}/thread-stats-agent.jar', build)
+
     def test_hourly_warmup_candidate_stretches_the_control_and_only_changes_intended_inputs(self) -> None:
         experiments = REPO_ROOT / "demo/infra/experiments"
         control = yaml.safe_load((experiments / "aws-ckc-hpa-50k-30m.yaml").read_text())
@@ -444,6 +451,13 @@ class AwsSessionTest(unittest.TestCase):
         self.assertIn('discovery.relabel "ckc_demo"', script)
         self.assertIn('source_labels = ["__meta_kubernetes_pod_label_ckc_dev_test_run_id"]\n        target_label  = "run_id"', script)
         self.assertIn('discovery.relabel "ckc_kafka_network"', script)
+        warmup_stats = script.split('discovery.relabel "warmup_kafka_thread_stats"', 1)[1].split(
+            'discovery.kubernetes "ckc_load_test_pods"', 1
+        )[0]
+        self.assertIn('regex         = "9404"', warmup_stats)
+        self.assertIn('target_label  = "pod"', warmup_stats)
+        self.assertIn('replacement  = "ckc-warmup-kafka-thread-stats"', warmup_stats)
+        self.assertIn('metrics_path = "/prometheus"', warmup_stats)
         self.assertIn('target_label = "role"\n        replacement = "producer"', script)
         self.assertIn('regex = "ckc-app;application"\n        target_label = "role"\n        replacement = "consumer"', script)
         alloy_config = script.split("deploy_observability_agent()", 1)[1].split(

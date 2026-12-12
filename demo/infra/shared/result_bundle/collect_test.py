@@ -14,6 +14,42 @@ collect_module = import_module(".collect", __package__)
 
 
 class PrometheusBlockExportTest(unittest.TestCase):
+    def test_exports_both_concentration_gauges_and_preserves_nan_intervals(self) -> None:
+        dashboards = Path(__file__).resolve().parents[1] / "grafana/dashboards"
+        names = {
+            "thread_stats_category_cpu_concentration_threads",
+            "thread_stats_group_cpu_concentration_threads",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "run-status.json").write_text(json.dumps({
+                "started_at": "2026-09-25T10:04:00Z", "ended_at": "2026-09-25T10:05:00Z",
+            }))
+            timestamp = datetime(2026, 9, 25, 10, 4, tzinfo=timezone.utc).timestamp()
+
+            def series(_url, name, _start, _end):
+                if name not in names:
+                    return []
+                labels = {"job": "ckc-demo", "pod": "demo-1", "category": "1. business", "threshold": "0.9"}
+                if name.startswith("thread_stats_group"):
+                    labels["group"] = "ckc-worker"
+                return [{"metric": labels, "values": [[timestamp, "0"], [timestamp + 15, "NaN"]]}]
+
+            def blocks(openmetrics, _output_dir):
+                lines = openmetrics.read_text().splitlines()
+                for name in names:
+                    samples = [line for line in lines if line.startswith(name + "{")]
+                    self.assertEqual(["0", "NaN"], [line.rsplit(" ", 2)[1] for line in samples])
+                return 1
+
+            with (
+                mock.patch.object(collect_module, "prometheus_series", side_effect=series),
+                mock.patch.object(collect_module, "create_prometheus_blocks", side_effect=blocks),
+            ):
+                exported = export_prometheus(root, "http://prometheus", dashboards, [root])
+            self.assertTrue(names <= set(exported["metric_names"]))
+            self.assertEqual(4, exported["samples"])
+
     def test_exports_clock_and_frequency_changes_without_dashboard_queries(self) -> None:
         metrics = {
             "node_timex_sync_status": ("1", "0"),

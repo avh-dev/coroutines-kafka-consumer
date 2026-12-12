@@ -10,3 +10,13 @@
 - `grafana/`: shared dashboard and provisioning files
 - `helm/`: shared application and stub charts with environment value profiles
 - `warmup-kafka/`: pinned autonomous Kafka image, continuous protocol-v6 topic reconciliation, readiness, and standalone examples
+
+## Grafana Thread Stats
+
+Regenerate the Thread Stats rows after editing the shared panel generator.
+Run this command from the repository root.
+
+```bash
+python3 demo/infra/shared/result_bundle/thread_stats_dashboard.py \
+  demo/infra/shared/grafana/dashboards/ckc-overview.json
+```

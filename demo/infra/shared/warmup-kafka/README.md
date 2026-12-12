@@ -27,8 +27,19 @@ docker run --rm --name ckc-warmup-kafka -p 29092:9092 \
   ckc-perf/warmup-kafka:latest
 ```
 
-The broker exposes Thread Stats at `/prometheus` on port `9404`. Both lab
-environments discover this port on the warm-up broker pod.
+The image and the main internal-lab Apache Kafka containers use the same
+broker launcher. It sets Kafka 4.3.1's G1 performance options after storage
+setup, preserving the broker's heap, CDS archive, and GC log. The warm-up
+deployment plan inherits these settings from the image. When comparing
+historical runs, record the broker GC separately. Automatic GC selection,
+including Serial GC under a one-CPU limit, can differ from the pinned G1 setup.
+
+The broker exposes Thread Stats at `/prometheus` and `/threadstats/json` on
+port `9404`. Both lab environments discover this port on the warm-up broker pod.
+Thread Stats groups JVM native GC and JIT threads separately and exports context
+switches and CPU concentration at 0.5, 0.9, and 0.99. The GC category measures CPU
+attributed to recognized collector threads. Pause durations are recorded in the
+broker GC log.
 
 `KAFKA_BOOTSTRAP_TOPICS` is required. Bootstrap trims whitespace, removes
 duplicates, creates only missing topics with one partition and replication factor
@@ -132,16 +143,33 @@ two-minute default is an initial qualification profile, not a claim that every
 broker or hardware combination is fully warmed. Comparisons should state whether
 they use prewarmed infrastructure or a deliberately fully cold broker start.
 
-The bounded Docker lifecycle qualification can be run against any built tag:
+Run the bounded Docker lifecycle qualification from the repository root with
+Docker and Python 3:
 
 ```bash
 demo/infra/shared/warmup-kafka/tests/container-lifecycle-test.sh \
   ckc-perf/warmup-kafka:latest
 ```
 
-It verifies initial bootstrap through the internal listener before the stable
-external address is used, the external metadata path, record-preserving restart,
-incompatible partition metadata, automatic topic restoration after deleting the
-broker data volume, bootstrap completion, and supervisor response to broker exit.
+It checks the broker command line and `Using G1` in the GC log with a one-CPU
+limit, and validates Thread Stats JSON and Prometheus labels. It also verifies
+initial bootstrap, external metadata, record-preserving restart, incompatible
+partition metadata, topic restoration after volume loss, and supervisor
+shutdown behavior.
 Its trap removes the temporary container, network, and volume on success,
 failure, or interruption.
+
+To check the overlap rules with the same classifier and SnakeYAML dependency as
+the broker, use JDK 21 or later from the repository root:
+
+```bash
+./gradlew :stageThreadStatsAgent
+thread_stats_version=$(sed -n 's/^threadStatsVersion=//p' gradle.properties)
+kafka_snake_yaml=$(mktemp --suffix=.jar)
+docker run --rm --entrypoint bash apache/kafka:4.3.1 \
+  -c 'cat /opt/kafka/libs/snakeyaml-*.jar' > "${kafka_snake_yaml}"
+java -cp "build/internal-lab/thread-stats-agent/${thread_stats_version}/thread-stats-agent.jar:${kafka_snake_yaml}" \
+  demo/infra/shared/warmup-kafka/tests/KafkaThreadStatsRulesTest.java \
+  demo/infra/shared/warmup-kafka/thread-stats/kafka-groups.yaml
+rm -- "${kafka_snake_yaml}"
+```

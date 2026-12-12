@@ -66,6 +66,44 @@ class UpdateLabSyncTest(unittest.TestCase):
         mounts = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]["grafana"]["volumes"]
         self.assertIn("${LAB_ROOT}/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro", mounts)
 
+    def test_all_apache_kafka_brokers_use_the_shared_broker_launcher_and_agent(self) -> None:
+        assets = SCRIPT.parents[1] / "assets"
+        compose = yaml.safe_load((assets / "compose/docker-compose.host-services.yml").read_text())
+        services = compose["services"]
+        for name in ("apache-kafka", "apache-kafka-1", "apache-kafka-2", "apache-kafka-3"):
+            with self.subTest(broker=name):
+                broker = services[name]
+                self.assertEqual(compose["x-apache-kafka-command"], broker["command"])
+                self.assertNotIn("KAFKA_OPTS", broker["environment"])
+                self.assertNotIn("KAFKA_JVM_PERFORMANCE_OPTS", broker["environment"])
+                for file in ("start-broker.sh", "thread-stats-agent.jar", "kafka-agent.properties", "kafka-groups.yaml"):
+                    self.assertIn(f"${{LAB_ROOT}}/thread-stats/{file}:/opt/thread-stats/{file}:ro", broker["volumes"])
+        self.assertIn("/opt/thread-stats/start-broker.sh /opt/kafka/bin/kafka-server-start.sh",
+                      compose["x-apache-kafka-command"][-1])
+        self.assertIn("exec /etc/kafka/docker/run", compose["x-apache-kafka-command"][-1])
+        sync = SCRIPT.read_text()
+        self.assertIn("demo/infra/shared/warmup-kafka/scripts/start-broker.sh", sync)
+        self.assertIn("'${LAB_ROOT}/thread-stats/start-broker.sh'", sync)
+
+    def test_kafka_thread_stats_scrapes_keep_broker_and_pod_identity(self) -> None:
+        manifest = SCRIPT.parents[1] / "assets/k8s/prometheus.yaml"
+        config_map = next(doc for doc in yaml.safe_load_all(manifest.read_text())
+                          if doc and doc.get("kind") == "ConfigMap")
+        configs = yaml.safe_load(config_map["data"]["prometheus.yml"])["scrape_configs"]
+        jobs = {job["job_name"]: job for job in configs}
+        main = jobs["ckc-kafka-thread-stats"]
+        self.assertEqual("/prometheus", main["metrics_path"])
+        self.assertEqual(
+            [("9414", "1"), ("9415", "2"), ("9416", "3")],
+            [(entry["targets"][0].rsplit(":", 1)[1], entry["labels"]["broker_id"])
+             for entry in main["static_configs"]],
+        )
+        warmup = jobs["ckc-warmup-kafka-thread-stats"]
+        self.assertEqual("/prometheus", warmup["metrics_path"])
+        self.assertTrue(any(rule.get("regex") == "9404" and rule.get("action") == "keep"
+                            for rule in warmup["relabel_configs"]))
+        self.assertTrue(any(rule.get("target_label") == "pod" for rule in warmup["relabel_configs"]))
+
     def test_per_topic_groups_are_comma_separated_and_cleanup_accepts_qualified_resources(self) -> None:
         prepare = PREPARE_TEST.read_text(encoding="utf-8")
         quiesce = QUIESCE_APPLICATION.read_text(encoding="utf-8")

@@ -101,6 +101,10 @@ class MaterializeTest(unittest.TestCase):
         self.assertEqual(node_selector, broker["nodeSelector"])
         self.assertEqual("warmup", broker["tolerations"][0]["value"])
         self.assertEqual("warmup:arm64", broker["containers"][0]["image"])
+        broker_env = {entry["name"]: entry["value"] for entry in broker["containers"][0]["env"]}
+        self.assertNotIn("KAFKA_JVM_PERFORMANCE_OPTS", broker_env)
+        self.assertNotIn("KAFKA_OPTS", broker_env)
+        self.assertIn({"name": "metrics", "containerPort": 9404}, broker["containers"][0]["ports"])
         env = {entry["name"]: entry["value"] for entry in pods["ckc-demo"]["containers"][0]["env"] if "value" in entry}
         self.assertEqual("msk:9094", env["KAFKA_BOOTSTRAP_SERVERS"])
         self.assertEqual("SSL", env["DEMO_KAFKA_SECURITY_PROTOCOL"])

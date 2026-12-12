@@ -203,6 +203,11 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual(1, len(containers))
         self.assertEqual("ckc-perf/warmup-kafka:test", containers[0]["image"])
         environment = {item["name"]: item["value"] for item in containers[0]["env"]}
+        self.assertNotIn("KAFKA_JVM_PERFORMANCE_OPTS", environment)
+        self.assertNotIn("KAFKA_OPTS", environment)
+        self.assertNotIn("command", containers[0])
+        self.assertIn({"name": "metrics", "containerPort": 9404}, containers[0]["ports"])
+        self.assertEqual("warmup-kafka", deployment["spec"]["template"]["metadata"]["labels"]["ckc.dev/component"])
         self.assertEqual(",".join(topics), environment["KAFKA_BOOTSTRAP_TOPICS"])
         self.assertEqual("false", environment["KAFKA_AUTO_CREATE_TOPICS_ENABLE"])
         self.assertEqual(

@@ -150,6 +150,10 @@ else
     echo "Thread Stats agent jar is missing: ${LAB_ROOT}/thread-stats/thread-stats-agent.jar" >&2
     exit 1
   fi
+  if [ ! -x "${LAB_ROOT}/thread-stats/start-broker.sh" ]; then
+    echo "Kafka broker launcher is missing or not executable: ${LAB_ROOT}/thread-stats/start-broker.sh" >&2
+    exit 1
+  fi
   docker compose -p ckc-internal-lab -f "${COMPOSE_DIR}/docker-compose.host-services.yml" rm -f -s redpanda >/dev/null 2>&1 || true
   if [ "${LAB_KAFKA_TOPOLOGY}" = "cluster" ]; then
     docker compose -p ckc-internal-lab -f "${COMPOSE_DIR}/docker-compose.host-services.yml" rm -f -s apache-kafka >/dev/null 2>&1 || true

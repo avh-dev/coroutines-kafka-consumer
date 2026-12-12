@@ -30,6 +30,10 @@ CADVISOR_INSTANT_FRESHNESS = re.compile(
     r"\(time\(\) - timestamp\((?P<metric>container_\w+_total\{[^}]+\})\) < 45\)"
 )
 CADVISOR_INSTANT_MEMORY = re.compile(rf"^(?P<aggregation>sum|avg)\((?P<metric>{CADVISOR_WORKING_SET})\)$")
+THREAD_STATS_CONCENTRATION_SELECTOR = re.compile(
+    r"\bthread_stats_(?:group|category)_cpu_concentration_threads\{[^}]+\}(?!\s*\[)"
+)
+GRAFANA_VARIABLE = re.compile(r"\$(?:\{[^}]+\}|[a-zA-Z_][a-zA-Z0-9_]*)")
 
 
 def _aws_cadvisor_query(expression: str) -> str:
@@ -38,6 +42,14 @@ def _aws_cadvisor_query(expression: str) -> str:
     expression = CADVISOR_INSTANT_REPLICAS.sub(r"present_over_time(\g<metric>[45s])", expression)
     expression = CADVISOR_INSTANT_FRESHNESS.sub(r"present_over_time(\g<metric>[45s])", expression)
     return CADVISOR_INSTANT_MEMORY.sub(r"\g<aggregation>(last_over_time(\g<metric>[45s]))", expression)
+
+
+def _aws_query(expression: str) -> str:
+    # Alloy scrapes both Thread Stats jobs every 15 seconds. VictoriaMetrics
+    # drops NaN samples, so use only values from the current scrape interval.
+    return THREAD_STATS_CONCENTRATION_SELECTOR.sub(
+        r"last_over_time(\g<0>[15s])", _aws_cadvisor_query(expression),
+    )
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -109,7 +121,7 @@ def _filter_panels(
         if aws_cadvisor_lookback:
             for target in panel.get("targets", []):
                 if isinstance(target.get("expr"), str):
-                    target["expr"] = _aws_cadvisor_query(target["expr"])
+                    target["expr"] = _aws_query(target["expr"])
         filtered.append(panel)
     return filtered
 
@@ -124,8 +136,15 @@ def _filter_dashboard(
 ) -> dict[str, Any]:
     if substitutions:
         dashboard = _replace_strings(dashboard, substitutions)
-    panels = _filter_rows(dashboard.get("panels", []), set(excluded_row_titles))
+    excluded_rows = set(excluded_row_titles)
+    panels = _filter_rows(dashboard.get("panels", []), excluded_rows)
     dashboard["panels"] = _filter_panels(panels, set(excluded_panel_titles), aws_cadvisor_lookback=aws_cadvisor_lookback)
+    if "Host Services: Kafka Thread Stats" in excluded_rows and "templating" in dashboard:
+        variables = dashboard["templating"].get("list", [])
+        dashboard["templating"]["list"] = [
+            variable for variable in variables
+            if variable.get("name") not in {"kafka_thread_stats_broker", "kafka_thread_stats_grouping"}
+        ]
     return dashboard
 
 
@@ -205,11 +224,12 @@ def patch_dashboard(
 
     dashboard.setdefault("annotations", {}).setdefault("list", []).extend(annotation_queries)
     panels = dashboard["panels"]
-    for panel in panels:
+    all_panels = [child for panel in panels for child in (panel, *panel.get("panels", []))]
+    for panel in all_panels:
         grid = panel.get("gridPos")
         if isinstance(grid, dict) and isinstance(grid.get("y"), int):
             grid["y"] += info_height
-    max_id = max((int(panel.get("id", 0)) for panel in panels), default=0)
+    max_id = max((int(panel.get("id", 0)) for panel in all_panels), default=0)
     panels.insert(0, {
         "id": max_id + 1,
         "type": "text",
@@ -246,6 +266,7 @@ def iter_dashboard_expressions(value: Any) -> Iterable[str]:
 
 
 def referenced_metric_names(expression: str) -> set[str]:
+    expression = GRAFANA_VARIABLE.sub(" ", expression)
     names = set(match.group(1) for match in re.finditer(r"\b([a-zA-Z_:][a-zA-Z0-9_:]*)\s*(?:\{|\[)", expression))
     names.update(match.group(1) for match in re.finditer(r"label_values\(\s*([a-zA-Z_:][a-zA-Z0-9_:]*)\s*,", expression))
     prefixes = ("aws_", "ckc_", "demo_", "jvm_", "process_", "kafka_", "container_", "kube_", "up")
