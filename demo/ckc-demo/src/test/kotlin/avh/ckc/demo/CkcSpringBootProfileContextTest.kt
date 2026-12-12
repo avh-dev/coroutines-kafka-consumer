@@ -12,13 +12,15 @@ import avh.ckc.spring.CkcConsumerProperties
 import avh.ckc.spring.CkcConsumerRegistry
 import com.linecorp.armeria.client.WebClient
 import dev.avh.threadstats.core.ThreadStatsMonitor
+import dev.avh.threadstats.micrometer.MicrometerThreadStatsRecorder
+import dev.avh.threadstats.spring.ThreadStatsAutoConfiguration
 import dev.avh.threadstats.spring.ThreadStatsProperties
 import io.micrometer.core.instrument.MeterRegistry
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.context.ApplicationContext
+import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.test.context.ActiveProfiles
 import java.time.Duration
 import kotlin.test.assertEquals
@@ -37,14 +39,13 @@ import kotlin.test.assertTrue
         "TELEMETRY_PROCESSING_MODE=AT_LEAST_ONCE_NO_ORDERING",
         "FRESHNESS_FIRST_MAX_RECORD_AGE_SECONDS=0",
         "CKC_TELEMETRY_FRESHNESS_MAX_RECORD_AGE=",
-        "thread-stats.metrics.category-order-prefix-enabled=true",
         "spring.autoconfigure.exclude=com.linecorp.armeria.spring.ArmeriaAutoConfiguration," +
                 "com.linecorp.armeria.spring.actuate.ArmeriaSpringActuatorAutoConfiguration"
     ]
 )
 @ActiveProfiles("ckc-spring-boot")
 class CkcSpringBootProfileContextTest(
-    @Autowired private val applicationContext: ApplicationContext,
+    @Autowired private val applicationContext: ConfigurableApplicationContext,
     @Autowired private val meterRegistry: MeterRegistry,
     @Autowired private val consumerRegistry: CkcConsumerRegistry
 ) {
@@ -134,10 +135,16 @@ class CkcSpringBootProfileContextTest(
     fun `ckc spring boot profile enables bounded thread stats metrics`() {
         val properties = applicationContext.getBean(ThreadStatsProperties::class.java)
 
-        assertTrue(applicationContext.containsBean("threadStatsMonitor"))
-        assertIs<ThreadStatsMonitor>(applicationContext.getBean(ThreadStatsMonitor::class.java))
+        assertEquals(setOf("threadStatsMonitor"), applicationContext.getBeansOfType(ThreadStatsMonitor::class.java).keys)
+        val monitorDefinition = applicationContext.beanFactory.getBeanDefinition("threadStatsMonitor")
+        assertEquals(ThreadStatsAutoConfiguration::class.java.name, monitorDefinition.factoryBeanName)
+        assertEquals(1, applicationContext.getBeansOfType(MicrometerThreadStatsRecorder::class.java).size)
         assertTrue(properties.isEnabled)
+        assertTrue(properties.isNativeThreadsEnabled)
+        assertEquals("false", properties.nativeDefaultGroupsEnabled)
         assertTrue(properties.isProcessContextSwitchesEnabled)
+        assertTrue(properties.cpuConcentration.isEnabled)
+        assertEquals(listOf("0.5", "0.9", "0.99"), properties.cpuConcentration.thresholds)
         assertTrue(properties.metrics.isEnabled)
         assertTrue(properties.metrics.isCategoryOrderPrefixEnabled)
         assertEquals(Duration.ofSeconds(15), properties.samplingInterval)

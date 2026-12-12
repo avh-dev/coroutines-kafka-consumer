@@ -97,6 +97,7 @@ tasks.bootJar {
 
 tasks.test {
     useJUnitPlatform()
+    systemProperty("demo.audit.enabled", "false")
 
     testLogging {
         events("PASSED", "FAILED", "SKIPPED")

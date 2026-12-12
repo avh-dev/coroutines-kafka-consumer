@@ -234,6 +234,7 @@
 | [DEMO-116](#demo-116) | Enable traffic warm-up in the Spring Boot demo profile. | DONE |
 | [DEMO-117](#demo-117) | Simplify application Thread Stats categories. | DONE |
 | [DEMO-118](#demo-118) | Use warm-up attempt results for demo metrics and library logs for audit evidence. | DONE |
+| [DEMO-119](#demo-119) | Use Thread Stats 0.5.0 starter configuration in CKC Demo. | DONE |
 | [INFRA-1](#infra-1) | Add AWS runner and load-lab scaffolding for reproducible cloud load and resiliency testing.                                                                                                          | DONE |
 | [INFRA-2](#infra-2) | Restructure AWS and shared observability assets, update local environment wiring, and align packaging scripts for demo services.                                                                    | DONE |
 | [INFRA-3](#infra-3) | Split lab lifecycle from test-run orchestration, move app/stubs deployment to Helm profiles, add MSK-backed minimal lab profile, and switch the AWS runner to a public-subnet SSM-only setup without NAT. | DONE |
@@ -7971,3 +7972,14 @@ Upgrade to Thread Stats 0.3.0 and move the Kafka grouping rules into shared YAML
 Collect warm-up broker Thread Stats in internal-lab and AWS and show them in the shared Grafana dashboard.
 Verified the shared rules with the Kafka 4.3.1 container lifecycle test and SnakeYAML 2.5.
 Passed the internal-lab, AWS, orchestration, dashboard, and focused demo checks. The demo suite passed 122 of 123 tests. The warm-up in-flight limit test timed out in the full suite and passed in the focused run.
+
+<a id="demo-119"></a>
+### DEMO-119 - Configure Thread Stats 0.5.0 in CKC Demo
+
+_Date: 2026-12-12_
+
+Use the starter for thread classification, Actuator reports, and Prometheus metrics.
+Preserve Java groups, separate native JIT and GC, and export group and category CPU concentration at 0.5, 0.9, and 0.99.
+Load the application YAML in Spring tests and select the supported telemetry mode explicitly for the affected Spring Kafka profiles.
+Verified both 0.5.0 artifacts against Maven Central, all 17 focused demo tests, all 125 tests in the full demo suite, 4 snapshot collector tests, and 30 deployment plan tests including the KEDA query.
+Verified the existing grouping YAML and Kafka network metrics with the 0.5.0 agent on a local Kafka 4.3.1 container. No lab experiment was launched.
