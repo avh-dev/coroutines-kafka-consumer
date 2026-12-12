@@ -1118,7 +1118,6 @@ class DeploymentPlanTest(unittest.TestCase):
             target.target.name: yaml.safe_load(target.deployment_plan_path.read_text(encoding="utf-8"))
             for target in targets
         }
-        self.assertEqual(10000, plans["KEDA.no-jit"]["workload"]["load"]["base_tps"])
         self.assertEqual(
             "0 -> (5m, normal-ramp-1) -> 1 -> (5m, normal-ramp-2) -> 6 -> "
             "(5m, normal-ramp-3) -> 28 -> (5m, normal-ramp-4) -> 73 -> "
@@ -1149,6 +1148,7 @@ class DeploymentPlanTest(unittest.TestCase):
         custom = render_project_manifests(plans["KEDA.no-jit"], bindings)
         for name, manifests in (("HPA", classic), ("KEDA.no-jit", custom)):
             with self.subTest(target=name):
+                self.assertEqual(8000, plans[name]["workload"]["load"]["base_tps"])
                 application = next(
                     item for item in manifests
                     if item["kind"] == "Deployment" and item["metadata"]["name"] == "ckc-demo"
@@ -1158,6 +1158,7 @@ class DeploymentPlanTest(unittest.TestCase):
                 self.assertIn({"name": "TELEMETRY_KAFKA_CONSUMER_FETCH_MAX_WAIT_MS", "value": "170"}, app_env)
                 load_job = next(item for item in manifests if item["kind"] == "Job")
                 load_env = load_job["spec"]["template"]["spec"]["containers"][0]["env"]
+                self.assertIn({"name": "BASE_TPS", "value": "8000"}, load_env)
                 self.assertIn({"name": "KAFKA_PRODUCER_LINGER_MS", "value": "150"}, load_env)
 
         hpa = next(item for item in classic if item["kind"] == "HorizontalPodAutoscaler")

@@ -638,6 +638,7 @@
 | [INFRA-419](#infra-419) | Upgrade Thread Stats and collect warm-up Kafka broker thread metrics. | DONE |
 | [INFRA-420](#infra-420) | Pin Kafka brokers to G1 and configure Thread Stats 0.5.0. | DONE |
 | [INFRA-421](#infra-421) | Unify Grafana Thread Stats panels for application and Kafka JVMs. | DONE |
+| [INFRA-422](#infra-422) | Set the local HPA versus KEDA no-JIT comparison to 8,000 base TPS. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8013,3 +8014,13 @@ Restored synthetic data into Prometheus and evaluated 756 panel queries across g
 Visually verified category colors, group legends, and a single blocked thread in Grafana 11.6.
 Verified the AWS 15-second concentration window with VictoriaMetrics 1.102.1 remote write, category-first broker ordering with Prometheus, and exclusion of Grafana variables from metric export.
 Installed lab rollout, smoke, and AWS runtime checks remain pending.
+
+<a id="infra-422"></a>
+### INFRA-422 - Set autoscaling comparison to 8,000 base TPS
+
+_Date: 2026-12-12_
+
+Use the same 8,000 TPS base rate for both HPA and KEDA no-JIT targets.
+Keep the existing catalog filename and producer capacity limits.
+Verified the resolved plans and BASE_TPS in both rendered load Jobs.
+Passed the shared orchestration suite and validated both experiment definitions in the launch queue.
