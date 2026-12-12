@@ -815,6 +815,7 @@ def _warmup_kafka_manifests(
             {"name": "controller", "containerPort": 9093},
             {"name": "metrics", "containerPort": 9404},
         ],
+        # The shared image adds the GC flags and agent at broker launch, after storage setup.
         "env": _environment_entries({
             "CLUSTER_ID": "M8gW-iVjQkGqC1rH0vM4xA",
             "KAFKA_NODE_ID": 1,

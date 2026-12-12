@@ -528,6 +528,10 @@ three broker/controller containers have one persistent data volume each; user
 topics and broker defaults use the configured replication factor and minimum ISR.
 Kafka Thread Stats use dedicated host ports `9414`, `9415`, and `9416`; port
 `9405` remains reserved for load-test metrics.
+Both Apache Kafka topologies pin G1 at broker launch, including with one CPU.
+Record this GC setting when comparing results with historical runs that used
+the JVM's automatic collector selection. Apply the launcher and agent
+configuration to an installed lab with `lab up`.
 The installed lab currently accepts exactly one broker for `single` and three
 brokers for `cluster`; replication cannot exceed that broker count, and minimum
 ISR cannot exceed replication. Memory and heap values use `Mi` or `Gi`.

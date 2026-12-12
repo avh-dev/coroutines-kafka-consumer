@@ -103,6 +103,7 @@ base_deploy_fingerprint() {
     "${fingerprint_function}" "base-deploy" \
       demo/infra/internal-lab/assets/compose \
       demo/infra/shared/warmup-kafka/thread-stats \
+      demo/infra/shared/warmup-kafka/scripts/start-broker.sh \
       demo/infra/internal-lab/assets/grafana \
       demo/infra/internal-lab/assets/k8s \
       demo/infra/internal-lab/assets/libexec/deploy-base.sh \
@@ -466,6 +467,7 @@ REMOTE_PROBE="$(controller "
   printf '|'
   if test -x '${LAB_ROOT}/bin/run-experiment.sh' && test -f '${LAB_ROOT}/thread-stats/thread-stats-agent.jar' &&
      test -f '${LAB_ROOT}/thread-stats/kafka-agent.properties' && test -f '${LAB_ROOT}/thread-stats/kafka-groups.yaml' &&
+     test -x '${LAB_ROOT}/thread-stats/start-broker.sh' &&
      { test '${CKC_CHECKOUT_LAB:-0}' != 1 ||
        { test -x '${LAB_ROOT}/state/experiment/experiment-service.py' &&
          test -f '${LAB_ROOT}/state/experiment/checkout_git.py' &&
@@ -660,7 +662,9 @@ if [[ "${FORCE_REBUILD}" -eq 1 ]] ||
 fi
 if [[ "${FORCE_REBUILD}" -eq 1 || "${REMOTE_REDIS_ADDRESS}" != "${LAB_REDIS_ADDRESS}" ]] ||
   ! remote_fingerprint_matches "base-deploy" "${BASE_DEPLOY_FINGERPRINT}" ||
-  ! remote_paths_exist "${LAB_ROOT}/thread-stats/kafka-agent.properties" "${LAB_ROOT}/thread-stats/kafka-groups.yaml"; then
+  ! remote_paths_exist "${LAB_ROOT}/thread-stats/kafka-agent.properties" \
+    "${LAB_ROOT}/thread-stats/kafka-groups.yaml" ||
+  ! controller "test -x '${LAB_ROOT}/thread-stats/start-broker.sh'"; then
   BASE_DEPLOY_CHANGED=1
 fi
 
@@ -719,6 +723,8 @@ if [[ "${BASE_DEPLOY_CHANGED}" -eq 1 ]]; then
   for config in kafka-agent.properties kafka-groups.yaml; do
     sync_file "${REPO_ROOT}/demo/infra/shared/warmup-kafka/thread-stats/${config}" "${LAB_ROOT}/thread-stats/${config}"
   done
+  sync_file "${REPO_ROOT}/demo/infra/shared/warmup-kafka/scripts/start-broker.sh" "${LAB_ROOT}/thread-stats/start-broker.sh"
+  controller "chmod +x '${LAB_ROOT}/thread-stats/start-broker.sh'"
 fi
 
 if [[ "${THREAD_STATS_AGENT_CHANGED}" -eq 1 ]]; then

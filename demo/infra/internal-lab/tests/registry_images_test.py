@@ -7,7 +7,9 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 from checkout_git import clean_head
-from registry_images import SERVICES, bindings, context_fingerprint, package_arguments, publish, read_ledger, resolve_bases
+from registry_images import (
+    SERVICES, bindings, context_fingerprint, context_inputs, package_arguments, publish, read_ledger, resolve_bases,
+)
 
 
 class RegistryImagesTest(unittest.TestCase):
@@ -33,8 +35,8 @@ class RegistryImagesTest(unittest.TestCase):
         cli = self.repo / "ckc-warmup/build/warmup-broker-cli"
         cli.parent.mkdir(parents=True)
         cli.write_text("warmup\n")
-        (self.repo / "gradle.properties").write_text("threadStatsVersion=0.3.0\n")
-        agent = self.repo / "build/internal-lab/thread-stats-agent/0.3.0/thread-stats-agent.jar"
+        (self.repo / "gradle.properties").write_text("threadStatsVersion=0.5.0\n")
+        agent = self.repo / "build/internal-lab/thread-stats-agent/0.5.0/thread-stats-agent.jar"
         agent.parent.mkdir(parents=True)
         agent.write_bytes(b"thread stats agent")
         (self.repo / "smoke.yaml").write_text("name: smoke\n")
@@ -71,6 +73,16 @@ class RegistryImagesTest(unittest.TestCase):
     def publish(self, *changed: str) -> None:
         sources = {service: ("changed" if service in changed else service) for service in SERVICES}
         publish(self.lab, self.address, self.repo, clean_head(self.repo), sources, force=False)
+
+    def test_warmup_context_uses_shared_launcher_rules_and_versioned_agent(self) -> None:
+        dockerfile, inputs = context_inputs(self.repo, "warmup-kafka")
+        module = dockerfile.parent
+        self.assertEqual(module / "scripts", inputs["scripts"])
+        self.assertEqual(module / "thread-stats", inputs["thread-stats"])
+        self.assertEqual(
+            self.repo / "build/internal-lab/thread-stats-agent/0.5.0/thread-stats-agent.jar",
+            inputs["thread-stats-agent.jar"],
+        )
 
     def test_warmup_dockerfile_pins_bases_and_preserves_platform_and_stage_aliases(self) -> None:
         repo = Path(__file__).resolve().parents[4]

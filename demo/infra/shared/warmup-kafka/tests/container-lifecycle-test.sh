@@ -3,6 +3,7 @@
 set -euo pipefail
 
 image="${1:-ckc-perf/warmup-kafka:latest}"
+test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 container="ckc-warmup-kafka-test-$$"
 volume="ckc-warmup-kafka-test-$$"
 network="ckc-warmup-kafka-test-$$"
@@ -19,7 +20,7 @@ docker network create "${network}" >/dev/null
 
 start_broker() {
   local configured_topics="$1" lifecycle_topic="${2:-}"
-  docker run -d --name "${container}" \
+  docker run -d --name "${container}" --cpus 1 \
     --network "${network}" --network-alias ckc-warmup-kafka \
     --mount "type=volume,source=${volume},target=/var/lib/kafka/data" \
     -e CLUSTER_ID=M8gW-iVjQkGqC1rH0vM4xA \
@@ -71,15 +72,44 @@ wait_for_log() {
   done
 }
 
+broker_http() {
+  docker exec "${container}" timeout 3 bash -ec '
+    exec 3<>/dev/tcp/127.0.0.1/9404
+    printf "GET %s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" "$1" >&3
+    IFS= read -r status <&3
+    [[ "$status" == "HTTP/1.1 200 "* ]]
+    cr="$(printf "\r")"
+    while IFS= read -r header <&3 && [[ "$header" != "$cr" ]]; do :; done
+    cat <&3
+  ' broker-http "$1"
+}
+
+verify_broker_jvm() {
+  local args option
+  args="$(docker exec "${container}" bash -ec '
+    read -r pid < /var/run/ckc-warmup-kafka/broker.pid
+    tr "\0" "\n" < "/proc/$pid/cmdline"
+  ')"
+  for option in -server -XX:+UseG1GC -XX:MaxGCPauseMillis=20 -XX:InitiatingHeapOccupancyPercent=35 \
+    -XX:+ExplicitGCInvokesConcurrent -XX:MaxInlineLevel=15 -XX:SharedArchiveFile=/opt/kafka/kafka.jsa \
+    -javaagent:/opt/thread-stats/thread-stats-agent.jar=config=/opt/thread-stats/kafka-agent.properties; do
+    grep -Fx -- "${option}" <<< "${args}" >/dev/null
+  done
+  [[ "$(grep -cE '^-XX:\+Use.*GC$' <<< "${args}")" -eq 1 ]]
+  docker exec "${container}" grep -F 'Using G1' /opt/kafka/logs/kafkaServer-gc.log
+  docker exec "${container}" bash -ec '
+    test -z "${KAFKA_OPTS:-}${KAFKA_JVM_PERFORMANCE_OPTS:-}"
+    /opt/kafka/bin/kafka-topics.sh --version
+  '
+}
+
 start_broker "${topics}"
 wait_ready
+verify_broker_jvm
 wait_for_log 'Thread Stats agent loaded grouping rules'
 metrics_deadline=$((SECONDS + 45))
-until metrics="$(docker exec "${container}" timeout 3 bash -c '
-  exec 3<>/dev/tcp/127.0.0.1/9404
-  printf "GET /prometheus HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3
-  cat <&3
-')" && grep -q '^thread_stats_threads{.*group="kafka-network"' <<< "${metrics}"; do
+until report="$(broker_http /threadstats/json)" && metrics="$(broker_http /prometheus)" &&
+  grep -q '^thread_stats_threads{.*group="kafka-network"' <<< "${metrics}"; do
   if (( SECONDS >= metrics_deadline )); then
     docker logs "${container}" >&2 || true
     echo "Warm-up Kafka did not expose classified Thread Stats metrics." >&2
@@ -87,6 +117,16 @@ until metrics="$(docker exec "${container}" timeout 3 bash -c '
   fi
   sleep 1
 done
+procfs_available=false
+if docker exec "${container}" bash -ec '
+  read -r pid < /var/run/ckc-warmup-kafka/broker.pid
+  grep -q "^voluntary_ctxt_switches:" "/proc/$pid/task/$pid/status"
+  grep -q "^nonvoluntary_ctxt_switches:" "/proc/$pid/task/$pid/status"
+'; then
+  procfs_available=true
+fi
+python3 "${test_dir}/verify-thread-stats.py" <(printf '%s\n' "${report}") <(printf '%s\n' "${metrics}") "${procfs_available}"
+
 prewarm_evidence="$(docker exec "${container}" cat /var/run/ckc-warmup-kafka/prewarm.json)"
 grep -q '"outcome":"success"' <<< "${prewarm_evidence}"
 grep -q '"accepted_records":' <<< "${prewarm_evidence}"

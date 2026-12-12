@@ -636,6 +636,7 @@
 | [INFRA-417](#infra-417) | Show compact autoscaling summaries and expandable settings in experiment reports. | DONE |
 | [INFRA-418](#infra-418) | Enable library warm-up DEBUG logs for experiment diagnostics. | DONE |
 | [INFRA-419](#infra-419) | Upgrade Thread Stats and collect warm-up Kafka broker thread metrics. | DONE |
+| [INFRA-420](#infra-420) | Pin Kafka brokers to G1 and configure Thread Stats 0.5.0. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7983,3 +7984,18 @@ Preserve Java groups, separate native JIT and GC, and export group and category 
 Load the application YAML in Spring tests and select the supported telemetry mode explicitly for the affected Spring Kafka profiles.
 Verified both 0.5.0 artifacts against Maven Central, all 17 focused demo tests, all 125 tests in the full demo suite, 4 snapshot collector tests, and 30 deployment plan tests including the KEDA query.
 Verified the existing grouping YAML and Kafka network metrics with the 0.5.0 agent on a local Kafka 4.3.1 container. No lab experiment was launched.
+
+<a id="infra-420"></a>
+### INFRA-420 - Pin Kafka brokers to G1 and configure Thread Stats
+
+_Date: 2026-12-12_
+
+Pin the Kafka broker JVM settings and share the Thread Stats rules across internal-lab and AWS.
+Apply Kafka 4.3.1 G1 flags and the agent at broker launch, preserving heap, CDS, and GC logging.
+Split broker categories, enable both context switch counters and CPU concentration at 0.5, 0.9, and 0.99.
+Narrow fetch matches to replica fetchers and the fetch executor. Preserve overlap precedence and all 186 observed Java thread group assignments.
+Passed 295 internal-lab tests, 108 AWS tests, and 49 deployment plan and materialization tests. Verified the staged agent and the grouping YAML through the 0.5.0 agent classifier.
+Verified G1, JSON snapshots, and Prometheus labels at one CPU on an isolated single broker across restart and on each broker in an isolated three-node cluster.
+Passed the warm-up image lifecycle test at one CPU, including the GC log, both context switch types, the three concentration thresholds, and data retention across restart. The packaged agent checksum matched the staged 0.5.0 jar.
+Preserve non-selector GC options and collect JSON before scraping Prometheus in the lifecycle test.
+Installed lab rollout, the smoke experiment, and AWS runtime evidence verification remain pending.

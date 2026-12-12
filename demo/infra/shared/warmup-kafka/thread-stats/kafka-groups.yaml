@@ -1,84 +1,95 @@
 thread-stats:
+  native-default-groups-enabled: false
   fallback-category: other
   fallback-group: other
   categories:
-    - name: thread-stats
+    - name: network
       groups:
-        - name: thread-stats-agent
+        - name: kafka-network
           rules:
-            - type: regex
-              value: 'thread-stats-.*'
-    - name: jvm
-      groups:
-        - name: jvm-system
+            - { type: regex, value: '.*kafka-network-thread.*' }
+        - name: kafka-acceptor
           rules:
-            - type: regex
-              value: '(main|Reference Handler|Finalizer|Signal Dispatcher|Common-Cleaner|Notification Thread|RMI TCP Accept-.*|SensorExpiryThread|idle-timeout-task)'
-    - name: kafka
+            - { type: regex, value: '.*kafka-socket-acceptor.*' }
+    - name: requests
       groups:
         - name: kafka-request
           rules:
-            - type: regex
-              value: '.*kafka-request-handler.*'
-        - name: kafka-network
-          rules:
-            - type: regex
-              value: '.*kafka-network-thread.*'
-        - name: kafka-acceptor
-          rules:
-            - type: regex
-              value: '.*kafka-socket-acceptor.*'
-        - name: kafka-raft
-          rules:
-            - type: regex
-              value: '.*raft.*'
-        - name: kafka-coordinator
-          rules:
-            - type: regex
-              value: '.*[Cc]oordinator.*'
-        - name: kafka-controller
-          rules:
-            - type: regex
-              value: '.*[Cc]ontroller.*'
-        - name: kafka-scheduler
-          rules:
-            - type: regex
-              value: '.*[Ss]cheduler.*'
-        - name: kafka-log
-          rules:
-            - type: regex
-              value: '.*[Ll]og.*'
-        - name: kafka-reaper
-          rules:
-            - type: regex
-              value: '.*([Rr]eaper|ThrottledChannelReaper).*'
-        - name: kafka-transaction
-          rules:
-            - type: regex
-              value: '.*(Txn|Transaction|transaction).*'
-        - name: kafka-metadata
-          rules:
-            - type: regex
-              value: '.*(metadata|snapshot|directory-assignments|alter-partition).*'
-        - name: kafka-lifecycle
-          rules:
-            - type: regex
-              value: '.*lifecycle.*'
-        - name: kafka-metrics
-          rules:
-            - type: regex
-              value: '.*metrics.*'
-        - name: kafka-persister
-          rules:
-            - type: regex
-              value: '.*[Pp]ersister.*'
+            - { type: regex, value: '.*kafka-request-handler.*' }
+    - name: fetch
+      groups:
         - name: kafka-fetch
           rules:
-            - type: regex
-              value: '.*[Ff]etch.*'
-    - name: http
+            - { type: prefix, value: ReplicaFetcherThread- }
+            - { type: regex, value: 'executor-Fetch(?:-.*)?' }
+    - name: background
       groups:
+        # Component-specific schedulers, log workers, and reapers retain their
+        # original Raft, coordinator, or controller groups.
+        - name: kafka-scheduler
+          rules:
+            - { type: regex, value: '(?!.*(?:raft|[Cc]oordinator|[Cc]ontroller)).*[Ss]cheduler.*' }
+        - name: kafka-log
+          rules:
+            - { type: regex, value: '(?!.*(?:raft|[Cc]oordinator|[Cc]ontroller)).*[Ll]og.*' }
+        - name: kafka-reaper
+          rules:
+            - { type: regex, value: '(?!.*(?:raft|[Cc]oordinator|[Cc]ontroller)).*[Rr]eaper.*' }
+    - name: controller
+      groups:
+        - name: kafka-raft
+          rules:
+            - { type: regex, value: '.*raft.*' }
+        - name: kafka-controller
+          rules:
+            - { type: regex, value: '(?!.*[Cc]oordinator).*[Cc]ontroller.*' }
+        - name: kafka-metadata
+          rules:
+            - { type: regex, value: '(?!.*(?:[Cc]oordinator|Txn|[Tt]ransaction)).*(metadata|snapshot|directory-assignments|alter-partition).*' }
+        - name: kafka-lifecycle
+          rules:
+            - { type: regex, value: '(?!.*(?:[Cc]oordinator|Txn|[Tt]ransaction)).*lifecycle.*' }
+    - name: coordinator
+      groups:
+        - name: kafka-coordinator
+          rules:
+            - { type: regex, value: '.*[Cc]oordinator.*' }
+        - name: kafka-transaction
+          rules:
+            - { type: regex, value: '.*(Txn|[Tt]ransaction).*' }
+        - name: kafka-persister
+          rules:
+            - { type: regex, value: '(?!.*metrics).*[Pp]ersister.*' }
+    - name: jit
+      groups:
+        - name: native-jit
+          rules:
+            - { origin: native, type: regex, value: '(?is).*(c1 compiler|c2 compiler|compilerthread|jvmci).*' }
+    - name: gc
+      groups:
+        - name: native-gc
+          rules:
+            - { origin: native, type: regex, value: '(?is).*(gc thread|g1 |shenandoah|zworker|zdriver|zdirector|zstat|zmapper|zunmapper).*' }
+    - name: other
+      groups:
+        - name: kafka-metrics
+          rules:
+            - { type: regex, value: '.*metrics.*' }
+        - name: thread-stats-agent
+          rules:
+            - { type: prefix, value: thread-stats- }
+        - name: jvm-system
+          rules:
+            - { type: regex, value: '(main|Reference Handler|Finalizer|Signal Dispatcher|Common-Cleaner|Notification Thread|RMI TCP Accept-.*|SensorExpiryThread|idle-timeout-task)' }
         - name: jdk-http-server
           rules:
-            - type: exact
-              value: 'HTTP-Dispatcher'
+            - { type: exact, value: HTTP-Dispatcher }
+        - name: native-vm
+          rules:
+            - { origin: native, type: regex, value: '(?is).*(vm thread|vm periodic).*' }
+        - name: native-service
+          rules:
+            - { origin: native, type: regex, value: '(?is).*(service thread|monitor deflati|notification th|signal dispatch|attach listener|sweeper thread|watcherthread).*' }
+        - name: native-other
+          rules:
+            - { origin: native, type: regex, value: '(?s).*' }
