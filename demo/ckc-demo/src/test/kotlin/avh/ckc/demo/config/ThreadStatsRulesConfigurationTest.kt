@@ -1,127 +1,127 @@
 package avh.ckc.demo.config
 
-import dev.avh.threadstats.core.model.ThreadGroupActivity
-import dev.avh.threadstats.core.model.ThreadGroupReport
-import dev.avh.threadstats.core.model.ThreadMeasurementCapabilities
-import dev.avh.threadstats.core.model.ThreadStatsReport
-import java.time.Instant
-import java.util.OptionalDouble
-import java.util.OptionalLong
+import dev.avh.threadstats.core.ThreadStatsMonitor
+import dev.avh.threadstats.core.grouping.ThreadGroupClassification
+import dev.avh.threadstats.core.grouping.ThreadNameClassifier
+import dev.avh.threadstats.core.model.ThreadOrigin.JVM_NATIVE
+import dev.avh.threadstats.micrometer.MicrometerThreadStatsRecorder
+import dev.avh.threadstats.spring.ThreadStatsAutoConfiguration
+import dev.avh.threadstats.spring.ThreadStatsEndpoint
+import io.micrometer.core.instrument.MeterRegistry
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.junit.jupiter.api.Test
-import org.springframework.beans.factory.config.YamlPropertiesFactoryBean
-import org.springframework.core.io.FileSystemResource
+import org.springframework.boot.autoconfigure.AutoConfigurations
+import org.springframework.boot.env.YamlPropertySourceLoader
+import org.springframework.boot.test.context.runner.ApplicationContextRunner
+import org.springframework.core.io.ClassPathResource
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class ThreadStatsRulesConfigurationTest {
-    @Test
-    fun `native groups are reclassified with their measurements intact`() {
-        val groups = listOf("native-jit", "native-gc", "native-vm", "native-service", "native-other").map { name ->
-            ThreadGroupReport(
-                ThreadGroupActivity(
-                    "native", 6, name, 0, emptyMap(),
-                    OptionalLong.of(42), OptionalLong.empty(), OptionalLong.empty(),
-                    OptionalDouble.empty(), OptionalLong.of(4), OptionalLong.of(2),
-                ),
-                emptyList(),
-            )
+    private val contextRunner = ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(ThreadStatsAutoConfiguration::class.java))
+        .withBean(MeterRegistry::class.java, { SimpleMeterRegistry() })
+        .withInitializer { context ->
+            val config = ClassPathResource("application.yml")
+            YamlPropertySourceLoader().load("demo", config).forEach {
+                context.environment.propertySources.addLast(it)
+            }
         }
-        val report = ThreadStatsReport(
-            Instant.EPOCH, Instant.EPOCH.plusNanos(100), 100,
-            ThreadMeasurementCapabilities(true, true, false, false, true, true),
-            groups,
-        )
 
-        val remapped = DemoThreadStatsCategories("other", 7).applyTo(report)
-
-        assertEquals(listOf("jit", "other", "other", "other", "other"), remapped.groups().map { it.summary().categoryName() })
-        assertEquals(listOf(6, 7, 7, 7, 7), remapped.groups().map { it.summary().categoryOrder() })
-        assertEquals(groups.map { it.summary().groupName() }, remapped.groups().map { it.summary().groupName() })
-        assertTrue(remapped.groups().all { it.summary().cpuTimeNanos() == OptionalLong.of(42) })
-        assertTrue(remapped.groups().all { it.summary().voluntaryContextSwitches() == OptionalLong.of(4) })
+    @Test
+    fun `application YAML classifies Java threads in category order`() {
+        contextRunner.run { context ->
+            val classifier = context.getBean(ThreadNameClassifier::class.java)
+            val rules = mapOf(
+                ThreadGroupClassification("business", 1, "ckc-worker") to
+                    listOf("ckc-worker-1", "ckc-sync-worker-1", "ckc-spring-boot-worker-1"),
+                ThreadGroupClassification("business", 1, "demo-virtual-worker") to listOf("demo-processing-virtual-1"),
+                ThreadGroupClassification("business", 1, "virtual-thread-runtime") to
+                    listOf("ForkJoinPool-1-worker-1", "VirtualThread-unparker"),
+                ThreadGroupClassification("business", 1, "spring-kafka-worker") to listOf("spring-kafka-coroutines-naive-worker-1"),
+                ThreadGroupClassification("business", 1, "spring-kafka-thread-pool-worker") to listOf("spring-kafka-thread-pool-1"),
+                ThreadGroupClassification("business", 1, "spring-kafka-virtual-worker") to listOf("spring-kafka-virtual-thread-pool-1"),
+                ThreadGroupClassification("business", 1, "confluent-parallel") to listOf("confluent-parallel-1"),
+                ThreadGroupClassification("business", 1, "confluent-parallel-worker") to listOf("pc-reactor-worker-1"),
+                ThreadGroupClassification("kafka", 2, "ckc-poll") to listOf("kafka-poll-1"),
+                ThreadGroupClassification("kafka", 2, "spring-kafka-consumer") to listOf(
+                    "spring-kafka-consumer-order-lifecycle-1",
+                    "spring-kafka-consumer-batch-lifecycle-1",
+                    "spring-kafka-consumer-cauldron-telemetry-1",
+                ),
+                ThreadGroupClassification("kafka", 2, "kafka-client") to
+                    listOf("pc-broker-poll", "pc-control", "pc-pool-1", "micrometer-kafka-metrics", "kafka-client-1"),
+                ThreadGroupClassification("redis-client", 3, "redis-client") to listOf("lettuce-1"),
+                ThreadGroupClassification("http-client", 4, "armeria-client") to listOf("armeria-common-worker-1"),
+                ThreadGroupClassification("http-client", 4, "jdk-http-client") to listOf("HttpClient-1"),
+                ThreadGroupClassification("audit", 5, "audit") to listOf("logback-appender-AUDIT_TCP-1"),
+                ThreadGroupClassification("other", 8, "service-executor") to listOf("ckc-warmup-1"),
+                ThreadGroupClassification("other", 8, "jvm-fork-join") to listOf("ForkJoinPool.commonPool-worker-1"),
+                ThreadGroupClassification("other", 8, "spring-task-scheduler") to listOf("ThreadPoolTaskScheduler-1"),
+                ThreadGroupClassification("other", 8, "spring-lifecycle") to listOf("startstop-support-1"),
+                ThreadGroupClassification("other", 8, "jvm-system") to listOf("DestroyJavaVM", "Signal Dispatcher"),
+            )
+            for ((expected, names) in rules) {
+                for (name in names) assertEquals(expected, classifier.classify(name), name)
+            }
+        }
     }
 
     @Test
-    fun `application config classifies Spring Kafka and support threads`() {
-        val rules = loadConfiguredRules()
-
-        assertTrue(rules.contains(ThreadStatsRule("kafka", "spring-kafka-consumer", "spring-kafka-consumer-order-lifecycle-")))
-        assertTrue(rules.contains(ThreadStatsRule("kafka", "spring-kafka-consumer", "spring-kafka-consumer-batch-lifecycle-")))
-        assertTrue(rules.contains(ThreadStatsRule("kafka", "spring-kafka-consumer", "spring-kafka-consumer-cauldron-telemetry-")))
-        assertTrue(rules.contains(ThreadStatsRule("business", "spring-kafka-thread-pool-worker", "spring-kafka-thread-pool-")))
-        assertTrue(rules.contains(ThreadStatsRule("business", "spring-kafka-virtual-worker", "spring-kafka-virtual-thread-pool-")))
-        assertTrue(rules.contains(ThreadStatsRule("other", "spring-task-scheduler", "ThreadPoolTaskScheduler-")))
-        assertTrue(rules.contains(ThreadStatsRule("business", "confluent-parallel", "confluent-parallel-")))
-        assertTrue(rules.contains(ThreadStatsRule("business", "confluent-parallel-worker", "pc-reactor-worker-")))
-        assertTrue(rules.contains(ThreadStatsRule("other", "service-executor", "ckc-warmup-")))
-        assertTrue(rules.contains(ThreadStatsRule("kafka", "kafka-client", "pc-broker-poll")))
-        assertTrue(rules.contains(ThreadStatsRule("kafka", "kafka-client", "pc-control")))
-        assertTrue(rules.contains(ThreadStatsRule("kafka", "kafka-client", "pc-pool-")))
-        assertTrue(rules.contains(ThreadStatsRule("kafka", "kafka-client", "micrometer-kafka-metrics")))
-        assertTrue(rules.contains(ThreadStatsRule("business", "virtual-thread-runtime", "ForkJoinPool-")))
-        assertTrue(rules.contains(ThreadStatsRule("business", "virtual-thread-runtime", "VirtualThread-unparker")))
-        assertTrue(rules.contains(ThreadStatsRule("other", "jvm-fork-join", "ForkJoinPool.commonPool-")))
-        assertTrue(rules.contains(ThreadStatsRule("audit", "audit", "logback-appender-AUDIT_TCP-")))
-        assertTrue(rules.contains(ThreadStatsRule("http-client", "jdk-http-client", "HttpClient-")))
-        assertTrue(rules.contains(ThreadStatsRule("other", "spring-lifecycle", "startstop-support-")))
-        assertTrue(rules.contains(ThreadStatsRule("other", "jvm-system", "DestroyJavaVM")))
-        assertEquals(
-            listOf("business", "kafka", "redis-client", "http-client", "audit", "other"),
-            loadConfiguredCategoryNames(),
-        )
-        assertEquals(
-            "true",
-            loadProperties().getProperty("thread-stats.metrics.category-order-prefix-enabled"),
-        )
-        assertEquals(
-            "true",
-            loadProperties().getProperty("thread-stats.process-context-switches-enabled"),
-        )
-    }
-
-    private fun loadConfiguredCategoryNames(): List<String> {
-        val properties = loadProperties()
-        return properties.stringPropertyNames()
-            .mapNotNull { name -> Regex("""thread-stats\.categories\[(\d+)]\.name""").matchEntire(name)?.groupValues?.get(1) }
-            .map(String::toInt)
-            .sorted()
-            .map { categoryIndex -> properties.getProperty("thread-stats.categories[$categoryIndex].name") }
-    }
-
-    private fun loadConfiguredRules(): Set<ThreadStatsRule> {
-        val properties = loadProperties()
-
-        val ruleCoordinates = properties.stringPropertyNames()
-            .mapNotNull { name ->
-                Regex("""thread-stats\.categories\[(\d+)]\.groups\[(\d+)]\.name""")
-                    .matchEntire(name)
-                    ?.destructured
-                    ?.let { (category, group) -> category.toInt() to group.toInt() }
+    fun `application YAML separates native JIT and GC and keeps native and Java fallback groups distinct`() {
+        contextRunner.run { context ->
+            val classifier = context.getBean(ThreadNameClassifier::class.java)
+            val nativeOther = ThreadGroupClassification("other", 8, "native-other")
+            val javaOther = ThreadGroupClassification("other", 8, "other")
+            val rules = mapOf(
+                ThreadGroupClassification("jit", 6, "native-jit") to
+                    listOf("C2 CompilerThre", "c1 compilerthre", "CompilerThread0", "JVMCI Compiler"),
+                ThreadGroupClassification("gc", 7, "native-gc") to
+                    listOf("GC Thread#0", "g1 Conc#0", "Shenandoah Work", "ZWorker", "ZDriver", "ZDirector", "ZStat", "ZMapper", "ZUnmapper"),
+                ThreadGroupClassification("other", 8, "native-vm") to listOf("VM Thread", "VM Periodic Tas"),
+                ThreadGroupClassification("other", 8, "native-service") to listOf(
+                    "Service Thread", "Monitor Deflati", "Notification Th", "Signal Dispatch",
+                    "Attach Listener", "Sweeper thread", "WatcherThread",
+                ),
+                nativeOther to listOf("unknown", "main", "kafka-poll-1"),
+            )
+            assertEquals(8, classifier.categoryCount())
+            for ((expected, names) in rules) {
+                for (name in names) assertEquals(expected, classifier.classify(name, JVM_NATIVE), name)
             }
-
-        return ruleCoordinates.flatMap { (categoryIndex, groupIndex) ->
-            val prefix = "thread-stats.categories[$categoryIndex].groups[$groupIndex]"
-            val ruleIndexes = properties.stringPropertyNames()
-                .mapNotNull { name -> Regex("""${Regex.escape(prefix)}\.rules\[(\d+)]\.value""").matchEntire(name)?.groupValues?.get(1) }
-                .map(String::toInt)
-            ruleIndexes.map { ruleIndex ->
-                ThreadStatsRule(
-                    category = properties.getProperty("thread-stats.categories[$categoryIndex].name"),
-                    group = properties.getProperty("$prefix.name"),
-                    value = properties.getProperty("$prefix.rules[$ruleIndex].value")
-                )
+            for (name in listOf("C2 CompilerThre", "GC Thread#0", "VM Thread", "Service Thread", "unknown")) {
+                assertEquals(javaOther, classifier.classify(name), name)
             }
-        }.toSet()
+            assertEquals(ThreadGroupClassification("other", 8, "main"), classifier.classify("main"))
+        }
     }
 
-    private fun loadProperties() =
-        YamlPropertiesFactoryBean().apply {
-            setResources(FileSystemResource("src/main/resources/application.yml"))
-        }.`object` ?: error("Failed to load demo application.yml")
+    @Test
+    fun `disabling thread stats removes the monitor endpoint and metrics`() {
+        contextRunner.withPropertyValues("THREAD_STATS_ENABLED=false").run { context ->
+            assertTrue(context.getBeansOfType(ThreadStatsMonitor::class.java).isEmpty())
+            assertTrue(context.getBeansOfType(ThreadStatsEndpoint::class.java).isEmpty())
+            assertTrue(context.getBeansOfType(MicrometerThreadStatsRecorder::class.java).isEmpty())
+        }
+    }
 
-    private data class ThreadStatsRule(
-        val category: String,
-        val group: String,
-        val value: String
-    )
+    @Test
+    fun `disabling metrics retains the endpoint and its responses before the first interval`() {
+        contextRunner.withPropertyValues(
+            "THREAD_STATS_METRICS_ENABLED=false",
+            "thread-stats.sampling-interval=1h",
+        ).run { context ->
+            assertEquals(1, context.getBeansOfType(ThreadStatsMonitor::class.java).size)
+            assertTrue(context.getBeansOfType(MicrometerThreadStatsRecorder::class.java).isEmpty())
+            assertTrue(context.getBean(MeterRegistry::class.java).meters.isEmpty())
+
+            val endpoint = context.getBean(ThreadStatsEndpoint::class.java)
+            val text = endpoint.read(emptyArray())
+            assertEquals(200, text.status)
+            assertEquals("Thread stats are not available yet.", text.body?.trim())
+            val json = endpoint.read(arrayOf("json"))
+            assertEquals(200, json.status)
+            assertEquals("""{"available":false}""", json.body)
+        }
+    }
 }

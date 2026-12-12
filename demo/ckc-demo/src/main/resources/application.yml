@@ -22,12 +22,17 @@ ckc:
 
 thread-stats:
   enabled: ${THREAD_STATS_ENABLED:true}
+  native-threads-enabled: true
+  native-default-groups-enabled: false
   process-context-switches-enabled: true
   fallback-category: other
   fallback-group: other
   metrics:
     enabled: ${THREAD_STATS_METRICS_ENABLED:true}
     category-order-prefix-enabled: true
+  cpu-concentration:
+    enabled: true
+    thresholds: ["0.5", "0.9", "0.99"]
   categories:
     - name: business
       groups:
@@ -93,6 +98,16 @@ thread-stats:
         - name: audit
           rules:
             - { type: prefix, value: logback-appender-AUDIT_TCP- }
+    - name: jit
+      groups:
+        - name: native-jit
+          rules:
+            - { origin: native, type: regex, value: '(?is).*(c1 compiler|c2 compiler|compilerthread|jvmci).*' }
+    - name: gc
+      groups:
+        - name: native-gc
+          rules:
+            - { origin: native, type: regex, value: '(?is).*(gc thread|g1 |shenandoah|zworker|zdriver|zdirector|zstat|zmapper|zunmapper).*' }
     - name: other
       groups:
         - name: service-executor
@@ -132,6 +147,15 @@ thread-stats:
             - { type: exact, value: Notification Thread }
             - { type: exact, value: Common-Cleaner }
             - { type: exact, value: DestroyJavaVM }
+        - name: native-vm
+          rules:
+            - { origin: native, type: regex, value: '(?is).*(vm thread|vm periodic).*' }
+        - name: native-service
+          rules:
+            - { origin: native, type: regex, value: '(?is).*(service thread|monitor deflati|notification th|signal dispatch|attach listener|sweeper thread|watcherthread).*' }
+        - name: native-other
+          rules:
+            - { origin: native, type: regex, value: '(?s).*' }
 
 armeria:
   graceful-shutdown-quiet-period-millis: 1000

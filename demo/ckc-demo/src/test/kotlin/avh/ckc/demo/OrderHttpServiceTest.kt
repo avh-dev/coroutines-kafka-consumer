@@ -8,7 +8,10 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.linecorp.armeria.client.WebClient
 import com.linecorp.armeria.common.HttpStatus
 import com.linecorp.armeria.server.Server
-import java.time.Duration
+import com.linecorp.armeria.spring.InternalServices
+import dev.avh.threadstats.core.ThreadStatsMonitor
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.jupiter.api.Test
 import org.mockito.BDDMockito.given
 import org.springframework.boot.actuate.endpoint.web.WebEndpointsSupplier
@@ -25,8 +28,7 @@ import kotlin.test.assertTrue
     properties = [
         "demo.kafka.enabled=false",
         "SERVER_PORT=0",
-        "thread-stats.sampling-interval=10ms",
-        "thread-stats.metrics.category-order-prefix-enabled=true"
+        "thread-stats.sampling-interval=500ms"
     ]
 )
 @AutoConfigureObservability
@@ -37,7 +39,13 @@ class OrderHttpServiceTest {
     private lateinit var server: Server
 
     @Autowired
+    private lateinit var internalServices: InternalServices
+
+    @Autowired
     private lateinit var webEndpointsSupplier: WebEndpointsSupplier
+
+    @Autowired
+    private lateinit var threadStatsMonitor: ThreadStatsMonitor
 
     private val objectMapper = jacksonObjectMapper()
 
@@ -94,7 +102,7 @@ class OrderHttpServiceTest {
         assertTrue(endpointIds.contains("health"))
         assertTrue(endpointIds.contains("prometheus"))
 
-        val client = webClient()
+        val client = actuatorClient()
         assertTrue(client.get("/actuator/health").aggregate().join().status() != HttpStatus.NOT_FOUND)
         val prometheusResponse = client.get("/actuator/prometheus").aggregate().join()
         assertEquals(HttpStatus.OK, prometheusResponse.status())
@@ -102,59 +110,112 @@ class OrderHttpServiceTest {
     }
 
     @Test
-    fun `serves cached grouped interval from thread stats actuator JSON endpoint`() {
-        val endpointIds = webEndpointsSupplier.endpoints.map { it.endpointId.toString() }.toSet()
-        assertTrue(endpointIds.contains("threadstats"))
+    fun `serves the same grouped interval in thread stats reports and Prometheus gauges`() {
+        assertTrue(webEndpointsSupplier.endpoints.any { it.endpointId.toString() == "threadstats" })
 
-        val json = waitForThreadStatsReport()
+        // Stop after the recorder has processed the next report so all requests read the same interval.
+        val recorded = CountDownLatch(1)
+        threadStatsMonitor.addReportListener {
+            threadStatsMonitor.stop()
+            recorded.countDown()
+        }
+        assertTrue(recorded.await(5, TimeUnit.SECONDS), "Thread Stats did not publish an interval")
 
-        assertTrue(json.at("/durationNanos").longValue() > 0L)
-        assertTrue(json.at("/capabilities").isObject)
-        assertTrue(json.at("/groups").isArray)
-        assertTrue(json.at("/groups").size() > 0)
+        val client = actuatorClient()
+        val textResponse = client.get("/actuator/threadstats").aggregate().join()
+        assertEquals(HttpStatus.OK, textResponse.status())
+        assertTrue("Category CPU concentration (threads)" in textResponse.contentUtf8())
 
-        val nativeGroups = json.at("/groups").filter { it.path("name").asText().startsWith("native-") }
-        if (json.at("/capabilities/nativeThreadDiscoveryEnabled").asBoolean()) {
+        val jsonResponse = client.get("/actuator/threadstats/json").aggregate().join()
+        assertEquals(HttpStatus.OK, jsonResponse.status())
+        val json = parseThreadStatsJson(jsonResponse.contentUtf8())
+        assertTrue(json.path("durationNanos").longValue() > 0L)
+        val capabilities = json.path("capabilities")
+        assertTrue(capabilities.isObject)
+        val groups = json.path("groups")
+        assertTrue(groups.isArray && !groups.isEmpty)
+
+        val categories = listOf("business", "kafka", "redis-client", "http-client", "audit", "jit", "gc", "other")
+        val prometheusResponse = client.get("/actuator/prometheus").aggregate().join()
+        assertEquals(HttpStatus.OK, prometheusResponse.status())
+        val metrics = prometheusResponse.contentUtf8().lines()
+        val thresholds = setOf("0.5", "0.9", "0.99")
+        val nativeGroups = groups.filter { it.path("name").asText().startsWith("native-") }
+        if (capabilities.path("nativeThreadDiscoveryEnabled").asBoolean()) {
             assertTrue(nativeGroups.isNotEmpty())
         }
-        for (group in nativeGroups) {
-            val expected = if (group.path("name").asText() == "native-jit") "jit" else "other"
-            assertEquals(expected, group.path("category").asText())
+        if (nativeGroups.none { it.path("name").asText() == "native-gc" }) {
+            // A previously registered gauge remains at zero when the group disappears.
+            val gcSamples = metrics.filter { it.startsWith("thread_stats_threads{") && "group=\"native-gc\"" in it }
+            for (sample in gcSamples) {
+                assertEquals(0.0, sample.substringAfter("} ").toDouble(), sample)
+            }
+        }
+        for (group in groups) {
+            val name = group.path("name").asText()
+            val category = group.path("category").asText()
+            when (name) {
+                "native-jit" -> assertEquals("jit", category)
+                "native-gc" -> assertEquals("gc", category)
+                "native-vm", "native-service", "native-other" -> assertEquals("other", category)
+            }
+            assertTrue(category in categories, category)
+            val tags = mapOf("category" to "${categories.indexOf(category) + 1}. $category", "group" to name)
+            assertEquals(
+                group.path("threadCount").doubleValue(),
+                metricValue(metrics, "thread_stats_threads", tags),
+            )
+            val groupConcentration = group.path("cpuConcentration")
+            assertEquals(thresholds, groupConcentration.fieldNames().asSequence().toSet(), name)
+            for (threshold in thresholds) {
+                assertEquals(
+                    groupConcentration.path(threshold).asDouble(Double.NaN),
+                    metricValue(metrics, "thread_stats_group_cpu_concentration_threads", tags + ("threshold" to threshold)),
+                )
+            }
         }
 
-        val response = webClient().get("/actuator/prometheus").aggregate().join()
-        assertEquals(HttpStatus.OK, response.status())
-        val nativeMeters = response.contentUtf8().lineSequence()
-            .filter { it.startsWith("thread_stats_threads{") && "group=\"native-" in it }
-            .toList()
-        if (nativeGroups.isNotEmpty()) assertTrue(nativeMeters.isNotEmpty())
-        for (meter in nativeMeters) {
-            val category = if ("group=\"native-jit\"" in meter) "jit" else "other"
-            assertTrue(Regex("""category="\d+\. $category"""").containsMatchIn(meter), meter)
+        val categoryConcentration = json.path("categoryCpuConcentration")
+        assertEquals(groups.map { it.path("category").asText() }.toSet(), categoryConcentration.fieldNames().asSequence().toSet())
+        for ((category, readings) in categoryConcentration.properties()) {
+            assertEquals(thresholds, readings.fieldNames().asSequence().toSet(), category)
+            for (threshold in thresholds) {
+                val tags = mapOf("category" to "${categories.indexOf(category) + 1}. $category", "threshold" to threshold)
+                assertEquals(
+                    readings.path(threshold).asDouble(Double.NaN),
+                    metricValue(metrics, "thread_stats_category_cpu_concentration_threads", tags),
+                )
+            }
+        }
+
+        assertTrue(metrics.any { it.startsWith("thread_stats_cpu_usage_ratio{") })
+        assertTrue(metrics.any { it.startsWith("thread_stats_cpu_seconds_total{") })
+        assertTrue(metrics.any { it.startsWith("thread_stats_allocated_bytes_total{") })
+        assertTrue(metrics.any { it.startsWith("thread_stats_thread_state_threads{") })
+        if (json.at("/contextSwitches/voluntary").isIntegralNumber) {
+            assertTrue(metrics.any { it.startsWith("thread_stats_context_switches_total{") && "type=\"voluntary\"" in it })
+        }
+        if (json.at("/contextSwitches/involuntary").isIntegralNumber) {
+            assertTrue(metrics.any { it.startsWith("thread_stats_context_switches_total{") && "type=\"involuntary\"" in it })
         }
     }
 
     private fun webClient(): WebClient =
         WebClient.of("http://127.0.0.1:${server.activeLocalPort()}")
 
-    private fun waitForThreadStatsReport(): JsonNode {
-        val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
-        var lastResponse = ""
+    private fun actuatorClient(): WebClient {
+        val port = requireNotNull(internalServices.internalServicePort()).port
+        return WebClient.builder("http://127.0.0.1:$port").followRedirects().build()
+    }
 
-        while (System.nanoTime() < deadline) {
-            val response = webClient().get("/actuator/threadstats/json").aggregate().join()
-            assertEquals(HttpStatus.OK, response.status())
-
-            lastResponse = response.contentUtf8()
-            val json = parseThreadStatsJson(lastResponse)
-            if (json.at("/groups").isArray) {
-                return json
-            }
-
-            Thread.sleep(25)
+    private fun metricValue(metrics: List<String>, name: String, labels: Map<String, String>): Double {
+        val labelPattern = Regex("""(\w+)="([^"]*)"""")
+        val samples = metrics.filter { line ->
+            line.startsWith("$name{") &&
+                labelPattern.findAll(line.substringBefore('}')).associate { it.groupValues[1] to it.groupValues[2] } == labels
         }
-
-        throw AssertionError("Thread Stats cached interval did not become available. Last response: $lastResponse")
+        assertEquals(1, samples.size, "$name $labels")
+        return samples.single().substringAfter("} ").toDouble()
     }
 
     private fun parseThreadStatsJson(response: String): JsonNode {

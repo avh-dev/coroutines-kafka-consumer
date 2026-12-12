@@ -1,0 +1,84 @@
+thread-stats:
+  fallback-category: other
+  fallback-group: other
+  categories:
+    - name: thread-stats
+      groups:
+        - name: thread-stats-agent
+          rules:
+            - type: regex
+              value: 'thread-stats-.*'
+    - name: jvm
+      groups:
+        - name: jvm-system
+          rules:
+            - type: regex
+              value: '(main|Reference Handler|Finalizer|Signal Dispatcher|Common-Cleaner|Notification Thread|RMI TCP Accept-.*|SensorExpiryThread|idle-timeout-task)'
+    - name: kafka
+      groups:
+        - name: kafka-request
+          rules:
+            - type: regex
+              value: '.*kafka-request-handler.*'
+        - name: kafka-network
+          rules:
+            - type: regex
+              value: '.*kafka-network-thread.*'
+        - name: kafka-acceptor
+          rules:
+            - type: regex
+              value: '.*kafka-socket-acceptor.*'
+        - name: kafka-raft
+          rules:
+            - type: regex
+              value: '.*raft.*'
+        - name: kafka-coordinator
+          rules:
+            - type: regex
+              value: '.*[Cc]oordinator.*'
+        - name: kafka-controller
+          rules:
+            - type: regex
+              value: '.*[Cc]ontroller.*'
+        - name: kafka-scheduler
+          rules:
+            - type: regex
+              value: '.*[Ss]cheduler.*'
+        - name: kafka-log
+          rules:
+            - type: regex
+              value: '.*[Ll]og.*'
+        - name: kafka-reaper
+          rules:
+            - type: regex
+              value: '.*([Rr]eaper|ThrottledChannelReaper).*'
+        - name: kafka-transaction
+          rules:
+            - type: regex
+              value: '.*(Txn|Transaction|transaction).*'
+        - name: kafka-metadata
+          rules:
+            - type: regex
+              value: '.*(metadata|snapshot|directory-assignments|alter-partition).*'
+        - name: kafka-lifecycle
+          rules:
+            - type: regex
+              value: '.*lifecycle.*'
+        - name: kafka-metrics
+          rules:
+            - type: regex
+              value: '.*metrics.*'
+        - name: kafka-persister
+          rules:
+            - type: regex
+              value: '.*[Pp]ersister.*'
+        - name: kafka-fetch
+          rules:
+            - type: regex
+              value: '.*[Ff]etch.*'
+    - name: http
+      groups:
+        - name: jdk-http-server
+          rules:
+            - type: exact
+              value: 'HTTP-Dispatcher'
