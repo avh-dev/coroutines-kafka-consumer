@@ -637,6 +637,7 @@
 | [INFRA-418](#infra-418) | Enable library warm-up DEBUG logs for experiment diagnostics. | DONE |
 | [INFRA-419](#infra-419) | Upgrade Thread Stats and collect warm-up Kafka broker thread metrics. | DONE |
 | [INFRA-420](#infra-420) | Pin Kafka brokers to G1 and configure Thread Stats 0.5.0. | DONE |
+| [INFRA-421](#infra-421) | Unify Grafana Thread Stats panels for application and Kafka JVMs. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -7999,3 +8000,16 @@ Verified G1, JSON snapshots, and Prometheus labels at one CPU on an isolated sin
 Passed the warm-up image lifecycle test at one CPU, including the GC log, both context switch types, the three concentration thresholds, and data retention across restart. The packaged agent checksum matched the staged 0.5.0 jar.
 Preserve non-selector GC options and collect JSON before scraping Prometheus in the lifecycle test.
 Installed lab rollout, the smoke experiment, and AWS runtime evidence verification remain pending.
+
+<a id="infra-421"></a>
+### INFRA-421 - Unify Grafana Thread Stats panels
+
+_Date: 2026-12-12_
+
+Generate a common set of Thread Stats panels for application, main Kafka, and warm-up Kafka JVMs.
+Keep CPU concentration per JVM with a shared threshold selector. Preserve unavailable concentration readings in Prometheus evidence and keep the main Kafka row local to internal-lab.
+Passed 52 result bundle tests, 295 internal-lab tests, and 108 AWS tests.
+Restored synthetic data into Prometheus and evaluated 756 panel queries across grouping modes, instance selections, and thresholds. Checked weighted averages, zero counts, and unavailable readings.
+Visually verified category colors, group legends, and a single blocked thread in Grafana 11.6.
+Verified the AWS 15-second concentration window with VictoriaMetrics 1.102.1 remote write, category-first broker ordering with Prometheus, and exclusion of Grafana variables from metric export.
+Installed lab rollout, smoke, and AWS runtime checks remain pending.

@@ -17,9 +17,11 @@ from dashboard import (
     materialize_environment_dashboard,
     metric_names_from_dashboard,
     patch_dashboard,
+    referenced_metric_names,
 )
 from prepare import has_parallel_consumer_target, prepare
 from presentation import experiment_panel
+from thread_stats_dashboard import PANEL_SPECS, SOURCES, STACKED_PANELS, generate
 
 
 class DashboardTest(unittest.TestCase):
@@ -222,11 +224,14 @@ class DashboardTest(unittest.TestCase):
         variables = dashboard["templating"]["list"]
 
         self.assertEqual(
-            ["pod", "pod_grouping", "duration_percentile", "event_type_grouping"],
+            ["pod", "pod_grouping", "duration_percentile", "event_type_grouping",
+             "cpu_concentration_threshold", "warmup_thread_stats_pod",
+             "kafka_thread_stats_broker", "kafka_thread_stats_grouping"],
             [variable["name"] for variable in variables],
         )
         self.assertEqual(
-            ["Application pods", "Pod grouping", "Duration statistic", "Event types"],
+            ["Application pods", "Pod grouping", "Duration statistic", "Event types",
+             "CPU concentration threshold", "Warm-up Kafka pods", "Kafka brokers", "Kafka broker grouping"],
             [variable["label"] for variable in variables],
         )
         self.assertTrue(all(variable.get("description") for variable in variables))
@@ -262,14 +267,12 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("sum by (${pod_grouping})", cpu[0]["expr"])
         self.assertNotIn("warmup", cpu[0]["expr"])
         warmup = next(panel for panel in dashboard["panels"] if panel["title"] == "Warmup Kafka")
-        self.assertEqual(9, len(warmup["panels"]))
+        self.assertEqual(6, len(warmup["panels"]))
         warmup_thread_metrics = [
             target["expr"] for panel in warmup["panels"] for target in panel["targets"]
             if 'job="ckc-warmup-kafka-thread-stats"' in target["expr"]
         ]
-        self.assertEqual(3, len(warmup_thread_metrics))
-        for metric in ("thread_stats_cpu_usage_ratio", "thread_stats_allocated_bytes_total", "thread_stats_threads"):
-            self.assertTrue(any(metric in expression for expression in warmup_thread_metrics), metric)
+        self.assertEqual([], warmup_thread_metrics)
         self.assertNotIn("Application CPU — Container vs Thread Stats by Pod", panels)
         comparison = panels["Application CPU and Autoscaling"]
         targets = {target["refId"]: target["expr"] for target in comparison["targets"]}
@@ -522,7 +525,9 @@ class DashboardTest(unittest.TestCase):
             ]
 
         full_width = [panel["title"] for panel in collect(dashboard["panels"]) if panel.get("gridPos", {}).get("w") == 24]
-        self.assertEqual([], full_width)
+        self.assertCountEqual(
+            ["Sampling Errors", "Kafka Sampling Errors", "Warmup Kafka Sampling Errors"], full_width,
+        )
 
     def test_parallel_consumer_state_and_partition_progress_are_readable(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
@@ -590,7 +595,7 @@ class DashboardTest(unittest.TestCase):
             self.assertNotIn("group=~", target["expr"])
             self.assertNotIn("group!~", target["expr"])
             self.assertEqual(
-                "{{category}} {{pod_legend}}",
+                "{{series_legend}}",
                 target["legendFormat"],
             )
             self.assertEqual("A", target["refId"])
@@ -600,8 +605,8 @@ class DashboardTest(unittest.TestCase):
         dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
         row = next(panel for panel in dashboard["panels"] if panel.get("id") == 94)
 
-        self.assertIn("JIT compiler threads appear under jit", row["description"])
-        self.assertIn("other category includes warm-up service executors", row["description"])
+        self.assertIn("JIT compiler and GC threads have separate categories", row["description"])
+        self.assertIn("Other includes service executors", row["description"])
         self.assertIn("remaining native JVM threads", row["description"])
 
     def test_thread_stats_context_switch_panels_are_split_smooth_and_stacked(self) -> None:
@@ -619,7 +624,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual({119, 120}, set(panels))
         expectations = {
             119: ("Voluntary Context Switches by Category", "voluntary"),
-            120: ("Non-voluntary Context Switches by Category", "involuntary"),
+            120: ("Involuntary Context Switches by Category", "involuntary"),
         }
         for panel_id, (title, switch_type) in expectations.items():
             panel = panels[panel_id]
@@ -632,7 +637,7 @@ class DashboardTest(unittest.TestCase):
             self.assertIn(f'type="{switch_type}"', target["expr"])
             self.assertIn("sum by (category, ${pod_grouping})", target["expr"])
             self.assertIn('pod=~"$pod"', target["expr"])
-            self.assertEqual("{{category}} {{pod_legend}}", target["legendFormat"])
+            self.assertEqual("{{series_legend}}", target["legendFormat"])
 
     def test_thread_stats_detail_panels_preserve_category_and_group(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
@@ -641,23 +646,112 @@ class DashboardTest(unittest.TestCase):
 
         def collect(items: list[dict]) -> None:
             for panel in items:
-                if panel.get("id") in set(range(89, 94)) | set(range(96, 101)):
+                if panel.get("id") in {89, 90, 91, 92, 96, 97, 98, 99, 180, 181, 182}:
                     targets.extend(panel.get("targets", []))
                 collect(panel.get("panels", []))
 
         collect(dashboard["panels"])
-        self.assertEqual(10, len(targets))
+        self.assertEqual(11, len(targets))
         for target in targets:
             self.assertIn(
                 'label_replace(',
                 target["expr"],
             )
             self.assertIn(
-                '"category", "$1", "category", "^[0-9]+\\\\. (.+)$"',
+                '"category_legend", "$1", "category", "^[0-9]+\\\\. (.+)$"',
                 target["expr"],
             )
             self.assertIn("group", target["expr"])
-            self.assertIn("{{category}} / {{group}}", target["legendFormat"])
+            self.assertIn('"series_legend", " / ", "category_legend", "group"', target["expr"])
+            self.assertEqual("{{series_legend}}", target["legendFormat"])
+
+    def test_generated_thread_stats_contract(self) -> None:
+        source_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
+        dashboard = load_json(source_path)
+        self.assertEqual(dashboard, generate(dashboard))
+        all_panels = [child for panel in dashboard["panels"] for child in (panel, *panel.get("panels", []))]
+        self.assertEqual(len(all_panels), len({panel["id"] for panel in all_panels}))
+        self.assertEqual(len(all_panels), len({panel["title"] for panel in all_panels}))
+        for source in SOURCES:
+            row = next(panel for panel in dashboard["panels"] if panel["id"] == source.row_id)
+            self.assertEqual(21, len(row["panels"]))
+            occupied = set()
+            for index, (panel, (title, unit, _)) in enumerate(zip(row["panels"], PANEL_SPECS, strict=True)):
+                self.assertEqual(source.prefix + title, panel["title"])
+                defaults = panel["fieldConfig"]["defaults"]
+                self.assertEqual(unit, defaults["unit"])
+                self.assertEqual("normal" if index in STACKED_PANELS else "none",
+                                 defaults["custom"]["stacking"]["mode"])
+                self.assertFalse(defaults["custom"]["spanNulls"])
+                expression = panel["targets"][0]["expr"]
+                self.assertIn(f'job="{source.job}"', expression)
+                self.assertIn(f'{source.instance}=~"{source.selector}"', expression)
+                if 14 <= index <= 15:
+                    self.assertIn('threshold="$cpu_concentration_threshold"', expression)
+                    self.assertNotIn("sum by", expression)
+                    self.assertNotIn("rate(", expression)
+                    self.assertNotIn(source.grouping, expression)
+                    self.assertNotIn("last_over_time", expression)
+                if source.instance == "broker_id" and index != 20:
+                    self.assertIn('"a_category_order", "", "category"', expression)
+                    self.assertIn('"a_category_order", "~other", "category"', expression)
+                if 12 <= index <= 13:
+                    self.assertEqual(2, expression.count(source.grouping))
+                    self.assertIn("> 0)", expression)
+                if 16 <= index <= 19:
+                    self.assertIn(f'state="{("runnable", "blocked", "waiting", "timed_waiting")[index - 16]}"', expression)
+                if index != 20:
+                    self.assertEqual(row["panels"][0]["fieldConfig"]["overrides"], panel["fieldConfig"]["overrides"])
+                grid = panel["gridPos"]
+                cells = {(x, y) for x in range(grid["x"], grid["x"] + grid["w"])
+                         for y in range(grid["y"], grid["y"] + grid["h"])}
+                self.assertTrue(cells.isdisjoint(occupied), panel["title"])
+                occupied.update(cells)
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "aws.json"
+            materialize_environment_dashboard(source_path, target, environment="aws", kafka_mode="msk")
+            once = load_json(target)
+            materialize_environment_dashboard(target, target, environment="aws", kafka_mode="msk")
+            self.assertEqual(once, load_json(target))
+            self.assertFalse(any(panel["id"] == 95 for panel in once["panels"]))
+            self.assertTrue({94, 260} <= {panel["id"] for panel in once["panels"]})
+            variables = {variable["name"]: variable for variable in once["templating"]["list"]}
+            self.assertNotIn("kafka_thread_stats_broker", variables)
+            self.assertIn('namespace="ckc-app"', variables["pod"]["definition"])
+            threshold = variables["cpu_concentration_threshold"]
+            self.assertEqual("0.9", threshold["current"]["value"])
+            self.assertEqual({"0.5", "0.9", "0.99"}, {choice["value"] for choice in threshold["options"]})
+            alloy = (source_path.parents[3] / "aws/runner-assets/bin/create-lab.sh").read_text()
+            aws_rows = {row["id"]: row for row in once["panels"]}
+            for row_id, scrape_job in ((94, "ckc_demo"), (260, "warmup_kafka_thread_stats")):
+                scrape = re.search(rf'prometheus\.scrape "{scrape_job}" \{{([^}}]+)}}', alloy)
+                interval = re.search(r'scrape_interval\s*=\s*"([^"]+)"', scrape[1])[1]
+                self.assertEqual("15s", interval)
+                panels = aws_rows[row_id]["panels"]
+                for index in (14, 15):
+                    expression = panels[index]["targets"][0]["expr"]
+                    self.assertRegex(
+                        expression,
+                        rf"last_over_time\(thread_stats_(?:group|category)_cpu_concentration_threads"
+                        rf"\{{[^}}]+}}\[{interval}]\)",
+                    )
+                self.assertNotIn("last_over_time", panels[0]["targets"][0]["expr"])
+
+    def test_metric_export_ignores_grafana_interpolation(self) -> None:
+        self.assertEqual(
+            {"thread_stats_threads", "kafka_consumer_records_total"},
+            referenced_metric_names(
+                'sum by (${kafka_thread_stats_grouping:raw}) '
+                '(thread_stats_threads{broker_id=~"$kafka_thread_stats_broker"}) + kafka_consumer_records_total'
+            ),
+        )
+        dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards"
+        metrics = metric_names_from_dashboard(dashboard_path)
+        self.assertNotIn("kafka_thread_stats_broker", metrics)
+        self.assertNotIn("kafka_thread_stats_grouping", metrics)
+        self.assertIn("thread_stats_group_cpu_concentration_threads", metrics)
+        self.assertIn("thread_stats_category_cpu_concentration_threads", metrics)
 
     def test_patches_time_summary_environment_and_capabilities(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
