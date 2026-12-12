@@ -3,7 +3,7 @@ name: ckc-thread-stats-autoscaling-10k-local
 description: >-
   Compare HPA with KEDA, which scales on CPU usage excluding native JIT
   compilation, calculated from metrics provided by Thread Stats. Both CKC
-  targets run the same one-hour 10k/s normal-ramp profile on deliberately small
+  targets run the same one-hour 8k/s normal-ramp profile on deliberately small
   400m pods, so JVM compilation can expose cascading scale-out behaviour.
 workload:
   stubs:
@@ -21,7 +21,7 @@ workload:
     shards: 1
     workers: 100
     dispatcher_threads: 2
-    base_tps: 10000
+    base_tps: 8000
     producer_capacity_tps: {order: 10000, batch: 10000, telemetry: 10000}
     # Normal-distribution shoulders, split at the peak by a ten-minute plateau.
     load_profile: 0 -> (5m, normal-ramp-1) -> 1 -> (5m, normal-ramp-2) -> 6 -> (5m, normal-ramp-3) -> 28 -> (5m, normal-ramp-4) -> 73 -> (5m, normal-ramp-5) -> 100 -> (10m, steady) -> 100 -> (5m, normal-cool-down-1) -> 73 -> (5m, normal-cool-down-2) -> 28 -> (5m, normal-cool-down-3) -> 6 -> (5m, normal-cool-down-4) -> 1 -> (5m, normal-cool-down-5) -> 0
