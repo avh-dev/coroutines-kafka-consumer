@@ -85,7 +85,8 @@ services:
     volumes:
       - ${LAB_ROOT}/state/kafka-tls:/etc/kafka/secrets:ro
       - ${LAB_ROOT}/thread-stats/thread-stats-agent.jar:/opt/thread-stats/thread-stats-agent.jar:ro
-      - ${LAB_ROOT}/docker/compose/thread-stats-kafka-agent.properties:/opt/thread-stats/kafka-agent.properties:ro
+      - ${LAB_ROOT}/thread-stats/kafka-agent.properties:/opt/thread-stats/kafka-agent.properties:ro
+      - ${LAB_ROOT}/thread-stats/kafka-groups.yaml:/opt/thread-stats/kafka-groups.yaml:ro
     networks:
       default:
         aliases:
@@ -151,7 +152,8 @@ services:
       - ${LAB_ROOT}/state/kafka-tls:/etc/kafka/secrets:ro
       - apache-kafka-1-data:/var/lib/kafka/data
       - ${LAB_ROOT}/thread-stats/thread-stats-agent.jar:/opt/thread-stats/thread-stats-agent.jar:ro
-      - ${LAB_ROOT}/docker/compose/thread-stats-kafka-agent.properties:/opt/thread-stats/kafka-agent.properties:ro
+      - ${LAB_ROOT}/thread-stats/kafka-agent.properties:/opt/thread-stats/kafka-agent.properties:ro
+      - ${LAB_ROOT}/thread-stats/kafka-groups.yaml:/opt/thread-stats/kafka-groups.yaml:ro
     networks:
       default:
         aliases:
@@ -188,7 +190,8 @@ services:
       - ${LAB_ROOT}/state/kafka-tls:/etc/kafka/secrets:ro
       - apache-kafka-2-data:/var/lib/kafka/data
       - ${LAB_ROOT}/thread-stats/thread-stats-agent.jar:/opt/thread-stats/thread-stats-agent.jar:ro
-      - ${LAB_ROOT}/docker/compose/thread-stats-kafka-agent.properties:/opt/thread-stats/kafka-agent.properties:ro
+      - ${LAB_ROOT}/thread-stats/kafka-agent.properties:/opt/thread-stats/kafka-agent.properties:ro
+      - ${LAB_ROOT}/thread-stats/kafka-groups.yaml:/opt/thread-stats/kafka-groups.yaml:ro
     deploy:
       resources:
         limits:
@@ -217,7 +220,8 @@ services:
       - ${LAB_ROOT}/state/kafka-tls:/etc/kafka/secrets:ro
       - apache-kafka-3-data:/var/lib/kafka/data
       - ${LAB_ROOT}/thread-stats/thread-stats-agent.jar:/opt/thread-stats/thread-stats-agent.jar:ro
-      - ${LAB_ROOT}/docker/compose/thread-stats-kafka-agent.properties:/opt/thread-stats/kafka-agent.properties:ro
+      - ${LAB_ROOT}/thread-stats/kafka-agent.properties:/opt/thread-stats/kafka-agent.properties:ro
+      - ${LAB_ROOT}/thread-stats/kafka-groups.yaml:/opt/thread-stats/kafka-groups.yaml:ro
     deploy:
       resources:
         limits:

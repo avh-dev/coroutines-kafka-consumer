@@ -2112,6 +2112,45 @@
           ],
           "title": "Broker Container Restarts",
           "type": "timeseries"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {"defaults": {"min": 0, "unit": "percentunit"}, "overrides": []},
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 39},
+          "id": 180,
+          "description": "CPU used by each thread group on each warm-up broker pod. One fully used core is 100%.",
+          "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
+          "targets": [
+            {"expr": "sum by (pod, category, group) (thread_stats_cpu_usage_ratio{job=\"ckc-warmup-kafka-thread-stats\"})", "legendFormat": "{{pod}} · {{category}} / {{group}}", "refId": "A"}
+          ],
+          "title": "Broker Thread CPU by Group",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {"defaults": {"min": 0, "unit": "Bps"}, "overrides": []},
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 39},
+          "id": 181,
+          "description": "Bytes allocated per second by each thread group on each warm-up broker pod.",
+          "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
+          "targets": [
+            {"expr": "sum by (pod, category, group) (rate(thread_stats_allocated_bytes_total{job=\"ckc-warmup-kafka-thread-stats\"}[$__rate_interval]))", "legendFormat": "{{pod}} · {{category}} / {{group}}", "refId": "A"}
+          ],
+          "title": "Broker Thread Allocation Rate by Group",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {"defaults": {"min": 0, "unit": "short"}, "overrides": []},
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 47},
+          "id": 182,
+          "description": "Threads in each group present at both ends of the sampling interval.",
+          "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
+          "targets": [
+            {"expr": "sum by (pod, category, group) (thread_stats_threads{job=\"ckc-warmup-kafka-thread-stats\"})", "legendFormat": "{{pod}} · {{category}} / {{group}}", "refId": "A"}
+          ],
+          "title": "Broker Thread Count by Group",
+          "type": "timeseries"
         }
       ],
       "title": "Warmup Kafka",

@@ -31,7 +31,7 @@ set -- \
   :ckc-demo-stubs:installDist \
   :ckc-demo-load-test:installDist
 if [ "${BUILD_WARMUP}" = true ]; then
-  set -- "$@" :ckc-warmup:stageWarmupBrokerCli
+  set -- "$@" :ckc-warmup:stageWarmupBrokerCli :stageThreadStatsAgent
 fi
 ./gradlew "$@"
 
@@ -60,6 +60,8 @@ if [ "${BUILD_WARMUP}" = true ]; then
   cp -R demo/infra/shared/warmup-kafka/. "${warmup_context}/"
   mkdir -p "${warmup_context}/cli"
   cp -R ckc-warmup/build/warmup-broker-cli/. "${warmup_context}/cli/"
+  thread_stats_version="$(sed -n 's/^threadStatsVersion=//p' gradle.properties)"
+  cp "build/internal-lab/thread-stats-agent/${thread_stats_version}/thread-stats-agent.jar" "${warmup_context}/"
   docker buildx build --platform linux/arm64 --push -t "${WARMUP_KAFKA_IMAGE}" "${warmup_context}"
   printf 'Pushed %s\n' "${WARMUP_KAFKA_IMAGE}"
 fi

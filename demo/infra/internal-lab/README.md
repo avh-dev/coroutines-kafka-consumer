@@ -302,10 +302,10 @@ Environment evidence records the image, base version, placement, resources, conf
 current topic metadata, and ready/available replicas. Broker and bootstrap diagnostics are
 available in the normal pod log evidence.
 
-Before a lab qualification, validate the image locally:
+Before a lab qualification, build the image using the
+[warm-up Kafka build instructions](../shared/warmup-kafka/README.md) and validate it locally:
 
 ```bash
-docker build -t ckc-perf/warmup-kafka:latest demo/infra/shared/warmup-kafka
 demo/infra/shared/warmup-kafka/tests/container-lifecycle-test.sh \
   ckc-perf/warmup-kafka:latest
 ```

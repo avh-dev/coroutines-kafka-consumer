@@ -33,6 +33,10 @@ class RegistryImagesTest(unittest.TestCase):
         cli = self.repo / "ckc-warmup/build/warmup-broker-cli"
         cli.parent.mkdir(parents=True)
         cli.write_text("warmup\n")
+        (self.repo / "gradle.properties").write_text("threadStatsVersion=0.3.0\n")
+        agent = self.repo / "build/internal-lab/thread-stats-agent/0.3.0/thread-stats-agent.jar"
+        agent.parent.mkdir(parents=True)
+        agent.write_bytes(b"thread stats agent")
         (self.repo / "smoke.yaml").write_text("name: smoke\n")
         (self.repo / ".gitignore").write_text("build/\n")
         self.commit("First build")

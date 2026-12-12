@@ -24,7 +24,7 @@ SERVICES = {
     "demo-stubs": ("demo/ckc-demo-stubs", ("build/install/ckc-demo-stubs",), "STUBS"),
     "load-test": ("demo/ckc-demo-load-test", ("build/install/ckc-demo-load-test",), "LOAD_TEST"),
     "kafka-network-exporter": ("demo/kafka-network-exporter", ("exporter.py",), "KAFKA_NETWORK_EXPORTER"),
-    "warmup-kafka": ("demo/infra/shared/warmup-kafka", ("src", "scripts"), "WARMUP_KAFKA"),
+    "warmup-kafka": ("demo/infra/shared/warmup-kafka", ("src", "scripts", "thread-stats"), "WARMUP_KAFKA"),
 }
 REGISTRY_CONTAINER = "ckc-internal-registry"
 REGISTRY_IMAGE = "registry:2.8.3"
@@ -180,6 +180,13 @@ def context_inputs(repo: Path, service: str) -> tuple[Path, dict[str, Path]]:
     inputs = {name: root / name for name in files}
     if service == "warmup-kafka":
         inputs["cli"] = repo / "ckc-warmup/build/warmup-broker-cli"
+        version = next(
+            line.split("=", 1)[1] for line in (repo / "gradle.properties").read_text().splitlines()
+            if line.startswith("threadStatsVersion=")
+        )
+        inputs["thread-stats-agent.jar"] = (
+            repo / "build/internal-lab/thread-stats-agent" / version / "thread-stats-agent.jar"
+        )
     return root / "Dockerfile", inputs
 
 

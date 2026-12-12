@@ -6,10 +6,12 @@ protocol-v6 traffic warm-up; the application still owns no topic-creation
 privileges.
 
 ```bash
-./gradlew :ckc-warmup:stageWarmupBrokerCli
+./gradlew :ckc-warmup:stageWarmupBrokerCli :stageThreadStatsAgent
 warmup_image_context=$(mktemp -d)
 cp -a demo/infra/shared/warmup-kafka/. "${warmup_image_context}/"
 cp -a ckc-warmup/build/warmup-broker-cli "${warmup_image_context}/cli"
+thread_stats_version=$(sed -n 's/^threadStatsVersion=//p' gradle.properties)
+cp "build/internal-lab/thread-stats-agent/${thread_stats_version}/thread-stats-agent.jar" "${warmup_image_context}/"
 docker build -t ckc-perf/warmup-kafka:latest "${warmup_image_context}"
 docker run --rm --name ckc-warmup-kafka -p 29092:9092 \
   -e KAFKA_BOOTSTRAP_TOPICS='ckc.traffic-warmup.v6.control, ckc.traffic-warmup.v6.order.events,ckc.traffic-warmup.v6.batch.events,ckc.traffic-warmup.v6.cauldron.events' \
@@ -24,6 +26,9 @@ docker run --rm --name ckc-warmup-kafka -p 29092:9092 \
   -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
   ckc-perf/warmup-kafka:latest
 ```
+
+The broker exposes Thread Stats at `/prometheus` on port `9404`. Both lab
+environments discover this port on the warm-up broker pod.
 
 `KAFKA_BOOTSTRAP_TOPICS` is required. Bootstrap trims whitespace, removes
 duplicates, creates only missing topics with one partition and replication factor

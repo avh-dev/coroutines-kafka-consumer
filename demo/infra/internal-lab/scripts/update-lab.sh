@@ -102,6 +102,7 @@ base_deploy_fingerprint() {
   {
     "${fingerprint_function}" "base-deploy" \
       demo/infra/internal-lab/assets/compose \
+      demo/infra/shared/warmup-kafka/thread-stats \
       demo/infra/internal-lab/assets/grafana \
       demo/infra/internal-lab/assets/k8s \
       demo/infra/internal-lab/assets/libexec/deploy-base.sh \
@@ -464,6 +465,7 @@ REMOTE_PROBE="$(controller "
   if test -f '${LAB_ROOT}/state/fingerprints/update.fingerprint'; then tr -d '\\n' < '${LAB_ROOT}/state/fingerprints/update.fingerprint'; fi
   printf '|'
   if test -x '${LAB_ROOT}/bin/run-experiment.sh' && test -f '${LAB_ROOT}/thread-stats/thread-stats-agent.jar' &&
+     test -f '${LAB_ROOT}/thread-stats/kafka-agent.properties' && test -f '${LAB_ROOT}/thread-stats/kafka-groups.yaml' &&
      { test '${CKC_CHECKOUT_LAB:-0}' != 1 ||
        { test -x '${LAB_ROOT}/state/experiment/experiment-service.py' &&
          test -f '${LAB_ROOT}/state/experiment/checkout_git.py' &&
@@ -657,7 +659,8 @@ if [[ "${FORCE_REBUILD}" -eq 1 ]] ||
   RUNTIME_TEST_ASSETS_CHANGED=1
 fi
 if [[ "${FORCE_REBUILD}" -eq 1 || "${REMOTE_REDIS_ADDRESS}" != "${LAB_REDIS_ADDRESS}" ]] ||
-  ! remote_fingerprint_matches "base-deploy" "${BASE_DEPLOY_FINGERPRINT}"; then
+  ! remote_fingerprint_matches "base-deploy" "${BASE_DEPLOY_FINGERPRINT}" ||
+  ! remote_paths_exist "${LAB_ROOT}/thread-stats/kafka-agent.properties" "${LAB_ROOT}/thread-stats/kafka-groups.yaml"; then
   BASE_DEPLOY_CHANGED=1
 fi
 
@@ -685,6 +688,7 @@ if [[ "${#GRADLE_TASKS[@]}" -gt 0 ]]; then
 fi
 if [[ "${WARMUP_KAFKA_IMAGE_CHANGED}" -eq 1 ]]; then
   sync_path "${REPO_ROOT}/ckc-warmup/build/warmup-broker-cli" "${LAB_ROOT}/docker/build/warmup-kafka/cli"
+  sync_file "${THREAD_STATS_AGENT_JAR_PATH}" "${LAB_ROOT}/docker/build/warmup-kafka/thread-stats-agent.jar"
 fi
 
 if [[ "${ASSETS_SYNC_CHANGED}" -eq 1 ]] || [[ "${CKC_CHECKOUT_LAB:-0}" == 1 && ! -L "${LAB_ROOT}/bin" ]]; then
@@ -711,6 +715,12 @@ if [[ "${LOAD_TEST_IMAGE_CHANGED}" -eq 1 ]]; then
   sync_file "${REPO_ROOT}/demo/ckc-demo-load-test/Dockerfile" "${LAB_ROOT}/docker/build/load-test/Dockerfile"
   sync_path "${REPO_ROOT}/demo/ckc-demo-load-test/build/install/ckc-demo-load-test" "${LAB_ROOT}/docker/build/load-test/build/install/ckc-demo-load-test"
 fi
+if [[ "${BASE_DEPLOY_CHANGED}" -eq 1 ]]; then
+  for config in kafka-agent.properties kafka-groups.yaml; do
+    sync_file "${REPO_ROOT}/demo/infra/shared/warmup-kafka/thread-stats/${config}" "${LAB_ROOT}/thread-stats/${config}"
+  done
+fi
+
 if [[ "${THREAD_STATS_AGENT_CHANGED}" -eq 1 ]]; then
   sync_file "${THREAD_STATS_AGENT_JAR_PATH}" "${LAB_ROOT}/thread-stats/thread-stats-agent.jar"
   record_remote_fingerprint "thread-stats-agent" "${THREAD_STATS_AGENT_FINGERPRINT}"

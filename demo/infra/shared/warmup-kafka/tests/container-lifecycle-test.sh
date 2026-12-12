@@ -73,6 +73,20 @@ wait_for_log() {
 
 start_broker "${topics}"
 wait_ready
+wait_for_log 'Thread Stats agent loaded grouping rules'
+metrics_deadline=$((SECONDS + 45))
+until metrics="$(docker exec "${container}" timeout 3 bash -c '
+  exec 3<>/dev/tcp/127.0.0.1/9404
+  printf "GET /prometheus HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3
+  cat <&3
+')" && grep -q '^thread_stats_threads{.*group="kafka-network"' <<< "${metrics}"; do
+  if (( SECONDS >= metrics_deadline )); then
+    docker logs "${container}" >&2 || true
+    echo "Warm-up Kafka did not expose classified Thread Stats metrics." >&2
+    exit 1
+  fi
+  sleep 1
+done
 prewarm_evidence="$(docker exec "${container}" cat /var/run/ckc-warmup-kafka/prewarm.json)"
 grep -q '"outcome":"success"' <<< "${prewarm_evidence}"
 grep -q '"accepted_records":' <<< "${prewarm_evidence}"

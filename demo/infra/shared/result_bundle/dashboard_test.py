@@ -262,7 +262,14 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("sum by (${pod_grouping})", cpu[0]["expr"])
         self.assertNotIn("warmup", cpu[0]["expr"])
         warmup = next(panel for panel in dashboard["panels"] if panel["title"] == "Warmup Kafka")
-        self.assertEqual(6, len(warmup["panels"]))
+        self.assertEqual(9, len(warmup["panels"]))
+        warmup_thread_metrics = [
+            target["expr"] for panel in warmup["panels"] for target in panel["targets"]
+            if 'job="ckc-warmup-kafka-thread-stats"' in target["expr"]
+        ]
+        self.assertEqual(3, len(warmup_thread_metrics))
+        for metric in ("thread_stats_cpu_usage_ratio", "thread_stats_allocated_bytes_total", "thread_stats_threads"):
+            self.assertTrue(any(metric in expression for expression in warmup_thread_metrics), metric)
         self.assertNotIn("Application CPU — Container vs Thread Stats by Pod", panels)
         comparison = panels["Application CPU and Autoscaling"]
         targets = {target["refId"]: target["expr"] for target in comparison["targets"]}

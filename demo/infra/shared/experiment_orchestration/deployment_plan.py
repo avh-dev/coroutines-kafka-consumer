@@ -813,6 +813,7 @@ def _warmup_kafka_manifests(
             {"name": "kafka", "containerPort": WARMUP_KAFKA_PORT},
             {"name": "internal", "containerPort": 19092},
             {"name": "controller", "containerPort": 9093},
+            {"name": "metrics", "containerPort": 9404},
         ],
         "env": _environment_entries({
             "CLUSTER_ID": "M8gW-iVjQkGqC1rH0vM4xA",

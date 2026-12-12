@@ -206,6 +206,69 @@ data:
       forward_to   = [prometheus.remote_write.runner.receiver]
     }
 
+    discovery.relabel "warmup_kafka_thread_stats" {
+      targets = discovery.kubernetes.ckc_demo_pods.targets
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+        regex         = "ckc-warmup-kafka"
+        action        = "keep"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_port_number"]
+        regex         = "9404"
+        action        = "keep"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label  = "pod"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "namespace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_node_name"]
+        target_label  = "node"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_ckc_dev_test_run_id"]
+        target_label  = "run_id"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_ckc_dev_profile"]
+        target_label  = "profile"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_ckc_test_definition"]
+        target_label  = "test_definition"
+      }
+
+      rule {
+        target_label = "environment"
+        replacement  = "${ENVIRONMENT}"
+      }
+
+      rule {
+        target_label = "job"
+        replacement  = "ckc-warmup-kafka-thread-stats"
+      }
+    }
+
+    prometheus.scrape "warmup_kafka_thread_stats" {
+      targets      = discovery.relabel.warmup_kafka_thread_stats.output
+      metrics_path = "/prometheus"
+      scrape_interval = "15s"
+      forward_to   = [prometheus.remote_write.runner.receiver]
+    }
+
     discovery.kubernetes "ckc_load_test_pods" {
       role = "pod"
 
