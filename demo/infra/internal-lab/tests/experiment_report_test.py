@@ -1766,7 +1766,7 @@ class ExperimentReportTest(unittest.TestCase):
             marker_end = 22
             text_x = float(caption.get("x"))
             text_end = text_x + float(caption.get("textLength"))
-            self.assertEqual(8, text_x - marker_end)
+            self.assertEqual(12, text_x - marker_end)
             self.assertEqual("spacingAndGlyphs", caption.get("lengthAdjust"))
             self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - text_end, places=2)
         _, legend_y = groups[0].get("transform").removeprefix("translate(").removesuffix(")").split()

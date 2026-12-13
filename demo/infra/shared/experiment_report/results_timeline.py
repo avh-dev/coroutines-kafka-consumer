@@ -433,7 +433,7 @@ def render_target_timeline(
         return f'<path d="M{px:.2f},{py - 5}l5,5 -5,5 -5,-5z" fill="{fill}" stroke="{color}"/>'
 
     badge_size, badge_gap = 18, 6
-    swatch_width, swatch_gap = 22, 8
+    swatch_width, swatch_gap = 22, 12
 
     def panel(name: str, top: int, end: int) -> str:
         return (
