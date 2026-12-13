@@ -17,7 +17,16 @@ TOPIC_PALETTE = {
     "cauldron.events.v1": ("#ccfbf1", "#2dd4bf", "#134e4a"),
 }
 FALLBACK_TOPIC_PALETTE = ("#fde68a", "#fbbf24", "#78350f")
+TOPIC_LINE_COLORS = {
+    "order.events.v1": "#2563eb",
+    "batch.events.v1": "#7c3aed",
+    "cauldron.events.v1": "#0f766e",
+}
 
 
 def topic_palette(topic: object) -> tuple[str, str, str]:
     return TOPIC_PALETTE.get(str(topic), FALLBACK_TOPIC_PALETTE)
+
+
+def topic_line_color(topic: str) -> str:
+    return TOPIC_LINE_COLORS.get(topic, FALLBACK_TOPIC_PALETTE[2])

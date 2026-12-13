@@ -13,14 +13,14 @@ from .prometheus import report_time_series_step
 from .svg import esc, estimated_text_width, horizontal_tick_seconds, nice_step, svg_document, wrap_svg_label
 from .theme import (
     PANEL_BACKGROUND, PANEL_BORDER, PANEL_BORDER_WIDTH, PANEL_RADIUS, PLOT_BACKGROUND, PLOT_GRID,
-    TEXT_PRIMARY, TEXT_SECONDARY, TOPIC_PALETTE, topic_palette,
+    TEXT_PRIMARY, TEXT_SECONDARY, TOPIC_PALETTE, topic_line_color, topic_palette,
 )
 
 
 THROUGHPUT_WINDOW_SECONDS = 20
 FLOW_SIMPLIFICATION_PX = 1.0
 PROCESSED_FILL = "#e3f3e8"
-ABOVE_SLA_FILL = "#efb0b0"
+ABOVE_SLA_FILL = "#e79494"
 PUBLISHED = "#1d4ed8"
 PROCESSED = "#047857"
 REPLICAS = "#9a4a14"
@@ -456,13 +456,8 @@ def render_target_timeline(
         )
 
     def source_label(px: float, py: float, name: str, style: str, size: int, source: str) -> tuple[list[str], float]:
-        # Give the text and badge the same SVG width contract at every display size.
-        text_width = estimated_text_width(name, size) * 0.94
-        text_end = px + text_width
-        text = (
-            f'<text class="{style}" x="{text_end:.2f}" y="{py:.2f}" text-anchor="end" '
-            f'textLength="{text_width:.2f}" lengthAdjust="spacing">{esc(name)}</text>'
-        )
+        text_end = px + estimated_text_width(name, size) * 0.94
+        text = label(text_end, py, name, style, "end")
         badge_x = text_end + badge_gap + badge_radius
         return [text, source_badge(badge_x, py, source)], badge_x + badge_radius
 
@@ -647,7 +642,7 @@ def render_target_timeline(
             py = y_latency(threshold)
             body.append(line(left, py, right, py, E2E_TARGET, "6 4"))
         step = data.get("step_seconds") or 1
-        color = topic_palette(topic)[2]
+        color = topic_line_color(topic)
         path = series_path(
             ((point["second"], None if point.get("p99_ms") is None else point["p99_ms"] / 1000)
              for point in data.get("points", []) if 0 <= point["second"] <= observed_end),
@@ -688,7 +683,7 @@ def render_target_timeline(
             ))
     body.extend([
         panel("latency-distribution", distribution_top, distribution_bottom),
-        *heading(distribution_top, "End-to-end latency distribution", source="audit"),
+        *heading(distribution_top, "E2E target exceedance distribution", source="audit"),
     ])
     if not has_distribution:
         message = "Latency distribution unavailable"
@@ -762,7 +757,12 @@ def render_target_timeline(
             body.append(label(px, py - 7, f"{count:,}" if count else "", "bar-count", "middle"))
             body.append(label(px, chart_bottom + 24, interval, anchor="middle"))
             if index == last_nonzero:
-                maximum = f"(max {distribution.max_excess_ms / 1000:g} s)"
+                excess_seconds = distribution.max_excess_ms / 1000
+                decimals = 1 if excess_seconds >= 1 else 2 if excess_seconds >= 0.1 else 3
+                rounded = f"{excess_seconds:.{decimals}f}".rstrip("0").rstrip(".")
+                if excess_seconds < 0.001:
+                    rounded = "<0.001"
+                maximum = f"(max {rounded} s)"
                 half_width = estimated_text_width(maximum, LABEL_FONT_SIZE) / 2
                 max_x = min(width - content_left - half_width, max(content_left + half_width, px))
                 body.append(label(max_x, chart_bottom + 47, maximum, anchor="middle"))

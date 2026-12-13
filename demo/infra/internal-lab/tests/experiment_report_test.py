@@ -1735,7 +1735,7 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual(["audit", "audit", "audit", "audit", "prometheus", "audit"], [badge.get("data-metric-source") for badge in badges])
         for name, badge in zip(
             ("P99 end-to-end latency", "Published", "Successfully processed", "Above E2E target unavailable",
-             "Application pods", "End-to-end latency distribution"),
+             "Application pods", "E2E target exceedance distribution"),
             badges, strict=True,
         ):
             label = next(element for element in long_document.findall("svg:text", ns) if element.text == name)
@@ -1743,7 +1743,7 @@ class ExperimentReportTest(unittest.TestCase):
             children = list(long_document)
             self.assertGreater(children.index(badge), children.index(label))
             name_end = float(label.get("x"))
-            name_start = name_end - float(label.get("textLength"))
+            self.assertNotIn("textLength", label.attrib)
             self.assertEqual("end", label.get("text-anchor"))
             self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - name_end, places=2)
             self.assertEqual(5, float(label.get("y")) - float(circle.get("cy")))
@@ -1754,7 +1754,7 @@ class ExperimentReportTest(unittest.TestCase):
                 else:
                     origin, length = swatch.get("d").removeprefix("M").split("h")
                     swatch_end = float(origin.split(",")[0]) + float(length)
-                self.assertAlmostEqual(8, name_start - swatch_end, places=2)
+                self.assertGreater(name_end, swatch_end)
         plot = long_document.find('svg:rect[@data-plot-background="true"]', ns)
         worker_badge = badges[4].find("svg:circle", ns)
         self.assertEqual(float(plot.get("x")) + float(plot.get("width")),
