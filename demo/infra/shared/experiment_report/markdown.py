@@ -65,7 +65,9 @@ def report_methodology() -> list[str]:
         "Audit throughput counts unique Kafka publications and first successful completions by event second. "
         f"Published, Successfully processed, and the red Above E2E target area use the same trailing "
         f"{THROUGHPUT_WINDOW_SECONDS}-second moving average of consecutive one-second counts. "
-        "The curves omit vertices within one pixel of the averaged series. "
+        "The Published and Successfully processed curves then use a centered three-point filter with weights 1:2:1. "
+        "It reduces one-second noise and has no fixed time shift. The curves omit vertices within one pixel. "
+        "The red area and pod counts retain their original series. "
         "Per-topic P99 is calculated from individual E2E latency measurements "
         "in the preceding 60 seconds, including the plotted second. Archived charts show their recorded window size.",
         "When the peak-to-cooldown transition is covered, the right-hand pod axis aligns the last sample before the transition with the peak Published rate up to that point. Read each target's pod counts from its own axis.",

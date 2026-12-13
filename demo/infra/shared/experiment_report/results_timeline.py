@@ -4,6 +4,7 @@ import math
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
 from .analyze import parse_load_profile
@@ -19,6 +20,8 @@ from .theme import (
 
 THROUGHPUT_WINDOW_SECONDS = 20
 FLOW_SIMPLIFICATION_PX = 1.0
+PROCESSED_STROKE_WIDTH = 2.25
+PUBLISHED_STROKE_WIDTH = 1.45
 PROCESSED_FILL = "#e3f3e8"
 ABOVE_SLA_FILL = "#e79494"
 PUBLISHED = "#1d4ed8"
@@ -103,8 +106,38 @@ def smooth_flow(points: list[tuple[int, float | None]]) -> list[tuple[int, float
     return result
 
 
+def filter_flow_curve(points: list[tuple[int, float | None]]) -> list[tuple[int, float | None]]:
+    """Apply a centered binomial filter within contiguous observed seconds."""
+    filtered = points.copy()
+    for index in range(1, len(points) - 1):
+        (left_second, left), (second, value), (right_second, right) = points[index - 1:index + 2]
+        if left is None or value is None or right is None:
+            continue
+        if left_second == second - 1 and right_second == second + 1:
+            filtered[index] = (second, (left + 2 * value + right) / 4)
+    return filtered
+
+
+def processed_curve_floor(
+    above_target: list[tuple[int, float | None]],
+) -> tuple[dict[int, float], set[int]]:
+    """Keep the original red area inside the filtered green area."""
+    floor = {second: value for second, value in above_target if value is not None and value > 0}
+    anchors = set(floor)
+    for (first, left), (last, right) in pairwise(above_target):
+        if left is None or right is None or not (left or right):
+            continue
+        anchors.update((first, last))
+        for second in range(first + 1, last):
+            floor[second] = left + (right - left) * (second - first) / (last - first)
+    return floor, anchors
+
+
 def simplify_flow(
-    flow: dict[str, list[tuple[int, float | None]]], tolerance: float,
+    flow: dict[str, list[tuple[int, float | None]]],
+    tolerance: float,
+    *,
+    anchors: frozenset[int] | set[int] = frozenset(),
 ) -> dict[str, list[tuple[int, float | None]]]:
     """Use the same vertices for all series so the filled areas keep their ordering."""
     series = list(flow.values())
@@ -119,6 +152,10 @@ def simplify_flow(
             if start is not None:
                 parts.append((start, index - 1, previous[1]))
                 kept.update((start, index - 1))
+            start = index
+        elif second in anchors:
+            parts.append((start, index, present))
+            kept.update((start, index))
             start = index
         previous = (second, present)
     if start is not None:
@@ -404,7 +441,18 @@ def render_target_timeline(
                 visible_flow[key].append((previous + 1, None))
             visible_flow[key].append((second, value))
             previous = second
-    visible_flow = simplify_flow(visible_flow, FLOW_SIMPLIFICATION_PX * flow_scale[0] / flow_height)
+    tolerance = FLOW_SIMPLIFICATION_PX * flow_scale[0] / flow_height
+    # Retain the original red path, including its original SVG vertices.
+    above_target = simplify_flow(visible_flow, tolerance)["above_sla"]
+    floor, anchors = processed_curve_floor(above_target)
+    filtered_processed = [
+        (second, max(value, floor.get(second, value)) if value is not None else None)
+        for second, value in filter_flow_curve(visible_flow["processed"])
+    ]
+    visible_flow = simplify_flow(
+        {"processed": filtered_processed, "published": filter_flow_curve(visible_flow["published"])},
+        tolerance, anchors=anchors,
+    )
 
     def x(second: float) -> float:
         return left + (right - left) * second / total
@@ -511,7 +559,7 @@ def render_target_timeline(
         "</style>",
         panel("throughput", flow_panel_top, flow_panel_bottom),
         panel("latency", latency_panel_top, latency_panel_bottom),
-        heading(flow_panel_top, "Throughput & E2E target", f"{THROUGHPUT_WINDOW_SECONDS} s average"),
+        heading(flow_panel_top, "Throughput & E2E target", f"{THROUGHPUT_WINDOW_SECONDS} s average · 3-point curve filter"),
         heading(latency_panel_top, "P99 end-to-end latency", latency_note, "audit"),
         label(left - 10, flow_top - 16, "msg/s", "legend-label", "end"),
     ]
@@ -552,7 +600,6 @@ def render_target_timeline(
             processed = series_path(visible_flow["processed"], x, y, step=math.inf, baseline=y(0))
             if processed:
                 body.append(f'<path data-area="processed" d="{processed}" fill="{PROCESSED_FILL}"/>')
-            above_target = visible_flow["above_sla"]
             if any(value is not None and value > 0 for _, value in above_target):
                 path = series_path(above_target, x, y, step=math.inf, baseline=y(0))
                 body.append(f'<path data-area="above_sla" d="{path}" fill="{ABOVE_SLA_FILL}"/>')
@@ -606,7 +653,10 @@ def render_target_timeline(
             "</g>",
         ])
     has_flow = False
-    for key, color, weight in (("processed", PROCESSED, 3.2), ("published", PUBLISHED, 1.8)):
+    for key, color, weight in (
+        ("processed", PROCESSED, PROCESSED_STROKE_WIDTH),
+        ("published", PUBLISHED, PUBLISHED_STROKE_WIDTH),
+    ):
         path = series_path(visible_flow[key], x, y_flow, step=math.inf)
         if path:
             has_flow = True

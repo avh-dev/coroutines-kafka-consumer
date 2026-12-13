@@ -40,7 +40,14 @@ from experiment_report.markdown import (  # noqa: E402
 from experiment_report.model import ExperimentReport, LatencySlaResult  # noqa: E402
 from experiment_report.prometheus import STANDARD_MEASUREMENTS  # noqa: E402
 from experiment_report import svg as svg_renderer  # noqa: E402
-from experiment_report.results_timeline import drain_description, results_timeline_svgs, simplify_flow, smooth_flow  # noqa: E402
+from experiment_report.results_timeline import (  # noqa: E402
+    drain_description,
+    filter_flow_curve,
+    processed_curve_floor,
+    results_timeline_svgs,
+    simplify_flow,
+    smooth_flow,
+)
 
 
 class ExperimentReportTest(unittest.TestCase):
@@ -1746,7 +1753,7 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual(1, len({title.get("x") for title in titles}))
         header_details = [
             text for text in long_document.findall('svg:text[@class="legend-label"]', ns)
-            if text.text in {"20 s average", "seconds · 5 s window"}
+            if text.text in {"20 s average · 3-point curve filter", "seconds · 5 s window"}
         ]
         self.assertEqual(2, len(header_details))
         for detail, title in zip(header_details, titles, strict=False):
@@ -1950,6 +1957,26 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual(135, averaged[75])
         self.assertIsNone(averaged[76])
         self.assertEqual(120, averaged[77])
+
+    def test_throughput_curve_filter_keeps_timing_and_respects_gaps(self) -> None:
+        raw = list(enumerate((100, 100, 80, 60, 80, 100, 125, 150, 125, 100, None, 90, 110)))
+        filtered = dict(filter_flow_curve(raw))
+        observed = [(second, value) for second, value in filtered.items() if value is not None]
+        self.assertEqual((3, 70), min(observed, key=lambda point: point[1]))
+        self.assertEqual((7, 137.5), max(observed, key=lambda point: point[1]))
+        self.assertIsNone(filtered[10])
+        self.assertEqual(90, filtered[11])
+        self.assertEqual(110, filtered[12])
+        self.assertEqual(60, raw[3][1])
+        ramp = [(second, 3 * second) for second in range(10)]
+        self.assertEqual(ramp, filter_flow_curve(ramp))
+
+    def test_throughput_floor_preserves_red_path_vertices(self) -> None:
+        floor, anchors = processed_curve_floor([(0, 0), (2, 6), (4, 2), (5, None), (6, 8)])
+        self.assertEqual({1: 3, 2: 6, 3: 4, 4: 2, 6: 8}, floor)
+        self.assertEqual({0, 2, 4, 6}, anchors)
+        curve = {"processed": [(second, 10.0) for second in range(7)]}
+        self.assertEqual(anchors, {second for second, _ in simplify_flow(curve, 1, anchors=anchors)["processed"]})
 
     def test_above_target_uses_the_same_twenty_second_window_as_processed(self) -> None:
         processed = smooth_flow([(second, 1640 if second == 74 else 0) for second in range(100)])
