@@ -30,6 +30,7 @@ LABEL_FONT_SIZE = 15
 SECTION_GAP = 16
 PANEL_PADDING = 24
 HEADER_BASELINE = 36
+HEADER_TO_CONTENT = 52
 CHAOS = "#a21caf"
 ABOVE_SLA = "#b91c1c"
 CHAOS_COLORS = {
@@ -324,19 +325,21 @@ def render_target_timeline(
 ) -> str:
     width, panel_inset = 1100, 8
     content_left = panel_inset + PANEL_PADDING
+    content_right = width - content_left
     axis_label_width = estimated_text_width(f"{max(flow_scale[0], histogram_scale[0]):,.0f}", LABEL_FONT_SIZE)
     left = max(108, math.ceil(content_left + axis_label_width + SECTION_GAP))
     right = width - 104
     flow_panel_top = panel_inset
-    flow_legend_y = flow_panel_top + HEADER_BASELINE + 34
-    flow_top, flow_height = flow_legend_y + 60, 232
+    flow_legend_y = flow_panel_top + HEADER_BASELINE + HEADER_TO_CONTENT
+    flow_top, flow_height = flow_legend_y + 50, 232
     flow_bottom = flow_top + flow_height
     axis_footer = 64
     flow_panel_bottom = flow_bottom + axis_footer
     latency_panel_top = flow_panel_bottom + SECTION_GAP
     topic_height = 114
     topic_spacing = topic_height + 46
-    first_topic = latency_panel_top + HEADER_BASELINE + 52
+    topic_heading_gap = 11
+    first_topic = latency_panel_top + HEADER_BASELINE + HEADER_TO_CONTENT + topic_heading_gap
     topic_tops = {topic: first_topic + row * topic_spacing for row, topic in enumerate(topics)}
     latency_data = {topic: topic_timeline(target, topic) for topic in topics}
     plot_regions = [(flow_top, flow_height), *((top, topic_height) for top in topic_tops.values())]
@@ -362,7 +365,7 @@ def render_target_timeline(
     distribution_top = latency_panel_bottom + SECTION_GAP
     has_distribution = distribution is not None and distribution.assessed > 0
     has_violations = has_distribution and distribution.above_sla > 0
-    metric_label_y = distribution_top + HEADER_BASELINE + 38
+    metric_label_y = distribution_top + HEADER_BASELINE + HEADER_TO_CONTENT
     metric_value_y = metric_label_y + 26
     distribution_legend_y = metric_value_y + 41
     legend_columns = max(1, min(len(topics), (right - left) // 230))
@@ -373,14 +376,14 @@ def render_target_timeline(
     ]
     legend_rows = [legend_entries[index:index + legend_columns] for index in range(0, len(topics), legend_columns)]
     legend_row_heights = [max(map(len, row)) * 20 + 4 for row in legend_rows]
-    distribution_plot_top = distribution_legend_y + sum(legend_row_heights) + 12
+    distribution_plot_top = distribution_legend_y + sum(legend_row_heights) + 8
     distribution_plot_bottom = distribution_plot_top + 176
     if has_violations:
         distribution_bottom = distribution_plot_bottom + 89
     elif has_distribution:
         distribution_bottom = metric_value_y + 65
     else:
-        distribution_bottom = distribution_top + HEADER_BASELINE + 61
+        distribution_bottom = metric_label_y + PANEL_PADDING
     height = distribution_bottom + panel_inset
     if bins:
         bar_slot = (right - left) / len(next(iter(bins.values())))
@@ -458,13 +461,12 @@ def render_target_timeline(
 
     def heading(top: int, title: str, detail: str = "", source: str = "") -> str:
         py = top + HEADER_BASELINE
-        title_end = content_left + estimated_text_width(title, PANEL_FONT_SIZE)
         text = label(content_left, py, title, "panel-title")
         if source:
+            title_end = content_left + estimated_text_width(title, PANEL_FONT_SIZE)
             text += source_badge(title_end + badge_gap, py, source)
-            title_end += badge_gap + badge_size
         if detail:
-            text += label(title_end + SECTION_GAP, py, detail, "legend-label")
+            text += label(content_right, py, detail, "legend-label", "end")
         return text
 
     def series_key_width(name: str) -> float:
@@ -575,10 +577,10 @@ def render_target_timeline(
             and (value := point.get("p99_ms")) is not None and math.isfinite(value)
         ), default=0)
         scale = axis_scale(max(0.001, peak, threshold * 1.05))
-        body.append(label(left, top - 11, topic, "topic-title"))
+        body.append(label(left, top - topic_heading_gap, topic, "topic-title"))
         if threshold_ms is not None:
             thresholds[topic] = threshold
-            body.append(label(right, top - 11, f"E2E target · {threshold:g} s", "legend-label", "end"))
+            body.append(label(right, top - topic_heading_gap, f"E2E target · {threshold:g} s", "legend-label", "end"))
         latency_axes[topic] = grid(top, topic_height, *scale)
 
     for name, axis_bottom in (("throughput", flow_bottom), ("shared", bottom)):
@@ -700,7 +702,7 @@ def render_target_timeline(
         message = "Latency distribution unavailable"
         if distribution is not None and target.delivery.get("processed") == 0:
             message = "No successful completions"
-        body.append(label(content_left, distribution_top + HEADER_BASELINE + 32, message, "legend-label"))
+        body.append(label(content_left, metric_label_y, message, "legend-label"))
     else:
         above = distribution.above_sla
         within = distribution.assessed - above

@@ -1744,6 +1744,16 @@ class ExperimentReportTest(unittest.TestCase):
         titles = long_document.findall('svg:text[@class="panel-title"]', ns)
         self.assertEqual(3, len(titles))
         self.assertEqual(1, len({title.get("x") for title in titles}))
+        header_details = [
+            text for text in long_document.findall('svg:text[@class="legend-label"]', ns)
+            if text.text in {"20 s average", "seconds · 5 s window"}
+        ]
+        self.assertEqual(2, len(header_details))
+        for detail, title in zip(header_details, titles, strict=False):
+            self.assertEqual("end", detail.get("text-anchor"))
+            self.assertEqual(float(long_document.get("width")) - float(title.get("x")), float(detail.get("x")))
+            self.assertEqual(detail.get("y"), title.get("y"))
+
         groups = long_document.findall("svg:g[@data-legend-series]", ns)
         self.assertEqual(["published", "processed", "above", "pods"], [group.get("data-legend-series") for group in groups])
         self.assertEqual(
@@ -1756,6 +1766,12 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual("end", caption.get("text-anchor"))
             self.assertNotIn("textLength", caption.attrib)
             self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - float(caption.get("x")), places=2)
+        _, legend_y = groups[0].get("transform").removeprefix("translate(").removesuffix(")").split()
+        topic_heading = long_document.find('svg:text[@class="topic-title"]', ns)
+        distribution_notice = next(text for text in long_document.findall("svg:text", ns)
+                                   if text.text == "Latency distribution unavailable")
+        content_positions = (float(legend_y), float(topic_heading.get("y")), float(distribution_notice.get("y")))
+        self.assertEqual({52}, {y - float(title.get("y")) for y, title in zip(content_positions, titles, strict=True)})
         processed_swatch = groups[1].find("svg:rect", ns)
         self.assertEqual("#e3f3e8", processed_swatch.get("fill"))
         self.assertIsNone(processed_swatch.get("stroke"))
