@@ -642,6 +642,7 @@
 | [INFRA-423](#infra-423) | Set Spring Kafka comparison to 8,000 TPS and size the load-generator heap. | DONE |
 | [INFRA-424](#infra-424) | Include checkout lab results in the latest report download. | DONE |
 | [INFRA-425](#infra-425) | Redesign experiment result charts and SLA analysis. | DONE |
+| [INFRA-426](#infra-426) | Add a full-CPU KEDA control and measure the end of the load plateau. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8057,3 +8058,13 @@ _Date: 2026-12-13_
 - Compare exact violation counts in shared latency distribution intervals and report full-run P99.9.
 - Retire P99 episodes and keep saved audits readable in the shared internal-lab and AWS report generator.
 - Verify archived reports and sampled audit records from the Spring Kafka, HPA/KEDA, and smoke comparisons.
+
+<a id="infra-426"></a>
+### INFRA-426 - Compare full CPU and JIT-filtered KEDA signals
+
+_Date: 2026-12-13_
+
+Run HPA, KEDA with full container CPU, and KEDA with Thread Stats CPU excluding native JIT in that order.
+Use identical scaling settings for both KEDA targets so the metric source is the controlled difference.
+Measure steady state during the final five minutes of the load plateau, from 30:00 to 35:00.
+Passed 100 shared orchestration tests, 302 internal-lab tests with isolated report discovery, and the launch dry run. The load experiment is pending.
