@@ -1103,7 +1103,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual(300, behavior["scaleDown"]["stabilizationWindowSeconds"])
 
     def test_materializes_local_thread_stats_autoscaling_comparison(self) -> None:
-        source = REPO_ROOT / "demo/infra/experiments/ckc-thread-stats-autoscaling-10k-local.yaml"
+        source = REPO_ROOT / "demo/infra/experiments/ckc-thread-stats-autoscaling-8k-local.yaml"
         resolved = resolve_experiment_definition(source, environment="internal-lab")
         root = Path(self.temp.name) / "thread-stats-autoscaling"
         targets = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)

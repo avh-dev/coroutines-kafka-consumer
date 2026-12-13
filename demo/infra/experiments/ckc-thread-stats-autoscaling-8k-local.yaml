@@ -1,5 +1,5 @@
 schema_version: 2
-name: ckc-thread-stats-autoscaling-10k-local
+name: ckc-thread-stats-autoscaling-8k-local
 description: >-
   Compare standard CPU HPA, KEDA with full container CPU, and KEDA with Thread
   Stats CPU excluding native JIT compilation. Both KEDA targets use the same
