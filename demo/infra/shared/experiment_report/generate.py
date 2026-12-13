@@ -151,15 +151,17 @@ def reanalyze_experiment_audits(
 ) -> None:
     experiment = load_yaml(Path(str(experiment_summary["experiment_file"])))
     sla_profile = load_sla_profile(lab_root, experiment)
-    if sla_profile is None:
-        return
     analyzer = lab_root / "helpers" / "audit" / "analyze-audit.py"
     if not analyzer.is_file():
         raise FileNotFoundError(f"Audit analyzer was not found: {analyzer}")
     result_dir.mkdir(parents=True, exist_ok=True)
-    profile_file = result_dir / f"{experiment_summary['experiment']}-acceptance.json"
-    profile_file.write_text(json.dumps(sla_profile, indent=2), encoding="utf-8")
-    experiment_summary["acceptance_file"] = str(profile_file)
+    profile_args = []
+    if sla_profile is not None:
+        profile_file = result_dir / f"{experiment_summary['experiment']}-acceptance.json"
+        profile_file.write_text(json.dumps(sla_profile, indent=2), encoding="utf-8")
+        experiment_summary["acceptance_file"] = str(profile_file)
+        profile_args = ["--sla-profile-file", str(profile_file)]
+    configured_limits = Path(str(experiment_summary.get("latency_limits_file") or ""))
     for target in experiment_summary.get("targets", []):
         if not isinstance(target, dict) or not target.get("run_dir"):
             continue
@@ -176,10 +178,13 @@ def reanalyze_experiment_audits(
             str(input_file),
             "--metadata-file",
             str(metadata_file),
-            "--sla-profile-file",
-            str(profile_file),
             "--require-records",
+            *profile_args,
         ]
+        for limits_path in (audit_dir / "latency-limits.json", configured_limits):
+            if limits_path.is_file():
+                command.extend(["--latency-limits-file", str(limits_path)])
+                break
         windows_path = write_measurement_windows(
             metadata_file,
             Path(str(target.get("resolved_test_path") or "")),

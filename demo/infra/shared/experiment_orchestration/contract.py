@@ -488,7 +488,6 @@ def validate_acceptance(value: Any) -> dict[str, Any]:
         latency = require_mapping(acceptance["latency"], "Experiment acceptance.latency")
         rules = require_list(latency.get("rules"), "Experiment acceptance.latency.rules", non_empty=True)
         latency_ids: set[str] = set()
-        used_topics: set[str] = set()
         supported_topics = {"order.events.v1", "batch.events.v1", "cauldron.events.v1"}
         for index, rule in enumerate(rules, start=1):
             item = require_mapping(rule, f"Experiment acceptance.latency.rules[{index}]")
@@ -500,10 +499,6 @@ def validate_acceptance(value: Any) -> dict[str, Any]:
             unknown_topics = sorted(set(map(str, topics)) - supported_topics)
             if unknown_topics:
                 raise ValueError(f"Latency rule {rule_id!r} contains unknown topics: {', '.join(unknown_topics)}")
-            repeated_topics = sorted(set(map(str, topics)) & used_topics)
-            if repeated_topics:
-                raise ValueError(f"Latency topics may occur in only one rule: {', '.join(repeated_topics)}")
-            used_topics.update(map(str, topics))
             max_ms = item.get("max_ms")
             allowed_percent = item.get("allowed_exceed_percent")
             if not isinstance(max_ms, (int, float)) or isinstance(max_ms, bool) or max_ms < 0:

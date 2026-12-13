@@ -11,7 +11,7 @@ from .results_timeline import THROUGHPUT_WINDOW_SECONDS, drain_description, time
 from .theme import topic_palette
 from .warmup import RESOURCE_ROWS, WARMUP_PROFILE_KEYS
 
-REPORT_GENERATOR_VERSION = "4"
+REPORT_GENERATOR_VERSION = "5"
 ZERO_ISSUES = '<span class="no-issues">0</span>'
 
 
@@ -33,7 +33,8 @@ def slow_messages(measured: int | None, exceeded: int | None) -> str:
     rate = exceedance_rate(measured, exceeded)
     if rate is None:
         return "unavailable"
-    return ZERO_ISSUES if exceeded == 0 else f"{exceeded:,} / {measured:,} · {percentage(rate)}"
+    count = ZERO_ISSUES if exceeded == 0 else f"{exceeded:,}"
+    return f"{count} / {measured:,} · {percentage(rate)}"
 
 
 def topic_latency_limits(evidence: dict[str, Any], topics: list[str]) -> tuple[tuple[str, int], ...]:
@@ -41,25 +42,6 @@ def topic_latency_limits(evidence: dict[str, Any], topics: list[str]) -> tuple[t
         (topic, limit) for topic in topics
         if (limit := (evidence.get(topic, {}).get("e2e_latency") or {}).get("limit_ms")) is not None
     )
-
-
-def episode_duration(timeline: dict[str, Any]) -> float | None:
-    if timeline.get("status") not in {"AVAILABLE", "PARTIAL", "INCOMPLETE"} or timeline.get("episode_status") == "UNAVAILABLE":
-        return None
-    return sum(
-        episode.get("duration_seconds", episode["end_second"] - episode["start_second"])
-        for episode in timeline.get("episodes") or []
-    )
-
-
-def episode_totals(timeline: dict[str, Any]) -> str:
-    duration = episode_duration(timeline)
-    if duration is None:
-        return "unavailable"
-    count = len(timeline.get("episodes") or [])
-    interval_label = "interval" if count == 1 else "intervals"
-    coverage = "<br>partial audit coverage" if timeline.get("status") in {"PARTIAL", "INCOMPLETE"} else ""
-    return f"{count:,} detected {interval_label} · {duration:,.6g} s{coverage}"
 
 
 def audit_count(value: int | None) -> str:
@@ -80,13 +62,26 @@ def report_methodology() -> list[str]:
     return [
         "## Methodology and artifacts",
         "",
-        "Audit throughput groups unique Kafka publications and first successful completions by their event time. "
-        f"Timeline throughput uses a trailing {THROUGHPUT_WINDOW_SECONDS}-second mean. "
-        "Per-topic E2E latency p99 uses valid completion latencies in a trailing five-second window. "
-        "Each plotted point requires at least 100 samples. The same series identifies above-target intervals.",
+        "Audit throughput counts unique Kafka publications and first successful completions by event second. "
+        f"Published, Successfully processed, and the red Above E2E target area use the same trailing "
+        f"{THROUGHPUT_WINDOW_SECONDS}-second moving average of consecutive one-second counts. "
+        "The Published and Successfully processed curves then use a centered three-point filter with weights 1:2:1. "
+        "It reduces one-second noise and has no fixed time shift. The curves omit vertices within one pixel. "
+        "The red area and pod counts retain their original series. "
+        "Per-topic P99 is calculated from individual E2E latency measurements "
+        "in the preceding 60 seconds, including the plotted second. Archived charts show their recorded window size.",
         "When the peak-to-cooldown transition is covered, the right-hand pod axis aligns the last sample before the transition with the peak Published rate up to that point. Read each target's pod counts from its own axis.",
         "",
-        "An exceedance uses a strict greater-than comparison with the configured E2E target. Time above target counts only observed p99 exceedances, with overlapping topic intervals counted once.",
+        "A successful completion exceeds the E2E target when its E2E latency is strictly greater than its topic's configured limit. "
+        "The timeline sums these messages across topics by completion second. The red area is the part of the processed rate that finished above target.",
+        "",
+        "The distribution uses exact full-run audit counts. Each message above its E2E target contributes once, in the interval "
+        "for its measured latency minus its topic's E2E target. Each interval includes its upper endpoint. "
+        "Compared targets share interval boundaries and a count axis. The widest target P99.9 excess sets the range. "
+        "The report chooses the smallest interval from 1, 2, 5, 10, 30 and 60 seconds that gives at most ten columns "
+        "including the tail. For longer ranges, the tail follows nine 60-second intervals. "
+        "The maximum is shown beside each target's last occupied interval. Timeline smoothing affects only the charts. Full-run counts, "
+        "percentiles and E2E target criteria use the underlying audit measurements.",
         "",
         "Measurement-window E2E latency follows publication cohorts, including valid completions after the window. Cohort membership uses the publication audit timestamp. Prometheus rates and resource samples cover the corresponding time interval. Reserved CPU integrates configured requests for the application and dedicated Warmup Kafka across the full target, including preparation.",
         "",
@@ -263,15 +258,13 @@ def e2e_compliance_stats(data: dict[str, Any], denominator: str) -> dict[str, fl
     total = int(data.get(denominator) or 0)
     if total <= 0:
         return None
-    measured = min(total, max(0, int(e2e.get("count") or 0)))
+    measured = min(total, max(0, int(e2e.get("assessed", e2e.get("count")) or 0)))
     exceeded = max(0, int(e2e.get("exceeded") or 0))
     within = max(0, measured - exceeded)
     outside = min(measured, exceeded)
-    unmeasured = total - measured
     return {
         "total": total,
         "measured": measured,
-        "unmeasured": unmeasured,
         "within": within,
         "outside": outside,
         "within_percent": 100 * within / measured if measured else None,
@@ -291,6 +284,8 @@ def e2e_compliance_cells(
 ) -> list[str]:
     stats = [e2e_compliance_stats(value, denominator) for value in data]
     baseline = stats[0] if compare and stats else None
+    if baseline is not None and baseline["outside_percent"] is None:
+        baseline = None
     available = [float(value["outside_percent"]) for value in stats if value is not None and value["outside_percent"] is not None]
     best = min(available) if available else None
     cells = []
@@ -301,9 +296,8 @@ def e2e_compliance_cells(
         outside_percent = value["outside_percent"]
         outside_count = int(value["outside"])
         measured = int(value["measured"])
-        unmeasured = int(value["unmeasured"])
         if outside_percent is None:
-            cells.append(f"—<br><span class=\"delta\">no valid E2E measurements · {number(unmeasured, 0)} unmeasured messages</span>")
+            cells.append("—")
             continue
         outside_percent = float(outside_percent)
         message_word = "message" if outside_count == 1 else "messages"
@@ -312,8 +306,6 @@ def e2e_compliance_cells(
             f'{percentage(outside_percent, 2)} {complement_label} · '
             f'{number(outside_count, 0)} {message_word}'
         )
-        if unmeasured:
-            complement += f' · {number(unmeasured, 0)} unmeasured (invalid or unavailable timestamps)'
         if baseline is None:
             note = ""
         elif index == 0:
@@ -719,15 +711,9 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         distributions = [value.get("e2e_latency") or {} for value in values]
         limits = [value.get("limit_ms") for value in distributions]
         return slow_message_comparison([
-            (value.get("count"), value.get("exceeded")) if limit is not None else (None, None)
+            (value.get("assessed", value.get("count")), value.get("exceeded")) if limit is not None else (None, None)
             for value, limit in zip(distributions, limits, strict=True)
         ], limits)
-
-    def episode_comparison(timelines: list[dict[str, Any]], limits: list[Any]) -> list[str]:
-        return matched_comparison([
-            episode_duration(timeline) if timeline.get("status") == "AVAILABLE" else None
-            for timeline in timelines
-        ], limits, [episode_totals(timeline) for timeline in timelines])
 
     def counts(values: list[Any], *, lower_is_better: bool = True) -> list[str]:
         return compared(
@@ -1646,17 +1632,18 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     limits = [topic_latency_limits(target.topic_evidence, topics) for target in targets]
     aggregate_counts = []
     for target, topic_limits in zip(targets, limits, strict=True):
+        latency = target.delivery.get("e2e_latency") or {}
+        if "assessed" in latency:
+            aggregate_counts.append((latency["assessed"], latency["exceeded"]))
+            continue
         distributions = [target.topic_evidence[topic]["e2e_latency"] for topic, _ in topic_limits]
-        if (
-            len({limit for _, limit in topic_limits}) == 1
-            and not (target.delivery.get("latency_sla") or {}).get("rules")
-            and not target.latency_sla
-            and all(exceedance_rate(item.get("count"), item.get("exceeded")) is not None for item in distributions)
-        ):
-            aggregate_counts.append((sum(item["count"] for item in distributions), sum(item["exceeded"] for item in distributions)))
+        measured = [(item["count"], item["exceeded"]) for item in distributions
+                    if item.get("count") is not None and item.get("exceeded") is not None]
+        if measured:
+            aggregate_counts.append((sum(count for count, _ in measured), sum(exceeded for _, exceeded in measured)))
         else:
             aggregate_counts.append((None, None))
-    above_target = slow_message_comparison(aggregate_counts, limits)
+    row("Messages above E2E target", slow_message_comparison(aggregate_counts, limits), "audit", show_empty=True)
     rules_by_target = [
         {(rule.id, tuple(sorted(rule.topics)), rule.max_ms): rule for rule in target.latency_sla}
         for target in targets
@@ -1669,17 +1656,13 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         )
         for cells, rule, display in zip(rule_cells, rules, displays, strict=True):
             if rule:
-                cells.append(f"{escaped(rule.title)} · {display}" + (" · incomplete" if rule.unmeasured else ""))
-    row("Messages above E2E target", [
-        "<br>".join(cells) if cells else display for cells, display in zip(rule_cells, above_target, strict=True)
-    ], "audit", show_empty=True)
+                cells.append(f"{escaped(rule.title)} · {display}")
+    if any(rule_cells):
+        row("E2E target criteria", ["<br>".join(cells) if cells else "—" for cells in rule_cells], "audit")
     for topic in e2e_topics:
         values = [target.topic_evidence.get(topic, {}) for target in targets]
         if any((value.get("e2e_latency") or {}).get("limit_ms") is not None for value in values):
             row("", topic_slow_message_comparison(values), "audit", topic=topic)
-    row("Time when p99 was above the E2E target on at least one topic", episode_comparison(
-        [target.audit_timeline for target in targets], limits,
-    ), "audit")
     section("Application CPU budget")
     app_cpu = [(target.full_target_budget.get("application") or {}).get("requested_cpu") for target in targets]
     warmup_brokers = [target.warmup.get("broker_enabled") for target in targets]
@@ -1921,8 +1904,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                     for value, contract in zip(values, contracts, strict=True)
                 ]), "audit")
             ordering_violation_rows(topic, values, window=window)
-            for percentile in ("p50", "p95", "p99", "max"):
-                row(f"E2E latency {percentile}", compared([
+            for percentile in ("p50", "p95", "p99", "p999", "max"):
+                row(f"E2E latency {'p99.9' if percentile == 'p999' else percentile}", compared([
                     (value.get("e2e_latency") or {}).get(percentile) for value in values
                 ], 0, " ms"), "audit")
             if any(topic_latency_limits(item, [topic]) for item in evidence):
@@ -1934,7 +1917,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         lines.extend([
             "## Measurement windows",
             "",
-            "Throughput shows the range and average of observed one-second audit rates. Full-run throughput includes the drain after load. E2E latency follows publications in each window, and time above target follows completions.",
+            "Throughput shows the range and average of observed one-second audit rates. Full-run throughput includes the drain after load. E2E latency follows publications in each window,.",
             "",
         ])
 
@@ -1960,10 +1943,6 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                     "audit",
                     show_empty=True,
                 )
-            row("Time when p99 was above the E2E target on at least one topic", episode_comparison(
-                [result.get("timeline") or {} for result in results],
-                [topic_latency_limits(item, topics) for item in evidence],
-            ), "audit")
             subsection("Resource usage")
             row("Application CPU average (all pods)", compared([
                 value.get("cpu_average_cores") for value in measurements
@@ -2201,8 +2180,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                 [unexpected_terminal_conflicts(value) for value in values],
             )
             ordering_violation_rows(topic, values, window=window)
-            for percentile in ("p50", "p95", "p99", "max"):
-                row(f"E2E latency {percentile}", compared([(value.get("e2e_latency") or {}).get(percentile) for value in values], 0, " ms"), "audit")
+            for percentile in ("p50", "p95", "p99", "p999", "max"):
+                row(f"E2E latency {'p99.9' if percentile == 'p999' else percentile}", compared([(value.get("e2e_latency") or {}).get(percentile) for value in values], 0, " ms"), "audit")
             e2e_compliance_rows(values)
             render_temporal_freshness_rows(values)
     for window_index, window in enumerate(measurement_windows):

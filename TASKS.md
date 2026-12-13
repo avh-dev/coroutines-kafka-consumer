@@ -641,6 +641,7 @@
 | [INFRA-422](#infra-422) | Set the local HPA versus KEDA no-JIT comparison to 8,000 base TPS. | DONE |
 | [INFRA-423](#infra-423) | Set Spring Kafka comparison to 8,000 TPS and size the load-generator heap. | DONE |
 | [INFRA-424](#infra-424) | Include checkout lab results in the latest report download. | DONE |
+| [INFRA-425](#infra-425) | Redesign experiment result charts and SLA analysis. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8045,3 +8046,14 @@ _Date: 2026-12-13_
 Include checkout-based internal-lab reports alongside installed lab and AWS results.
 Honor explicit result locations, deduplicate aliased directories, and use the selected lab root for portable paths.
 Passed 296 internal-lab tests. Updated the installed packaging command on optilab and verified the ZIP from the latest finalized checkout report.
+
+<a id="infra-425"></a>
+
+### INFRA-425 - Redesign experiment result charts and SLA analysis
+
+_Date: 2026-12-13_
+
+- Plot 60-second audit throughput, actual SLA exceedances, and per-topic rolling P99.
+- Compare exact violation counts in shared latency distribution intervals and report full-run P99.9.
+- Retire P99 episodes and keep saved audits readable in the shared internal-lab and AWS report generator.
+- Verify archived reports and sampled audit records from the Spring Kafka, HPA/KEDA, and smoke comparisons.

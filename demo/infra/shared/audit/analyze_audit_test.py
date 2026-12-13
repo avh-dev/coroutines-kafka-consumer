@@ -163,64 +163,69 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertEqual(1, points[72]["processed"])
         self.assertEqual(14_000, document["audit"]["topics"]["order.events.v1"]["e2e_latency"]["max"])
 
-    def test_exact_slow_count_can_exist_without_a_p99_episode(self) -> None:
-        start_ms = 1_000_000
-        document = analyze(
-            [
-                f"P|1|0|1|{start_ms + 1_000}|{start_ms + 1_000}|slow",
-                f"C|1|0|1|{start_ms + 4_000}|slow",
-            ],
-            scenario_start_ms=start_ms,
-            latency_limits_ms={1: 2_000},
-        )
-
-        topic = document["audit"]["topics"]["order.events.v1"]
-        self.assertEqual(1, topic["e2e_latency"]["exceeded"])
-        self.assertEqual([], topic["timeline"]["episodes"])
-        self.assertEqual("UNAVAILABLE", topic["timeline"]["status"])
-        self.assertEqual("UNAVAILABLE", topic["timeline"]["episode_status"])
-
-    def test_adaptive_p99_uses_shortest_eligible_window_without_creating_episodes(self) -> None:
-        stats = analyzer.TimelineStats(scenario_start_ms=1_000_000)
-        for second, samples, latency in (
-            (0, 60, 4_000), (10, 40, 1_200), (23, 60, 3_000),
-            (28, 1, 5_000), (60, 1, 1_500), (65, 100, 1_000),
-        ):
-            for _ in range(samples):
-                stats.add_latency(1_000_000 + second * 1000, latency)
-        timeline = stats.summary(2_000)
-        points = {point["second"]: point for point in timeline["points"]}
-        self.assertEqual({"p99_ms": 4_000, "samples": 100, "window_seconds": 15}, points[10]["p99_extended"])
-        self.assertEqual({"p99_ms": 4_000, "samples": 161, "window_seconds": 30}, points[28]["p99_extended"])
-        self.assertIsNone(points[10]["p99_ms"])
-        self.assertEqual(40, points[10]["p99_samples"])
-        self.assertNotIn("p99_extended", points[15])  # No valid samples in the latest five seconds.
-        self.assertNotIn("p99_extended", points[60])  # Fewer than 100 samples even in 30 seconds.
-        self.assertNotIn("p99_extended", points[65])  # Prefer the base window when it has 100 samples.
-        self.assertEqual(1_000, points[65]["p99_ms"])
-        self.assertEqual([], timeline["episodes"])
-
-    def test_timeline_episode_is_strictly_above_limit_and_keeps_peak_sample_count(self) -> None:
+    def test_topic_limits_count_strict_exceedances_once_at_completion(self) -> None:
         start_ms = 1_000_000
         lines = []
-        for offset in range(100):
-            published = start_ms + 10_000
+        for topic, offset, latency in ((1, 1, 2_000), (1, 2, 2_001), (2, 1, 3_000), (2, 2, 3_001)):
+            at = start_ms + 1000
             lines.extend((
-                f"P|1|0|{offset + 1}|{published}|{published}|slow-{offset}",
-                f"C|1|0|{offset + 1}|{start_ms + 13_000}|slow-{offset}",
+                f"P|{topic}|0|{offset}|{at}|{at}|message",
+                f"C|{topic}|0|{offset}|{at + latency}|message",
+                f"C|{topic}|0|{offset}|{at + latency + 1}|message",
             ))
-        document = analyze(
-            lines,
-            scenario_start_ms=start_ms,
-            latency_limits_ms={1: 2_000},
-        )
+        lines.extend((
+            f"P|2|0|3|{start_ms + 5_000}|{start_ms + 1_000}|invalid",
+            f"C|2|0|3|{start_ms + 4_000}|invalid",
+        ))
+        audit = analyze(lines, scenario_start_ms=start_ms, latency_limits_ms={1: 2_000, 2: 3_000})["audit"]
 
-        timeline = document["audit"]["topics"]["order.events.v1"]["timeline"]
-        self.assertEqual(1, len(timeline["episodes"]))
-        episode = timeline["episodes"][0]
-        self.assertEqual(13, episode["start_second"])
-        self.assertEqual(3_000, episode["peak_p99_ms"])
-        self.assertEqual(100, episode["peak_p99_samples"])
+        order = audit["topics"]["order.events.v1"]["e2e_latency"]
+        batch = audit["topics"]["batch.events.v1"]["e2e_latency"]
+        self.assertEqual({2_000: 1, 2_001: 1}, order["histogram_ms"])
+        self.assertEqual({3_000: 1, 3_001: 1}, batch["histogram_ms"])
+        self.assertEqual(1, batch["invalid_negative_latency"])
+        totals = audit["totals"]["e2e_latency"]
+        self.assertEqual((4, 2, 50.0), (totals["assessed"], totals["exceeded"], totals["exceeded_percent"]))
+        self.assertEqual(3_000.997, totals["p999"])
+        self.assertEqual({3: 1, 4: 1}, {
+            point["second"]: point["above_sla"] for point in audit["timeline"]["points"] if point["above_sla"]
+        })
+        self.assertNotIn("episode", repr(audit))
+
+    def test_same_limit_rules_share_one_assessment_and_conflicting_limits_are_unassessed(self) -> None:
+        lines = ["P|1|0|1|1000|1000|message", "C|1|0|1|3001|message"]
+        for second_limit, expected_assessed in ((2_000, 1), (2_500, 0)):
+            rules = tuple(
+                analyzer.LatencySlaRule(str(index), str(index), frozenset({1}), ("order.events.v1",), limit, 0)
+                for index, limit in enumerate((2_000, second_limit))
+            )
+            audit = analyze(lines, scenario_start_ms=1000, latency_sla_rules=rules)["audit"]
+            latency = audit["totals"]["e2e_latency"]
+            self.assertEqual(expected_assessed, latency["assessed"])
+            self.assertEqual(expected_assessed, latency["exceeded"])
+            self.assertEqual(expected_assessed, sum(point.get("above_sla", 0) for point in audit["timeline"]["points"]))
+            self.assertEqual([1, 1], [rule["measured"] for rule in audit["totals"]["latency_sla"]["rules"]])
+
+    def test_rolling_p99_matches_original_samples_and_evicts_the_sixtieth_prior_second(self) -> None:
+        stats = analyzer.TimelineStats(scenario_start_ms=1_000_000)
+        samples = {
+            -1: [1_000_000], 0: [4_000] * 60, 10: [1_200] * 40, 23: [3_000] * 60,
+            28: [5_000], 60: [1_500], 65: [1_000] * 100,
+        }
+        for second, latencies in samples.items():
+            for latency in latencies:
+                stats.add_latency(1_000_000 + second * 1000, latency)
+        timeline = stats.summary(2_000, observed_until_second=125)
+        self.assertEqual(60, timeline["window_seconds"])
+        for point in timeline["points"]:
+            second = point["second"]
+            pooled = sorted(
+                latency for observed, latencies in samples.items()
+                if second - 59 <= observed <= second for latency in latencies
+            )
+            self.assertEqual(len(pooled), point["p99_samples"], second)
+            expected = analyzer.rounded_number(analyzer.percentile(pooled, 0.99)) if pooled else None
+            self.assertEqual(expected, point["p99_ms"], second)
 
     def test_lifecycle_handoff_success_is_present_once_in_processed_timeline(self) -> None:
         start_ms = 1_000_000
@@ -262,7 +267,7 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
 
         timeline = document["audit"]["topics"]["order.events.v1"]["timeline"]
         self.assertEqual(41, timeline["observed_until_second"])
-        self.assertEqual(5, timeline["episodes"][0]["duration_seconds"])
+        self.assertEqual(3_000, timeline["points"][-1]["p99_ms"])
         self.assertEqual(41, len(timeline["points"]))
 
     def test_yaml_serialization_preserves_empty_timeline_lists(self) -> None:
@@ -280,10 +285,11 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertIn("timeline", document["audit"])
         self.assertNotIn("timeline", document["audit"]["totals"])
         self.assertIsInstance(timeline["points"], list)
-        self.assertIsInstance(timeline["episodes"], list)
-        self.assertEqual([], timeline["episodes"])
+        self.assertNotIn("episodes", timeline)
+        self.assertEqual({}, document["audit"]["topics"]["order.events.v1"]["e2e_latency"]["histogram_ms"])
+        self.assertEqual([], document["audit"]["topics"]["batch.events.v1"]["timeline"]["points"])
 
-    def test_measurement_window_clips_full_completion_episodes(self) -> None:
+    def test_measurement_window_clips_flow_and_keeps_late_cohort_latency(self) -> None:
         start_ms = 1_000_000
         window = analyzer.MeasurementWindow("load", start_ms, start_ms + 60_000)
         lines = [
@@ -306,13 +312,13 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         )
 
         audit = analyzer.summary_document(accumulator, {})["audit"]
-        self.assertEqual(1, len(audit["topics"]["order.events.v1"]["timeline"]["episodes"]))
+        self.assertEqual(100, audit["timeline"]["points"][72]["above_sla"])
         window_audit = audit["measurement_windows"][0]
-        self.assertEqual([], window_audit["timeline"]["episodes"])
-        self.assertEqual("UNAVAILABLE", window_audit["timeline"]["status"])
-        self.assertEqual("UNAVAILABLE", window_audit["timeline"]["episode_status"])
+        self.assertEqual("AVAILABLE", window_audit["timeline"]["status"])
         self.assertEqual("full_target_completion_timeline", window_audit["timeline"]["source"])
-        self.assertEqual([], window_audit["topics"]["order.events.v1"]["episode_intersections"])
+        self.assertEqual(0, sum(point["above_sla"] for point in window_audit["timeline"]["points"]))
+        self.assertEqual(100, window_audit["topics"]["order.events.v1"]["e2e_latency"]["exceeded"])
+        self.assertNotIn("episode", repr(window_audit))
 
     def test_window_totals_merge_topic_latency_including_late_completion(self) -> None:
         lines = [
@@ -336,14 +342,13 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertEqual(1490, latency["p99"])
         self.assertEqual(1500, latency["max"])
 
-    def test_fractional_window_projects_points_peaks_and_observation_consistently(self) -> None:
+    def test_fractional_window_projects_points_and_observation_consistently(self) -> None:
         start_ms = 1_000_000
         stats = analyzer.TimelineStats(start_ms)
         for second, latency_ms, count in ((4, 5000, 1000), (9, 3000, 100)):
             for _ in range(count):
                 stats.add_latency(start_ms + second * 1000, latency_ms)
         timeline = stats.summary(2000, observed_until_second=10)
-        self.assertEqual(5000, timeline["episodes"][0]["peak_p999_ms"])
 
         def project(start_offset_ms: int, end_offset_ms: int) -> dict[str, object]:
             window = analyzer.MeasurementWindow(
@@ -356,21 +361,8 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertEqual((9.5, 9.75), (
             fractional["observed_from_second"], fractional["observed_until_second"],
         ))
-        self.assertEqual("HAS_EPISODES", fractional["episode_status"])
-        self.assertEqual(0.25, fractional["computed_p99_seconds"])
-        self.assertEqual(0, fractional["unavailable_p99_seconds"])
-        episode, = fractional["episodes"]
-        self.assertEqual((9.5, 9.75, 0.25), (
-            episode["start_second"], episode["end_second"], episode["duration_seconds"],
-        ))
-        self.assertEqual(3000, episode["peak_p99_ms"])
-        self.assertEqual(100, episode["peak_p99_samples"])
-        self.assertIsNone(episode["peak_p999_ms"])
-        self.assertIsNone(episode["peak_p999_samples"])
-
-        mixed = project(3750, 4500)
-        self.assertEqual(0.5, mixed["computed_p99_seconds"])
-        self.assertEqual(0.25, mixed["unavailable_p99_seconds"])
+        self.assertEqual("AVAILABLE", fractional["status"])
+        self.assertEqual([3, 4], [point["second"] for point in project(3750, 4500)["points"]])
 
         truncated = project(9000, 15000)
         self.assertEqual(15, truncated["window_end_second"])
@@ -378,14 +370,11 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
             truncated["observed_from_second"], truncated["observed_until_second"],
         ))
         self.assertEqual([9, 10], [point["second"] for point in truncated["points"]])
-        self.assertEqual(2, truncated["computed_p99_seconds"])
-        self.assertEqual(0, truncated["unavailable_p99_seconds"])
         outside = project(11000, 15000)
         self.assertIsNone(outside["observed_from_second"])
         self.assertIsNone(outside["observed_until_second"])
         self.assertEqual([], outside["points"])
-        self.assertEqual([], outside["episodes"])
-        self.assertEqual("UNAVAILABLE", outside["episode_status"])
+        self.assertEqual("UNAVAILABLE", outside["status"])
 
     def test_target_flow_excludes_diagnostic_topics_but_keeps_them_in_topic_evidence(self) -> None:
         start_ms = 1_000_000
