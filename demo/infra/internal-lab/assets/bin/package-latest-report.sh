@@ -13,12 +13,17 @@ if [[ ! "${REPORT_OFFSET}" =~ ^(0|[1-9][0-9]*)$ ]]; then
 fi
 
 LAB_ROOT="${LAB_ROOT:-/opt/ckc-lab}"
-INTERNAL_EXPERIMENTS_ROOT="${INTERNAL_EXPERIMENTS_ROOT:-${LAB_ROOT}/results/experiments}"
+script_dir="$(cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")" && pwd)"
+repo_helpers="${script_dir}/../../../shared"
 REPOSITORY_ENV="${LAB_ROOT}/config/repository.env"
 if [[ -z "${CKC_REPOSITORY_ROOT:-}" && -f "${REPOSITORY_ENV}" ]]; then
   # shellcheck disable=SC1090
   source "${REPOSITORY_ENV}"
 fi
+if [[ -z "${CKC_REPOSITORY_ROOT:-}" && -f "${repo_helpers}/result_bundle/finalize.py" ]]; then
+  CKC_REPOSITORY_ROOT="$(cd -- "${script_dir}/../../../../.." && pwd)"
+fi
+checkout_lab="${CKC_REPOSITORY_ROOT:+${CKC_REPOSITORY_ROOT}/.demo-infra/internal-lab}"
 AWS_EXPERIMENTS_ROOT="${AWS_EXPERIMENTS_ROOT:-${CKC_REPOSITORY_ROOT:+${CKC_REPOSITORY_ROOT}/.demo-infra/experiments/aws}}"
 EXPORTS_ROOT="${EXPORTS_ROOT:-${LAB_ROOT}/results/exports}"
 ARCHIVE="${EXPORTS_ROOT}/latest-report.zip"
@@ -34,6 +39,7 @@ consider_report_root() {
   local summary_file="$1"
   local candidate_report_root="$2"
   local source="$3"
+  local source_lab="$4"
   local report_file timestamp candidate_timestamp
   local -a candidate_report_files=()
 
@@ -50,18 +56,32 @@ consider_report_root() {
       timestamp="${candidate_timestamp}"
     fi
   done
-  report_candidates+=("${timestamp}"$'\t'"${candidate_report_root}"$'\t'"${source}")
+  report_candidates+=("${timestamp}"$'\t'"${candidate_report_root}"$'\t'"${source}"$'\t'"${source_lab}")
 }
 
-if [[ -d "${INTERNAL_EXPERIMENTS_ROOT}" ]]; then
+consider_internal_experiments() {
+  local root="$1" source_lab="$2" candidate
+  [[ -d "${root}" ]] || return 0
   while IFS= read -r -d '' candidate; do
-    consider_report_root "${candidate}/summary.json" "${candidate}/reports" "internal-lab:${candidate}"
-  done < <(find "${INTERNAL_EXPERIMENTS_ROOT}" -mindepth 1 -maxdepth 1 -type d -print0)
+    consider_report_root "${candidate}/summary.json" "${candidate}/reports" "internal-lab:${candidate}" "${source_lab}"
+  done < <(find "${root%/}/" -mindepth 1 -maxdepth 1 -type d -print0)
+}
+
+if [[ -n "${INTERNAL_EXPERIMENTS_ROOT:-}" ]]; then
+  consider_internal_experiments "${INTERNAL_EXPERIMENTS_ROOT}" "${LAB_ROOT}"
+else
+  installed_results="${LAB_ROOT}/results/experiments"
+  if [[ -n "${checkout_lab}" && -d "${checkout_lab}/results/experiments" ]]; then
+    consider_internal_experiments "${checkout_lab}/results/experiments" "${checkout_lab}"
+  fi
+  if [[ -z "${checkout_lab}" || ! "${checkout_lab}/results/experiments" -ef "${installed_results}" ]]; then
+    consider_internal_experiments "${installed_results}" "${LAB_ROOT}"
+  fi
 fi
 
 if [[ -n "${AWS_EXPERIMENTS_ROOT}" && -d "${AWS_EXPERIMENTS_ROOT}" ]]; then
   while IFS= read -r -d '' candidate; do
-    consider_report_root "${candidate}/result/summary.json" "${candidate}/result/reports" "aws:${candidate}"
+    consider_report_root "${candidate}/result/summary.json" "${candidate}/result/reports" "aws:${candidate}" "${LAB_ROOT}"
   done < <(find "${AWS_EXPERIMENTS_ROOT}" -mindepth 1 -maxdepth 1 -type d -print0)
 fi
 
@@ -79,7 +99,7 @@ if (( REPORT_OFFSET >= ${#sorted_report_candidates[@]} )); then
   exit 1
 fi
 
-IFS=$'\t' read -r selected_timestamp report_root report_source \
+IFS=$'\t' read -r selected_timestamp report_root report_source source_lab \
   <<< "${sorted_report_candidates[REPORT_OFFSET]}"
 mapfile -d '' report_files < <(find "${report_root}" -mindepth 2 -type f -name report.md -print0 | sort -z)
 
@@ -88,14 +108,12 @@ temporary_dir="$(mktemp -d "${EXPORTS_ROOT}/.latest-report.XXXXXX")"
 temporary_archive="${temporary_dir}/latest-report.zip"
 trap 'rm -rf -- "${temporary_dir}"' EXIT
 
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_helpers="${script_dir}/../../../shared"
 helpers="${LAB_ROOT}/helpers"
 if [[ -f "${repo_helpers}/result_bundle/finalize.py" ]]; then
   helpers="${repo_helpers}"
 fi
 PYTHONPATH="${helpers}${PYTHONPATH:+:${PYTHONPATH}}" \
-  python3 - "${temporary_archive}" "${report_root}" "${LAB_ROOT}" "${CKC_REPOSITORY_ROOT:-}" "${report_files[@]}" <<'PY'
+  python3 - "${temporary_archive}" "${report_root}" "${source_lab}" "${CKC_REPOSITORY_ROOT:-}" "${report_files[@]}" <<'PY'
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory

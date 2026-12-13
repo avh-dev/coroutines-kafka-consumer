@@ -640,6 +640,7 @@
 | [INFRA-421](#infra-421) | Unify Grafana Thread Stats panels for application and Kafka JVMs. | DONE |
 | [INFRA-422](#infra-422) | Set the local HPA versus KEDA no-JIT comparison to 8,000 base TPS. | DONE |
 | [INFRA-423](#infra-423) | Set Spring Kafka comparison to 8,000 TPS and size the load-generator heap. | DONE |
+| [INFRA-424](#infra-424) | Include checkout lab results in the latest report download. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8035,3 +8036,12 @@ Set the common Spring Kafka workload to 8,000 base TPS and set an explicit heap 
 Use a 256–768 MiB heap and a 1280 MiB container limit, matching the successful 8,000 TPS autoscaling comparison.
 The existing planner resolves 28 order, 20 batch, and 176 telemetry partitions for the first five targets. The sixth uses three per topic.
 Passed 100 shared orchestration tests and validated the experiment definition. Runtime verification remains pending.
+
+<a id="infra-424"></a>
+### INFRA-424 - Find the latest checkout lab report
+
+_Date: 2026-12-13_
+
+Include checkout-based internal-lab reports alongside installed lab and AWS results.
+Honor explicit result locations, deduplicate aliased directories, and use the selected lab root for portable paths.
+Passed 296 internal-lab tests. Updated the installed packaging command on optilab and verified the ZIP from the latest finalized checkout report.
