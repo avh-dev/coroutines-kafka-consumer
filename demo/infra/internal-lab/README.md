@@ -766,7 +766,10 @@ recollecting Prometheus, Loki, or audit data:
 The command prints the resulting archive path,
 `/opt/ckc-lab/results/exports/latest-report.zip`.
 It ignores experiments that are still finalizing and reports the selected
-environment and result directory on stderr. Override `AWS_EXPERIMENTS_ROOT`
+environment and result directory on stderr. It searches both the installed
+lab's results and the configured repository's checkout lab results.
+Set `INTERNAL_EXPERIMENTS_ROOT` to search a specific internal-lab result directory.
+Override `AWS_EXPERIMENTS_ROOT`
 when AWS results are stored outside the repository configured during lab
 installation, or `EXPORTS_ROOT` when packaging outside the installed lab's
 download directory.

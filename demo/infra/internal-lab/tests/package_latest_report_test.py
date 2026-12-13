@@ -14,6 +14,61 @@ SCRIPT = Path(__file__).resolve().parents[1] / "assets/bin/package-latest-report
 
 
 class PackageLatestReportTest(unittest.TestCase):
+    def test_installed_lab_discovers_checkout_reports_without_counting_a_link_twice(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            installed = root / "installed"
+            checkout = root / "repository"
+            checkout_lab = checkout / ".demo-infra/internal-lab"
+            installed_results = installed / "results/experiments"
+            checkout_results = checkout_lab / "results/experiments"
+            aws_root = checkout / ".demo-infra/experiments/aws"
+            (installed / "config").mkdir(parents=True)
+            (installed / "config/repository.env").write_text(f"CKC_REPOSITORY_ROOT={checkout}\n")
+
+            for experiment, label, mtime in (
+                (installed_results / "001", "installed", 100),
+                (aws_root / "session/result", "aws", 200),
+                (checkout_results / "002", "checkout", 300),
+            ):
+                reports = experiment / "reports" / label
+                reports.mkdir(parents=True)
+                (experiment / "summary.json").write_text("{}")
+                report = reports / "report.md"
+                report.write_text(label)
+                os.utime(report, (mtime, mtime))
+
+            with (checkout_results / "002/reports/checkout/report-model.yaml").open("w") as model:
+                yaml.safe_dump({"config_path": str(checkout_lab / "config/lab.env")}, model)
+            env = {**os.environ, "LAB_ROOT": str(installed)}
+            for key in ("CKC_REPOSITORY_ROOT", "AWS_EXPERIMENTS_ROOT", "INTERNAL_EXPERIMENTS_ROOT", "EXPORTS_ROOT"):
+                env.pop(key, None)
+
+            def package(*args: str, **overrides: str) -> tuple[str, str, dict | None]:
+                result = subprocess.run(
+                    ["bash", str(SCRIPT), *args], env={**env, **overrides},
+                    text=True, capture_output=True, check=True,
+                )
+                with zipfile.ZipFile(result.stdout.strip()) as archive:
+                    model = yaml.safe_load(archive.read("report-model.yaml")) if "report-model.yaml" in archive.namelist() else None
+                    return result.stderr, archive.read("report.md").decode(), model
+
+            source, report, model = package()
+            self.assertIn(f"source=internal-lab:{checkout_results / '002'}", source)
+            self.assertEqual("checkout", report)
+            self.assertEqual({"config_path": "$LAB_ROOT/config/lab.env"}, model)
+            self.assertEqual("aws", package("1")[1])
+            self.assertEqual("installed", package("2")[1])
+            self.assertEqual("aws", package(INTERNAL_EXPERIMENTS_ROOT=str(installed_results))[1])
+
+            (installed_results / "001").rename(checkout_results / "001")
+            installed_results.rmdir()
+            installed_results.symlink_to(checkout_results, target_is_directory=True)
+            self.assertEqual("checkout", package()[1])
+            self.assertEqual({"config_path": "$LAB_ROOT/config/lab.env"}, package()[2])
+            self.assertEqual("aws", package("1")[1])
+            self.assertEqual("installed", package("2")[1])
+
     def test_packages_newest_completed_report_across_internal_lab_and_aws(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             lab_root = Path(directory)
