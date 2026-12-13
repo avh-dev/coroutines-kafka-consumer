@@ -1,7 +1,7 @@
 schema_version: 2
 name: spring-kafka-processing-models-comparison
 description: >-
-  Compare five Spring Kafka processing models at 10,000 messages per second.
+  Compare five Spring Kafka processing models at 8,000 messages per second.
   The baseline processes records inline with one listener per partition.
   The second target keeps one listener per partition and hands records off to
   a platform thread pool. The remaining targets use one listener per topic
@@ -36,7 +36,9 @@ workload:
   load:
     shards: 1
     workers: 8
-    base_tps: 10000
+    base_tps: 8000
+    memory_limit: 1280Mi
+    java_options: -Xms256m -Xmx768m -XX:+UseSerialGC
     kafka_producer_linger_ms: 100
     kafka_producer_batch_size: 131072
     kafka_producer_compression_type: lz4
