@@ -469,10 +469,7 @@ def render_target_timeline(
             text += label(content_right, py, detail, "legend-label", "end")
         return text
 
-    def series_key_width(name: str) -> float:
-        return swatch_width + swatch_gap + estimated_text_width(name, LABEL_FONT_SIZE) * 0.90 + badge_gap + badge_size
-
-    def series_key(px: float, py: float, key: str, name: str, source: str) -> str:
+    def series_key(px: float, py: float, key: str, name: str, source: str, text_width: float) -> str:
         if key == "processed":
             swatch = (
                 f'<rect x="0" y="-10" width="{swatch_width}" height="10" fill="{PROCESSED_FILL}"/>'
@@ -484,11 +481,13 @@ def render_target_timeline(
             swatch = trace(f"M0,-2h{swatch_width / 2:g}v-6h{swatch_width / 2:g}", REPLICAS, 2.2)
         else:
             swatch = trace(f"M0,-5h{swatch_width}", PUBLISHED, 2.2)
-        badge_x = series_key_width(name) - badge_size
-        text_end = badge_x - badge_gap
+        text_x = swatch_width + swatch_gap
+        badge_x = text_x + text_width + badge_gap
         return (
             f'<g data-legend-series="{key}" transform="translate({px:.2f} {py:.2f})">'
-            f'{swatch}{label(text_end, 0, name, "legend-label", "end")}{source_badge(badge_x, 0, source)}</g>'
+            f'{swatch}<text class="legend-label throughput-key" x="{text_x}" y="0" '
+            f'textLength="{text_width:.2f}" lengthAdjust="spacingAndGlyphs">{esc(name)}</text>'
+            f'{source_badge(badge_x, 0, source)}</g>'
         )
 
     windows = sorted({
@@ -501,6 +500,7 @@ def render_target_timeline(
         f".panel-title{{font-size:{PANEL_FONT_SIZE}px;font-weight:600;fill:{TEXT_PRIMARY}}}"
         f".topic-title,.legend-title{{font-size:16px;font-weight:600;fill:{TEXT_PRIMARY}}}"
         f".legend-label,.axis-label{{font-size:{LABEL_FONT_SIZE}px;font-weight:400;fill:{TEXT_SECONDARY}}}"
+        '.throughput-key{font-family:"Noto Sans",Arial,sans-serif}'
         ".axis-label,.metric-value,.bar-count{font-variant-numeric:tabular-nums}"
         ".source-audit,.source-prometheus{font-size:11px;font-weight:700}"
         ".source-audit{fill:#1d4ed8}.source-prometheus{fill:#c2410c}"
@@ -515,19 +515,22 @@ def render_target_timeline(
         heading(latency_panel_top, "P99 end-to-end latency", latency_note, "audit"),
         label(left - 10, flow_top - 16, "msg/s", "legend-label", "end"),
     ]
-    above_label = "Above E2E target" if any(value is not None for _, value in flow["above_sla"]) else "Above E2E target unavailable"
+    has_above = any(value is not None for _, value in flow["above_sla"])
+    above_label = "Above E2E target" if has_above else "Above E2E target unavailable"
+    # Natural Noto Sans advances at 15 px, scaled with the label size. SVG fits any fallback font.
     legend = (
-        ("published", "Published", "audit"),
-        ("processed", "Successfully processed", "audit"),
-        ("above", above_label, "audit"),
-        ("pods", "Application pods", "prometheus"),
+        ("published", "Published", "audit", 69.45),
+        ("processed", "Successfully processed", "audit", 160.36),
+        ("above", above_label, "audit", 119.70 if has_above else 204.30),
+        ("pods", "Application pods", "prometheus", 117.63),
     )
-    legend_widths = [series_key_width(name) for _, name, _ in legend]
-    group_gap = (right - left - sum(legend_widths)) / (len(legend) - 1)
+    text_widths = [advance * LABEL_FONT_SIZE / 15 for *_, advance in legend]
+    key_insets = swatch_width + swatch_gap + badge_gap + badge_size
+    group_gap = (right - left - sum(text_widths) - len(legend) * key_insets) / (len(legend) - 1)
     entry_x = left
-    for (key, name, source), entry_width in zip(legend, legend_widths, strict=True):
-        body.append(series_key(entry_x, flow_legend_y, key, name, source))
-        entry_x += entry_width + group_gap
+    for (key, name, source, _), text_width in zip(legend, text_widths, strict=True):
+        body.append(series_key(entry_x, flow_legend_y, key, name, source, text_width))
+        entry_x += key_insets + text_width + group_gap
 
     time_divisor, time_unit = (60, "min") if total >= 300 else (1, "s")
     tick = max(time_divisor, horizontal_tick_seconds(total, right - left))

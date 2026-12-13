@@ -1763,9 +1763,12 @@ class ExperimentReportTest(unittest.TestCase):
         for group in groups:
             caption = group.find("svg:text", ns)
             circle = group.find("svg:g[@data-metric-source]/svg:circle", ns)
-            self.assertEqual("end", caption.get("text-anchor"))
-            self.assertNotIn("textLength", caption.attrib)
-            self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - float(caption.get("x")), places=2)
+            marker_end = 22
+            text_x = float(caption.get("x"))
+            text_end = text_x + float(caption.get("textLength"))
+            self.assertEqual(8, text_x - marker_end)
+            self.assertEqual("spacingAndGlyphs", caption.get("lengthAdjust"))
+            self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - text_end, places=2)
         _, legend_y = groups[0].get("transform").removeprefix("translate(").removesuffix(")").split()
         topic_heading = long_document.find('svg:text[@class="topic-title"]', ns)
         distribution_notice = next(text for text in long_document.findall("svg:text", ns)
