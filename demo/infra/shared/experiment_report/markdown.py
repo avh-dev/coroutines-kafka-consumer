@@ -7,7 +7,7 @@ from typing import Any
 
 from .autoscaling import autoscalers, differing_settings
 from .model import ExperimentReport, TargetReport
-from .results_timeline import drain_description, timeline_filename
+from .results_timeline import THROUGHPUT_WINDOW_SECONDS, drain_description, timeline_filename
 from .theme import topic_palette
 from .warmup import RESOURCE_ROWS, WARMUP_PROFILE_KEYS
 
@@ -63,8 +63,9 @@ def report_methodology() -> list[str]:
         "## Methodology and artifacts",
         "",
         "Audit throughput counts unique Kafka publications and first successful completions by event second. "
-        "Published and Successfully processed use a centered three-point median over consecutive one-second counts. "
-        "The curves omit vertices within one pixel of the filtered series. The red fill shows raw counts above the "
+        f"Published and Successfully processed use a trailing {THROUGHPUT_WINDOW_SECONDS}-second moving average "
+        "of consecutive one-second counts. The curves omit vertices within one pixel of the averaged series. "
+        "The red fill shows raw counts above the "
         "E2E target with a minimum visible width of one SVG pixel. "
         "Per-topic P99 is calculated from individual E2E latency measurements "
         "in the preceding 60 seconds, including the plotted second. Archived charts show their recorded window size.",

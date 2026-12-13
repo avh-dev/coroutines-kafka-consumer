@@ -40,7 +40,7 @@ from experiment_report.markdown import (  # noqa: E402
 from experiment_report.model import ExperimentReport, LatencySlaResult  # noqa: E402
 from experiment_report.prometheus import STANDARD_MEASUREMENTS  # noqa: E402
 from experiment_report import svg as svg_renderer  # noqa: E402
-from experiment_report.results_timeline import drain_description, reduce_flow_noise, results_timeline_svgs, simplify_flow  # noqa: E402
+from experiment_report.results_timeline import drain_description, results_timeline_svgs, simplify_flow, smooth_flow  # noqa: E402
 
 
 class ExperimentReportTest(unittest.TestCase):
@@ -1784,7 +1784,7 @@ class ExperimentReportTest(unittest.TestCase):
         markdown = render_markdown(report)
         self.assertLess(markdown.index("</tbody></table>", markdown.index("## Results")), markdown.index("## Results timeline"))
         self.assertIn("### partial · warmup off", markdown)
-        self.assertIn("1 s audit counts", long_svg)
+        self.assertIn("20 s average", long_svg)
         self.assertIn("seconds · 5 s window", long_svg)
         self.assertNotIn("p99 with a longer window", long_svg)
         self.assertNotIn("15- or 30-second window", markdown)
@@ -1912,11 +1912,17 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn((3, 80), simplified)
         self.assertIn((5, None), simplified)
 
-    def test_flow_median_removes_isolated_noise_and_keeps_a_sustained_dip(self) -> None:
-        points = list(enumerate((100, 103, 100, 80, 80, 100, None, 200)))
-        filtered = reduce_flow_noise(points)
-        self.assertEqual(list(enumerate((100, 100, 100, 80, 80, 100, None, 200))), filtered)
-        self.assertEqual((1, 103), points[1])
+    def test_flow_average_keeps_a_backlog_dip_and_recovery(self) -> None:
+        raw = list(enumerate([100] * 20 + [80] * 10 + [120] * 20 + [100] * 20))
+        raw.extend([(75, 135), (76, None), (77, 120)])
+        averaged = dict(smooth_flow(raw))
+        self.assertEqual(100, averaged[19])
+        self.assertEqual(90, averaged[29])
+        self.assertEqual(120, averaged[49])
+        self.assertEqual(100, averaged[69])
+        self.assertEqual(135, averaged[75])
+        self.assertIsNone(averaged[76])
+        self.assertEqual(120, averaged[77])
 
     def test_drain_uses_raw_events(self) -> None:
         raw = [{"second": 0, "published": 20, "processed": 0}, {"second": 82, "published": 0, "processed": 1}]

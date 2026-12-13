@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from statistics import median
 from typing import Any
 
 from .analyze import parse_load_profile
@@ -14,6 +14,7 @@ from .svg import esc, estimated_text_width, horizontal_tick_seconds, nice_step, 
 from .theme import TOPIC_PALETTE, topic_palette
 
 
+THROUGHPUT_WINDOW_SECONDS = 20
 FLOW_SIMPLIFICATION_PX = 1.0
 PROCESSED_FILL = "#e3f3e8"
 ABOVE_SLA_FILL = "#e58888"
@@ -74,13 +75,25 @@ def topic_timeline(target: TargetReport, topic: str) -> dict[str, Any]:
     return target.topic_evidence.get(topic, {}).get("timeline") or {}
 
 
-def reduce_flow_noise(points: list[tuple[int, float | None]]) -> list[tuple[int, float | None]]:
-    filtered = points.copy()
-    for index in range(1, len(points) - 1):
-        (before, left), (second, value), (after, right) = points[index - 1:index + 2]
-        if before == second - 1 and after == second + 1 and left is not None and value is not None and right is not None:
-            filtered[index] = second, median((left, value, right))
-    return filtered
+def smooth_flow(points: list[tuple[int, float | None]]) -> list[tuple[int, float | None]]:
+    window: deque[float] = deque()
+    total = 0.0
+    previous = None
+    result = []
+    for second, value in points:
+        if previous is None or second != previous + 1 or value is None:
+            window.clear()
+            total = 0.0
+        previous = second
+        if value is None:
+            result.append((second, None))
+            continue
+        if len(window) == THROUGHPUT_WINDOW_SECONDS:
+            total -= window.popleft()
+        window.append(value)
+        total += value
+        result.append((second, total / len(window)))
+    return result
 
 
 def simplify_flow(
@@ -241,7 +254,7 @@ def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:
     ]
     for flow in flows:
         for key in ("processed", "published"):
-            flow[key] = reduce_flow_noise(flow[key])
+            flow[key] = smooth_flow(flow[key])
     flow_max = max(
         (value for flow in flows for series in flow.values() for second, value in series
          if second >= 0 and value is not None),
@@ -433,7 +446,7 @@ def render_target_timeline(
         f'<rect data-panel="latency" x="{panel_inset}" y="{latency_panel_top}" width="{width - 2 * panel_inset}" '
         f'height="{latency_panel_bottom - latency_panel_top}" rx="12" fill="#f0f5f9" stroke="#b5c8e3"/>',
         label(content_left, flow_panel_top + 30, "Throughput & E2E target", "panel-title"),
-        label(385, flow_panel_top + 30, "1 s audit counts", "legend-label"),
+        label(385, flow_panel_top + 30, f"{THROUGHPUT_WINDOW_SECONDS} s average", "legend-label"),
         label(left - 9, flow_top - 17, "msg/s", "legend-label", "end"),
     ]
     above_label = "Above E2E target" if any(value is not None for _, value in flow["above_sla"]) else "Above E2E target unavailable"
