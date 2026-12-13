@@ -19,10 +19,14 @@ class LatencyDistribution:
     def above_sla(self) -> int:
         return sum(sum(histogram.values()) for histogram in self.excess_by_topic.values())
 
-    def bins(self, boundaries: list[int]) -> dict[str, list[int]]:
+    @property
+    def max_excess_ms(self) -> float:
+        return max((max(histogram) for histogram in self.excess_by_topic.values()), default=0)
+
+    def bins(self, boundaries: list[int], include_tail: bool) -> dict[str, list[int]]:
         result = {}
         for topic, histogram in self.excess_by_topic.items():
-            counts = [0] * (len(boundaries) + 1)
+            counts = [0] * (len(boundaries) + include_tail)
             for excess, count in histogram.items():
                 counts[bisect_left(boundaries, excess)] += count
             result[topic] = counts
@@ -68,7 +72,7 @@ def target_latency_distribution(target: TargetReport, topics: list[str]) -> Late
         })
         measured, exceeded = sum(histogram.values()), sum(excesses.values())
         if measured != latency.get("assessed", measured) or exceeded != latency.get("exceeded", exceeded):
-            logging.getLogger(__name__).warning("%s: SLA counts and latency histogram disagree for %s", target.name, topic)
+            logging.getLogger(__name__).warning("%s: E2E target counts and latency histogram disagree for %s", target.name, topic)
             return None
         assessed += measured
         if excesses:
@@ -77,7 +81,7 @@ def target_latency_distribution(target: TargetReport, topics: list[str]) -> Late
         return None
     if processed - assessed > max(10, processed * 0.01):
         logging.getLogger(__name__).warning(
-            "%s: SLA could be assessed for %s of %s successful completions",
+            "%s: The E2E target could be assessed for %s of %s successful completions",
             target.name, assessed, processed,
         )
     return LatencyDistribution(assessed, excess_by_topic)
@@ -95,5 +99,13 @@ def shared_latency_boundaries(distributions: list[LatencyDistribution | None]) -
              for excess in histogram),
             default=0,
         )
-    width = max(1, round(nice_step(upper, target_ticks=10)))
-    return [width * index for index in range(1, math.ceil(upper / width) + 1)]
+    if 0 < upper < 1_000:
+        width = max(1, round(nice_step(upper, target_ticks=10)))
+        cutoff = upper
+    elif upper <= 25_000:
+        width = 1_000
+        cutoff = min(upper, 20_000)
+    else:
+        width = max(1_000, round(nice_step(upper, target_ticks=20)))
+        cutoff = upper
+    return [width * index for index in range(1, math.ceil(cutoff / width) + 1)]

@@ -63,20 +63,21 @@ def report_methodology() -> list[str]:
         "## Methodology and artifacts",
         "",
         "Audit throughput counts unique Kafka publications and first successful completions by event second. "
-        f"Published, Successfully processed, and Above SLA use the same trailing {THROUGHPUT_WINDOW_SECONDS}-second "
+        f"Published, Successfully processed, and Above E2E target use the same trailing {THROUGHPUT_WINDOW_SECONDS}-second "
         "mean and a one-second step. Per-topic P99 is calculated from individual E2E latency measurements "
         "in the preceding 60 seconds, including the plotted second. Archived charts show their recorded window size.",
         "When the peak-to-cooldown transition is covered, the right-hand pod axis aligns the last sample before the transition with the peak Published rate up to that point. Read each target's pod counts from its own axis.",
         "",
-        "A successful completion exceeds SLA when its E2E latency is strictly greater than its topic's configured limit. "
+        "A successful completion exceeds the E2E target when its E2E latency is strictly greater than its topic's configured limit. "
         "The timeline sums these messages across topics by completion second. The red area is part of the processed rate.",
         "",
-        "The distribution uses exact full-run audit counts. Each message above SLA contributes once, in the interval "
-        "for its measured latency minus its topic's SLA. Each interval includes its upper endpoint. Targets share equal-width "
-        "intervals up to a rounded boundary based on the largest target P99.9 excess. For sparse targets, the largest "
-        "observation is excluded from that estimate. If every target with violations has a single observation, the smallest sets the scale. "
-        "The final interval contains the remaining tail. Timeline smoothing affects only the charts. Full-run counts, "
-        "percentiles and SLA criteria use the underlying audit measurements.",
+        "The distribution uses exact full-run audit counts. Each message above its E2E target contributes once, in the interval "
+        "for its measured latency minus its topic's E2E target. Each interval includes its upper endpoint. "
+        "Compared targets share interval boundaries and a count axis. The widest target P99.9 excess sets the range. "
+        "From 1 to 25 seconds, the report uses one-second intervals up to 20 seconds. Longer ranges use wider "
+        "intervals and subsecond ranges use finer ones. A final interval appears when any target has observations beyond the last regular boundary. "
+        "The maximum is shown beside each target's last occupied interval. Timeline smoothing affects only the charts. Full-run counts, "
+        "percentiles and E2E target criteria use the underlying audit measurements.",
         "",
         "Measurement-window E2E latency follows publication cohorts, including valid completions after the window. Cohort membership uses the publication audit timestamp. Prometheus rates and resource samples cover the corresponding time interval. Reserved CPU integrates configured requests for the application and dedicated Warmup Kafka across the full target, including preparation.",
         "",
@@ -1653,7 +1654,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             if rule:
                 cells.append(f"{escaped(rule.title)} · {display}")
     if any(rule_cells):
-        row("Latency SLA criteria", ["<br>".join(cells) if cells else "—" for cells in rule_cells], "audit")
+        row("E2E target criteria", ["<br>".join(cells) if cells else "—" for cells in rule_cells], "audit")
     for topic in e2e_topics:
         values = [target.topic_evidence.get(topic, {}) for target in targets]
         if any((value.get("e2e_latency") or {}).get("limit_ms") is not None for value in values):

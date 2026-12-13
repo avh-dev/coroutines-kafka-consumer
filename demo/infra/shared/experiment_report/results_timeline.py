@@ -20,7 +20,10 @@ PROCESSED_FILL = "#e3f3e8"
 ABOVE_SLA_FILL = "#f9dddd"
 PUBLISHED = "#1d4ed8"
 PROCESSED = "#047857"
-REPLICAS = "#7e22ce"
+REPLICAS = "#9a4a14"
+E2E_TARGET = "#b91c1c"
+PANEL_FONT_SIZE = 25
+LABEL_FONT_SIZE = 16
 CHAOS = "#a21caf"
 ABOVE_SLA = "#b91c1c"
 CHAOS_COLORS = {
@@ -281,12 +284,24 @@ def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:
     flow_scale = axis_scale(flow_max, ticks=5)
     distributions = [target_latency_distribution(target, topics) for target in report.targets]
     boundaries = shared_latency_boundaries(distributions)
+    include_tail = bool(boundaries) and any(
+        distribution.max_excess_ms > boundaries[-1] for distribution in distributions if distribution
+    )
+    histogram_bins = [
+        distribution.bins(boundaries, include_tail) if distribution else {}
+        for distribution in distributions
+    ]
+    peak_count = max((
+        sum(column) for bins in histogram_bins if bins for column in zip(*bins.values(), strict=True)
+    ), default=1)
+    scale, tick_step = axis_scale(peak_count, ticks=4)
+    histogram_scale = (max(1, scale), max(1, tick_step))
     return {
         timeline_filename(index): render_target_timeline(
-            target, flow, flow_scale, replicas, ready, pod_scale, anchor, topics, distribution, boundaries,
+            target, flow, flow_scale, replicas, ready, pod_scale, anchor, topics, distribution, boundaries, bins, histogram_scale,
         )
-        for index, (target, flow, (replicas, ready), anchor, distribution) in enumerate(
-            zip(report.targets, flows, replica_data, anchors, distributions, strict=True)
+        for index, (target, flow, (replicas, ready), anchor, distribution, bins) in enumerate(
+            zip(report.targets, flows, replica_data, anchors, distributions, histogram_bins, strict=True)
         )
     }
 
@@ -302,13 +317,15 @@ def render_target_timeline(
     topics: list[str],
     distribution: LatencyDistribution | None,
     boundaries: list[int],
+    bins: dict[str, list[int]],
+    histogram_scale: tuple[float, float],
 ) -> str:
     width, left, right = 1100, 100, 996
     panel_inset, content_left = 8, 24
-    flow_panel_top, flow_top, flow_height = 8, 96, 220
+    flow_panel_top, flow_top, flow_height = 8, 111, 220
     flow_bottom = flow_top + flow_height
     latency_panel_top = flow_bottom + 30
-    topic_height, topic_spacing = 114, 156
+    topic_height, topic_spacing = 114, 160
     first_topic = latency_panel_top + 80
     topic_tops = {topic: first_topic + row * topic_spacing for row, topic in enumerate(topics)}
     latency_data = {topic: topic_timeline(target, topic) for topic in topics}
@@ -336,7 +353,7 @@ def render_target_timeline(
     distribution_top = height + 12
     has_distribution = distribution is not None and distribution.assessed > 0
     has_violations = has_distribution and distribution.above_sla > 0
-    distribution_height = 354 if has_violations else 136 if has_distribution else 84
+    distribution_height = 397 if has_violations else 136 if has_distribution else 84
     height = distribution_top + distribution_height + panel_inset
 
     # Keep real gaps as explicit breaks while simplifying the shared vertices.
@@ -367,10 +384,9 @@ def render_target_timeline(
         )
 
     def trace(path: str, color: str, stroke_width: float = 1.8) -> str:
-        dash = ' stroke-dasharray="7 4"' if color == REPLICAS else ""
         return (
             f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{stroke_width}" '
-            f'stroke-linecap="round" stroke-linejoin="round"{dash}/>'
+            'stroke-linecap="round" stroke-linejoin="round"/>'
         )
 
     def chaos_symbol(px: float, py: float, outcome: str) -> str:
@@ -396,7 +412,7 @@ def render_target_timeline(
     swatch_width, swatch_gap = 22, 7
 
     def series_key_width(name: str) -> float:
-        return swatch_width + swatch_gap + estimated_text_width(name, 14) * 0.9 + badge_gap + 2 * badge_radius
+        return swatch_width + swatch_gap + estimated_text_width(name, LABEL_FONT_SIZE) * 0.94 + badge_gap + 2 * badge_radius
 
     def series_key(px: float, py: float, name: str, color: str, source: str) -> list[str]:
         name_x = px + swatch_width + swatch_gap
@@ -411,40 +427,40 @@ def render_target_timeline(
 
     body = [
         "<style>"
-        ".panel-title{font-size:22px;font-weight:650;fill:#1e3a5f}"
-        ".topic-title{font-size:16px;font-weight:650;fill:#1e3a5f}"
-        ".legend-title{font-size:15px;font-weight:600;fill:#1e3a5f}"
-        ".legend-label,.axis-label{font-size:14px;fill:#475569}"
+        f".panel-title{{font-size:{PANEL_FONT_SIZE}px;font-weight:650;fill:#1e3a5f}}"
+        ".topic-title{font-size:18px;font-weight:650;fill:#1e3a5f}"
+        ".legend-title{font-size:17px;font-weight:600;fill:#1e3a5f}"
+        f".legend-label,.axis-label{{font-size:{LABEL_FONT_SIZE}px;fill:#475569}}"
         ".source-audit,.source-prometheus{font-size:12px;font-weight:700}"
         ".source-audit{fill:#1d4ed8}.source-prometheus{fill:#c2410c}"
-        ".sla-within,.sla-above{font-size:16px;font-weight:650}"
-        f".sla-within{{fill:{PROCESSED}}}.sla-above{{fill:{ABOVE_SLA}}}"
+        ".target-within,.target-above{font-size:18px;font-weight:650}"
+        f".target-within{{fill:{PROCESSED}}}.target-above{{fill:{ABOVE_SLA}}}"
         "</style>",
         f'<rect data-panel="throughput" x="{panel_inset}" y="{flow_panel_top}" width="{width - 2 * panel_inset}" '
         f'height="{flow_bottom - flow_panel_top + 16}" rx="12" fill="#edf4fc" stroke="#b5c8e3"/>',
         f'<rect data-panel="latency" x="{panel_inset}" y="{latency_panel_top}" width="{width - 2 * panel_inset}" '
         f'height="{latency_panel_bottom - latency_panel_top}" rx="12" fill="#f0f5f9" stroke="#b5c8e3"/>',
-        label(content_left, flow_panel_top + 30, "Throughput & SLA", "panel-title"),
-        label(230, flow_panel_top + 30, f"{THROUGHPUT_WINDOW_SECONDS} s average", "legend-label"),
+        label(content_left, flow_panel_top + 30, "Throughput & E2E target", "panel-title"),
+        label(385, flow_panel_top + 30, f"{THROUGHPUT_WINDOW_SECONDS} s average", "legend-label"),
         label(left - 9, flow_top - 11, "msg/s", "legend-label", "end"),
     ]
-    above_label = "Above SLA" if any(value is not None for _, value in flow["above_sla"]) else "Above SLA unavailable"
+    above_label = "Above E2E target" if any(value is not None for _, value in flow["above_sla"]) else "Above E2E target unavailable"
     for px, color, name, source in (
         (left, PUBLISHED, "Published", "audit"),
         (left + series_key_width("Published") + 25, PROCESSED, "Successfully processed", "audit"),
         (left + series_key_width("Published") + series_key_width("Successfully processed") + 50, ABOVE_SLA, above_label, "audit"),
         (right - series_key_width("Application pods"), REPLICAS, "Application pods", "prometheus"),
     ):
-        body.extend(series_key(px, flow_panel_top + 56, name, color, source))
+        body.extend(series_key(px, flow_panel_top + 63, name, color, source))
 
     panel_title_y = latency_panel_top + 30
     windows = sorted({
         data["window_seconds"] for data in latency_data.values() if data.get("points") and data.get("window_seconds")
     })
     windows_label = " / ".join(f"{window:g} s" for window in windows)
-    latency_note = "p99 · seconds" + (f" · {windows_label} window" if windows_label else "")
-    latency_title = "End-to-end latency"
-    latency_title_end = content_left + estimated_text_width(latency_title, 22) * 0.93
+    latency_note = "seconds" + (f" · {windows_label} window" if windows_label else "")
+    latency_title = "P99 end-to-end latency"
+    latency_title_end = content_left + estimated_text_width(latency_title, PANEL_FONT_SIZE) * 0.92
     latency_badge_x = latency_title_end + badge_gap + badge_radius
     body.extend([
         label(latency_title_end, panel_title_y, latency_title, "panel-title", "end"),
@@ -486,6 +502,7 @@ def render_target_timeline(
 
     y_flow = grid(flow_top, flow_height, *flow_scale, shade_flow=True)
     latency_axes = {}
+    thresholds = {}
     for topic, data in latency_data.items():
         top = topic_tops[topic]
         threshold_ms = data.get("threshold_ms")
@@ -497,9 +514,10 @@ def render_target_timeline(
             if 0 <= point["second"] <= observed_end
             and (value := point.get("p99_ms")) is not None and math.isfinite(value)
         ), default=0)
-        scale = axis_scale(max(0.001, peak or threshold))
-        title = f"{topic} · SLA ≤ {threshold:g} s" if threshold_ms is not None else topic
-        body.append(label(left, top - 11, title, "topic-title"))
+        scale = axis_scale(max(0.001, peak, threshold * 1.05))
+        if threshold_ms is not None:
+            thresholds[topic] = threshold
+        body.append(label(left, top - 11, topic, "topic-title"))
         latency_axes[topic] = grid(top, topic_height, *scale)
 
     body.append('<g data-time-axis="shared">')
@@ -550,7 +568,7 @@ def render_target_timeline(
 
         ticks = list(range(0, math.floor(pod_max + 1e-9) + 1, pod_step))
         if pod_anchor is not None:
-            ticks = [value for value in ticks if abs(y_pods(value) - y_pods(pod_anchor.pods)) >= 15]
+            ticks = [value for value in ticks if abs(y_pods(value) - y_pods(pod_anchor.pods)) >= 19]
             ticks = sorted([*ticks, pod_anchor.pods])
         for value in ticks:
             body.append(label(right + 8, y_pods(value) + 4, value))
@@ -570,6 +588,11 @@ def render_target_timeline(
         panel_top = topic_tops[topic]
         y_latency = latency_axes[topic]
         body.append(f'<g data-topic="{esc(topic)}" data-source="audit">')
+        if topic in thresholds:
+            threshold = thresholds[topic]
+            py = y_latency(threshold)
+            body.append(line(left, py, right, py, E2E_TARGET, "6 4"))
+            body.append(label(right - 6, py - 5, f"E2E target · {threshold:g} s", anchor="end"))
         step = data.get("step_seconds") or 1
         color = topic_palette(topic)[2]
         path = series_path(
@@ -580,7 +603,7 @@ def render_target_timeline(
         if path:
             body.append(trace(path, color))
         if not path:
-            message = "Insufficient p99 samples" if data.get("points") else "No topic audit timeline"
+            message = "Insufficient P99 samples" if data.get("points") else "No topic audit timeline"
             if any(
                 config.get("kafka_topic") == topic and config.get("processing_mode") == "DISABLED"
                 for config in target.configuration.get("topics", [])
@@ -599,8 +622,8 @@ def render_target_timeline(
             px = content_left + 524 * (index % 2)
             py = events_top + 23 + 23 * (index // 2)
             text = f"{second:,.1f} s · {outcome} · {title}"
-            if estimated_text_width(text, 14) > 486:
-                while estimated_text_width(text + "…", 14) > 486:
+            if estimated_text_width(text, LABEL_FONT_SIZE) > 486:
+                while estimated_text_width(text + "…", LABEL_FONT_SIZE) > 486:
                     text = text[:-1]
                 text = text.rstrip() + "…"
             body.extend((chaos_symbol(px + 5, py - 4, outcome), label(px + 17, py, text, "legend-label")))
@@ -613,7 +636,7 @@ def render_target_timeline(
         f'<rect data-panel="latency-distribution" x="{panel_inset}" y="{distribution_top}" '
         f'width="{width - 2 * panel_inset}" height="{distribution_height}" rx="12" fill="#f0f5f9" stroke="#b5c8e3"/>',
         label(content_left, distribution_top + 30, "End-to-end latency distribution", "panel-title"),
-        source_badge(content_left + 365, distribution_top + 23, "audit"),
+        source_badge(content_left + 407, distribution_top + 23, "audit"),
     ])
     if not has_distribution:
         message = "Latency distribution unavailable"
@@ -624,8 +647,8 @@ def render_target_timeline(
         above = distribution.above_sla
         within = distribution.assessed - above
         for px, name, count, style in (
-            (content_left, "Within SLA", within, "sla-within"),
-            (content_left + 248, "Above SLA", above, "sla-above"),
+            (content_left, "Within E2E target", within, "target-within"),
+            (content_left + 248, "Above E2E target", above, "target-above"),
         ):
             fraction = count / distribution.assessed
             percentage = f"{fraction:.2%}"
@@ -636,19 +659,17 @@ def render_target_timeline(
             body.append(label(px, distribution_top + 61, name, "legend-title"))
             body.append(label(px, distribution_top + 84, f"{count:,} · {percentage}", style))
         if not has_violations:
-            body.append(label(content_left, distribution_top + 114, "No SLA violations", "legend-label"))
+            body.append(label(content_left, distribution_top + 114, "No messages above target", "legend-label"))
     if has_violations:
-        bins = distribution.bins(boundaries)
-        totals = [sum(counts[index] for counts in bins.values()) for index in range(len(boundaries) + 1)]
-        chart_top, chart_bottom = distribution_top + 125, distribution_top + 301
+        totals = [sum(column) for column in zip(*bins.values(), strict=True)]
+        chart_top, chart_bottom = distribution_top + 134, distribution_top + 310
         chart_height = chart_bottom - chart_top
-        scale, step = axis_scale(max(totals), ticks=4)
-        scale, step = max(1, scale), max(1, step)
+        scale, step = histogram_scale
         bar_step = (right - left) / len(totals)
         bar_width = min(72, bar_step * 0.7)
         legend_x = right
         for topic in reversed(topics):
-            legend_width = estimated_text_width(topic, 14) + 35
+            legend_width = estimated_text_width(topic, LABEL_FONT_SIZE) + 35
             legend_x -= legend_width
             body.append(f'<rect x="{legend_x:.2f}" y="{distribution_top + 63}" width="12" height="12" rx="2" fill="{topic_palette(topic)[1]}"/>')
             body.append(label(legend_x + 18, distribution_top + 74, topic, "legend-label"))
@@ -660,10 +681,13 @@ def render_target_timeline(
             body.append(line(left, py, right, py, "#e2e8f0"))
             body.append(label(left - 9, py + 4, f"{value:,.0f}", anchor="end"))
         edges = [0, *boundaries]
+        last_nonzero = max(index for index, count in enumerate(totals) if count)
+        dense = len(totals) > 14
+        count_labels = []
         for index, count in enumerate(totals):
             lower = edges[index]
             upper = boundaries[index] if index < len(boundaries) else None
-            interval = f"+{lower / 1000:g}–{upper / 1000:g}" if upper is not None else f"> +{lower / 1000:g}"
+            interval = f"{lower / 1000:g}–{upper / 1000:g}" if upper is not None else f"> {lower / 1000:g}"
             px = left + bar_step * (index + 0.5)
             py = chart_bottom
             body.append(f'<g data-excess-bin="{index}" data-count="{count}">')
@@ -678,9 +702,25 @@ def render_target_timeline(
                     f'height="{segment_height:.4f}" fill="{topic_palette(topic)[1]}">'
                     f'<title>{esc(topic)} · {segment:,} messages</title></rect>'
                 )
-            body.append(label(px, py - 7, f"{count:,}", "legend-title" if count else "axis-label", "middle"))
-            body.append(label(px, chart_bottom + 20, interval, anchor="middle"))
+            count_y = py - 7
+            count_text = f"{count:,}" if count else ""
+            if count:
+                half_width = estimated_text_width(count_text, 17) / 2 + 3
+                while any(
+                    abs(px - other_x) < half_width + other_width and abs(count_y - other_y) < 17
+                    for other_x, other_y, other_width in count_labels
+                ):
+                    count_y -= 17
+                if count_y < py - 7:
+                    body.append(line(px, count_y + 3, px, py - 2, "#cbd5e1"))
+                count_labels.append((px, count_y, half_width))
+            body.append(label(px, count_y, count_text, "legend-title", "middle"))
+            tick_y = chart_bottom + 20 + (17 if dense and index % 2 else 0)
+            body.append(label(px, tick_y, interval, anchor="middle"))
+            if index == last_nonzero:
+                maximum = f"(max {distribution.max_excess_ms / 1000:g} s)"
+                body.append(label(min(right - 53, max(left + 53, px)), chart_bottom + 56, maximum, anchor="middle"))
             body.append("</g>")
-        body.append(label((left + right) / 2, chart_bottom + 40, "Time above each topic’s SLA · s", anchor="middle"))
+        body.append(label((left + right) / 2, chart_bottom + 77, "Latency above E2E target · s", anchor="middle"))
 
     return svg_document(width, height, body, "Experiment results timeline")

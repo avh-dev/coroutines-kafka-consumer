@@ -1724,10 +1724,13 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual(len(minute_labels), len(set(minute_labels)))
         worker = long_document.find('svg:g[@data-series="worker-pods"]', ns)
         self.assertEqual("prometheus", worker.get("data-source"))
+        pod_trace = worker.find("svg:path", ns)
+        self.assertEqual("#9a4a14", pod_trace.get("stroke"))
+        self.assertNotIn("stroke-dasharray", pod_trace.attrib)
         badges = long_document.findall("svg:g[@data-metric-source]", ns)
         self.assertEqual(["audit", "audit", "audit", "prometheus", "audit", "audit"], [badge.get("data-metric-source") for badge in badges])
         for name, badge in zip(
-            ("Published", "Successfully processed", "Above SLA unavailable", "Application pods", "End-to-end latency"),
+            ("Published", "Successfully processed", "Above E2E target unavailable", "Application pods", "P99 end-to-end latency"),
             badges[:5], strict=True,
         ):
             label = next(element for element in long_document.findall("svg:text", ns) if element.text == name)
@@ -1752,32 +1755,31 @@ class ExperimentReportTest(unittest.TestCase):
         legacy_document = ET.fromstring(legacy_svg)
         legacy_worker = legacy_document.find('svg:g[@data-series="worker-pods"]', ns)
         self.assertIn("Observed application containers · 60 s lookback", legacy_worker.findtext("svg:title", namespaces=ns))
-        self.assertTrue(all("lookback" not in label.text for label in legacy_document.findall("svg:text", ns)))
+        self.assertTrue(all("lookback" not in (label.text or "") for label in legacy_document.findall("svg:text", ns)))
         self.assertNotIn("Last publication", long_svg)
         self.assertIn("Application pod history unavailable", short_svg)
         self.assertIn("Audit throughput unavailable", legacy_svg)
         for document, peak_exceeds_target in ((long_document, True), (ET.fromstring(legacy_svg), False)):
             topic_plot = document.findall('svg:rect[@data-plot-background="true"]', ns)[1]
             order = document.find('svg:g[@data-topic="order.events.v1"]', ns)
-            target_line = order.find('svg:line[@stroke-dasharray="4 3"]', ns)
+            target_line = order.find('svg:line[@stroke-dasharray="6 4"]', ns)
             top_tick = next(label for label in document.findall("svg:text", ns)
                             if float(label.get("y")) == float(topic_plot.get("y")) + 5
                             and label.get("text-anchor") == "end")
+            self.assertGreater(float(target_line.get("y1")), float(topic_plot.get("y")))
             if peak_exceeds_target:
-                self.assertIsNone(target_line)
                 self.assertGreaterEqual(float(top_tick.text), 30)
                 self.assertLess(float(top_tick.text), 45)
             else:
-                self.assertIsNone(target_line)
-                self.assertEqual("1.5", top_tick.text)
+                self.assertEqual("3", top_tick.text)
         self.assertNotIn("data-event", legacy_svg)
         self.assertNotIn("Planned only for the treatment", legacy_svg)
-        self.assertIn("SLA ≤ 2 s", long_svg)
+        self.assertIn("E2E target · 2 s", long_svg)
         markdown = render_markdown(report)
         self.assertLess(markdown.index("</tbody></table>", markdown.index("## Results")), markdown.index("## Results timeline"))
         self.assertIn("### partial · warmup off", markdown)
         self.assertIn("60 s average", long_svg)
-        self.assertIn("p99 · seconds · 5 s window", long_svg)
+        self.assertIn("seconds · 5 s window", long_svg)
         self.assertNotIn("p99 with a longer window", long_svg)
         self.assertNotIn("15- or 30-second window", markdown)
         self.assertNotIn("Planned load", long_svg)
@@ -1822,19 +1824,24 @@ class ExperimentReportTest(unittest.TestCase):
         def labels(bins):
             return [group.findall("svg:text", namespace)[1].text for group in bins]
         self.assertEqual(labels(groups[0]), labels(groups[1]))
-        self.assertEqual("+0–1", labels(groups[0])[0])
-        self.assertEqual("> +6", labels(groups[0])[-1])
+        self.assertEqual("0–1", labels(groups[0])[0])
+        self.assertEqual("> 6", labels(groups[0])[-1])
         self.assertEqual([310, 20, 0, 79, 0, 0, 1], [int(group.get("data-count")) for group in groups[0]])
         segments = groups[0][0].findall("svg:rect", namespace)
         self.assertEqual(["#60a5fa", "#a78bfa"], [segment.get("fill") for segment in segments])
         self.assertEqual(["order.events.v1 · 300 messages", "batch.events.v1 · 10 messages"],
                          [segment.findtext("svg:title", namespaces=namespace) for segment in segments])
         self.assertEqual([0, 0, 39, 0, 0, 10, 1], [int(group.get("data-count")) for group in groups[1]])
+        def bar_height(group):
+            return sum(float(segment.get("height")) for segment in group.findall("svg:rect", namespace))
+
+        self.assertAlmostEqual(310 / 39, bar_height(groups[0][0]) / bar_height(groups[1][2]), places=3)
+        self.assertIn("(max 9997 s)", "".join(groups[0][-1].itertext()))
         for target, bins in zip((first, second), groups[:2], strict=True):
             self.assertEqual(target.delivery["e2e_latency"]["exceeded"], sum(int(group.get("data-count")) for group in bins))
         self.assertEqual([], groups[2])
         self.assertEqual([], groups[3])
-        self.assertIn("No SLA violations", "".join(documents[2].itertext()))
+        self.assertIn("No messages above target", "".join(documents[2].itertext()))
         self.assertIn("Latency distribution unavailable", "".join(documents[3].itertext()))
         areas = documents[0].findall('svg:path[@data-area]', namespace)
         self.assertEqual(["processed", "above_sla"], [area.get("data-area") for area in areas])
