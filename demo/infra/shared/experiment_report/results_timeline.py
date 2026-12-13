@@ -247,14 +247,11 @@ def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:
     ] or list(TOPIC_PALETTE)
     flows = [
         {
-            key: [(point["second"], point.get(key)) for point in target.audit_timeline.get("points", [])]
+            key: smooth_flow([(point["second"], point.get(key)) for point in target.audit_timeline.get("points", [])])
             for key in ("processed", "published", "above_sla")
         }
         for target in report.targets
     ]
-    for flow in flows:
-        for key in ("processed", "published"):
-            flow[key] = smooth_flow(flow[key])
     flow_max = max(
         (value for flow in flows for series in flow.values() for second, value in series
          if second >= 0 and value is not None),
@@ -358,8 +355,7 @@ def render_target_timeline(
 
     # Keep real gaps as explicit breaks while simplifying the shared vertices.
     visible_flow = {}
-    for key in ("published", "processed"):
-        series = flow[key]
+    for key, series in flow.items():
         visible_flow[key] = []
         previous = None
         for second, value in series:
@@ -495,13 +491,10 @@ def render_target_timeline(
             processed = series_path(visible_flow["processed"], x, y, step=math.inf, baseline=y(0))
             if processed:
                 body.append(f'<path data-area="processed" d="{processed}" fill="{PROCESSED_FILL}"/>')
-            above_target = "".join(
-                f"M{x(second):.2f},{y(0):.2f}V{y(count):.2f}"
-                f"H{min(right, max(x(second) + 1, x(second + 1))):.2f}V{y(0):.2f}Z"
-                for second, count in flow["above_sla"] if 0 <= second < total and count is not None and count > 0
-            )
-            if above_target:
-                body.append(f'<path data-area="above_sla" d="{above_target}" fill="{ABOVE_SLA_FILL}"/>')
+            above_target = visible_flow["above_sla"]
+            if any(value is not None and value > 0 for _, value in above_target):
+                path = series_path(above_target, x, y, step=math.inf, baseline=y(0))
+                body.append(f'<path data-area="above_sla" d="{path}" fill="{ABOVE_SLA_FILL}"/>')
         for second in ticks:
             px = x(second)
             body.append(line(px, top, px, top + plot_height, "#e2e8f0"))

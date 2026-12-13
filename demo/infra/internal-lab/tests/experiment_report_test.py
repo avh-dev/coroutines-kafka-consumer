@@ -1852,11 +1852,11 @@ class ExperimentReportTest(unittest.TestCase):
         areas = documents[0].findall('svg:path[@data-area]', namespace)
         self.assertEqual(["processed", "above_sla"], [area.get("data-area") for area in areas])
         green_path, red_path = (area.get("d") for area in areas)
-        self.assertEqual(60, red_path.count("M"))
+        self.assertEqual(1, red_path.count("M"))
         self.assertIsNone(areas[1].get("stroke"))
         self.assertIsNone(documents[0].find('svg:g[@data-series="above_sla"]', namespace))
         self.assertIsNone(documents[2].find('svg:path[@data-area="above_sla"]', namespace))
-        self.assertLess(float(green_path.split("V")[1].split("L")[0]), float(red_path.split("V")[1].split("H")[0]))
+        self.assertLess(float(green_path.split("V")[1].split("L")[0]), float(red_path.split("V")[1].split("L")[0]))
         self.assertIn("60 s window", "".join(documents[0].itertext()))
         markdown = render_markdown(report)
         self.assertIn("410 / 500 · 82.000%", markdown)
@@ -1923,6 +1923,15 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual(135, averaged[75])
         self.assertIsNone(averaged[76])
         self.assertEqual(120, averaged[77])
+
+    def test_above_target_uses_the_same_twenty_second_window_as_processed(self) -> None:
+        processed = smooth_flow([(second, 1640 if second == 74 else 0) for second in range(100)])
+        above = smooth_flow([(second, 1506 if second == 74 else 0) for second in range(100)])
+        self.assertEqual((74, 82), processed[74])
+        self.assertEqual((74, 75.3), above[74])
+        self.assertEqual((93, 75.3), above[93])
+        self.assertEqual((94, 0), above[94])
+        self.assertTrue(all(red <= green for (_, red), (_, green) in zip(above, processed, strict=True)))
 
     def test_drain_uses_raw_events(self) -> None:
         raw = [{"second": 0, "published": 20, "processed": 0}, {"second": 82, "published": 0, "processed": 1}]

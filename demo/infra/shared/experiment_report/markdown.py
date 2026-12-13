@@ -63,16 +63,15 @@ def report_methodology() -> list[str]:
         "## Methodology and artifacts",
         "",
         "Audit throughput counts unique Kafka publications and first successful completions by event second. "
-        f"Published and Successfully processed use a trailing {THROUGHPUT_WINDOW_SECONDS}-second moving average "
-        "of consecutive one-second counts. The curves omit vertices within one pixel of the averaged series. "
-        "The red fill shows raw counts above the "
-        "E2E target with a minimum visible width of one SVG pixel. "
+        f"Published, Successfully processed, and the red Above E2E target area use the same trailing "
+        f"{THROUGHPUT_WINDOW_SECONDS}-second moving average of consecutive one-second counts. "
+        "The curves omit vertices within one pixel of the averaged series. "
         "Per-topic P99 is calculated from individual E2E latency measurements "
         "in the preceding 60 seconds, including the plotted second. Archived charts show their recorded window size.",
         "When the peak-to-cooldown transition is covered, the right-hand pod axis aligns the last sample before the transition with the peak Published rate up to that point. Read each target's pod counts from its own axis.",
         "",
         "A successful completion exceeds the E2E target when its E2E latency is strictly greater than its topic's configured limit. "
-        "The timeline sums these messages across topics by completion second. Each red step shows the count that finished above target in that second.",
+        "The timeline sums these messages across topics by completion second. The red area is the part of the processed rate that finished above target.",
         "",
         "The distribution uses exact full-run audit counts. Each message above its E2E target contributes once, in the interval "
         "for its measured latency minus its topic's E2E target. Each interval includes its upper endpoint. "
