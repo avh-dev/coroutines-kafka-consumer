@@ -643,6 +643,7 @@
 | [INFRA-424](#infra-424) | Include checkout lab results in the latest report download. | DONE |
 | [INFRA-425](#infra-425) | Redesign experiment result charts and SLA analysis. | DONE |
 | [INFRA-426](#infra-426) | Add a full-CPU KEDA control and measure the end of the load plateau. | DONE |
+| [INFRA-427](#infra-427) | Remove warm-up suffixes from results timeline target headings. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8068,3 +8069,12 @@ Run HPA, KEDA with full container CPU, and KEDA with Thread Stats CPU excluding 
 Use identical scaling settings for both KEDA targets so the metric source is the controlled difference.
 Measure steady state during the final five minutes of the load plateau, from 30:00 to 35:00.
 Passed 100 shared orchestration tests, 302 internal-lab tests with isolated report discovery, and the launch dry run. The load experiment is pending.
+
+<a id="infra-427"></a>
+### INFRA-427 - Simplify results timeline target headings
+
+_Date: 2026-12-13_
+
+Use the target name alone above each results timeline.
+Keep warm-up status in the report's configuration details.
+Passed 313 report and internal-lab tests. Verified the headings by rendering the saved HPA/KEDA report model through the checkout lab.
