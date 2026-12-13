@@ -27,10 +27,8 @@ TOPIC_NAMES = {
 }
 
 TIMELINE_STEP_SECONDS = 1
-TIMELINE_WINDOW_SECONDS = 5
-TIMELINE_EXTENDED_WINDOWS_SECONDS = (15, 30)
-TIMELINE_P99_MIN_SAMPLES = 100
-TIMELINE_P999_MIN_SAMPLES = 1_000
+TIMELINE_WINDOW_SECONDS = 60
+
 
 class RecordKey(NamedTuple):
     topic_id: int
@@ -245,19 +243,66 @@ class OnlineAgeStats:
         }
 
 
+class RollingLatencyHistogram:
+    """Maintain exact ranks with sparse groups of 256 millisecond buckets."""
+
+    def __init__(self) -> None:
+        self.counts: Counter[int] = Counter()
+        self.groups: Counter[int] = Counter()
+        self.size = 0
+
+    def update(self, histogram: Counter[int], direction: int) -> None:
+        for latency, count in histogram.items():
+            delta = direction * count
+            group = latency // 256
+            self.counts[latency] += delta
+            self.groups[group] += delta
+            self.size += delta
+            if not self.counts[latency]:
+                del self.counts[latency]
+            if not self.groups[group]:
+                del self.groups[group]
+
+    def _value_from_end(self, index: int, groups: list[int]) -> int:
+        for group in groups:
+            count = self.groups[group]
+            if index >= count:
+                index -= count
+                continue
+            start = group * 256
+            for latency in range(start + 255, start - 1, -1):
+                index -= self.counts[latency]
+                if index < 0:
+                    return latency
+        raise IndexError("latency rank is outside the rolling window")
+
+    def p99(self) -> int | float | None:
+        if not self.size:
+            return None
+        position = (self.size - 1) * 0.99
+        lower, upper = math.floor(position), math.ceil(position)
+        groups = sorted(self.groups, reverse=True)
+        lower_value = self._value_from_end(self.size - 1 - lower, groups)
+        if lower == upper:
+            return lower_value
+        upper_value = self._value_from_end(self.size - 1 - upper, groups)
+        return rounded_number(lower_value + (upper_value - lower_value) * (position - lower))
+
+
 @dataclass(slots=True)
 class TimelineStats:
-    """Exact one-second audit series used by the report timeline."""
+    """Exact counts by event second and rolling latency by completion second."""
 
     scenario_start_ms: int | None
     published_by_second: Counter[int] = field(default_factory=Counter)
     processed_by_second: Counter[int] = field(default_factory=Counter)
+    exceeded_by_second: Counter[int] = field(default_factory=Counter)
     latency_samples_by_second: dict[int, array] = field(default_factory=dict)
 
     def _second(self, timestamp_ms: int | None) -> int | None:
         if timestamp_ms is None or self.scenario_start_ms is None:
             return None
-        return math.floor((timestamp_ms - self.scenario_start_ms) / 1000)
+        return (timestamp_ms - self.scenario_start_ms) // 1000
 
     def add_published(self, timestamp_ms: int | None) -> None:
         second = self._second(timestamp_ms)
@@ -269,167 +314,58 @@ class TimelineStats:
         if second is not None:
             self.processed_by_second[second] += 1
 
-    def add_latency(self, timestamp_ms: int | None, latency_ms: int) -> None:
+    def add_latency(self, timestamp_ms: int, latency_ms: int, exceeded: bool = False) -> None:
         second = self._second(timestamp_ms)
-        if second is not None:
-            samples = self.latency_samples_by_second.setdefault(second, array("I"))
-            samples.append(latency_ms)
-
-    def merge(self, other: "TimelineStats") -> None:
-        self.published_by_second.update(other.published_by_second)
-        self.processed_by_second.update(other.processed_by_second)
-        for second, samples in other.latency_samples_by_second.items():
-            self.latency_samples_by_second.setdefault(second, array("I")).extend(samples)
-
-    def histogram(self) -> Counter[int]:
-        histogram: Counter[int] = Counter()
-        for samples in self.latency_samples_by_second.values():
-            histogram.update(samples)
-        return histogram
-
-    @staticmethod
-    def _percentile(
-        histogram: Counter[int], quantile: float, minimum_samples: int
-    ) -> tuple[int | float | None, int]:
-        count = sum(histogram.values())
-        if count < minimum_samples:
-            return None, count
-        items = sorted(histogram.items())
-        return rounded_number(histogram_percentile(items, count, quantile)), count
-
-    def _extended_p99(
-        self,
-        second: int,
-        window_seconds: int,
-        histogram: Counter[int],
-        samples: int,
-        minimum_samples: int,
-    ) -> dict[str, int | float | None] | None:
-        for width in TIMELINE_EXTENDED_WINDOWS_SECONDS:
-            if width <= window_seconds:
-                continue
-            extra_seconds = range(second - width + 1, second - window_seconds + 1)
-            if samples + sum(len(self.latency_samples_by_second.get(t, ())) for t in extra_seconds) < minimum_samples:
-                continue
-            for t in extra_seconds:
-                histogram.update(self.latency_samples_by_second.get(t, ()))
-            p99, count = self._percentile(histogram, 0.99, minimum_samples)
-            return {"p99_ms": p99, "window_seconds": width, "samples": count}
-        return None
+        if second is None:
+            return
+        samples = self.latency_samples_by_second.get(second)
+        if samples is None:
+            samples = self.latency_samples_by_second[second] = array("I")
+        samples.append(latency_ms)
+        if exceeded:
+            self.exceeded_by_second[second] += 1
 
     def summary(
         self,
         threshold_ms: int | float | None,
         *,
         window_seconds: int = TIMELINE_WINDOW_SECONDS,
-        p99_min_samples: int = TIMELINE_P99_MIN_SAMPLES,
-        p999_min_samples: int = TIMELINE_P999_MIN_SAMPLES,
         matching_mode: str = "exact",
         observed_until_second: int | None = None,
     ) -> dict[str, object]:
-        event_seconds = set(self.published_by_second) | set(self.processed_by_second)
-        event_seconds |= set(self.latency_samples_by_second)
-        if not event_seconds:
-            return {
-                "status": "UNAVAILABLE",
-                "episode_status": "UNAVAILABLE",
-                "threshold_ms": threshold_ms,
-                "computed_p99_seconds": 0,
-                "unavailable_p99_seconds": 0,
-                "scenario_start_ms": self.scenario_start_ms,
-                "step_seconds": TIMELINE_STEP_SECONDS,
-                "window_seconds": window_seconds,
-                "p99_min_samples": p99_min_samples,
-                "p999_min_samples": p999_min_samples,
-                "matching_mode": matching_mode,
-                "points": [],
-                "episodes": [],
-                "observed_from_second": None,
-                "observed_until_second": None,
-            }
-
-        first_second = min(0, min(event_seconds))
-        last_second = max(max(event_seconds), observed_until_second if observed_until_second is not None else 0)
-        points: list[dict[str, object]] = []
-        episodes: list[dict[str, object]] = []
-        active: dict[str, object] | None = None
-        for second in range(first_second, last_second + 1):
-            histogram: Counter[int] = Counter()
-            for candidate in range(second - window_seconds + 1, second + 1):
-                histogram.update(self.latency_samples_by_second.get(candidate, ()))
-            p99, p99_samples = self._percentile(histogram, 0.99, p99_min_samples)
-            p999, p999_samples = self._percentile(histogram, 0.999, p999_min_samples)
-            point = {
-                "second": second,
-                "published": self.published_by_second.get(second, 0),
-                "processed": self.processed_by_second.get(second, 0),
-                "p99_ms": p99,
-                "p99_samples": p99_samples,
-                "p999_ms": p999,
-                "p999_samples": p999_samples,
-            }
-            if p99 is None and p99_samples:
-                extended = self._extended_p99(second, window_seconds, histogram, p99_samples, p99_min_samples)
-                if extended is not None:
-                    point["p99_extended"] = extended
-            points.append(point)
-            exceeded = threshold_ms is not None and p99 is not None and p99 > threshold_ms
-            if exceeded:
-                if active is None:
-                    active = {
-                        "start_second": second,
-                        "end_second": second + 1,
-                        "peak_p99_ms": p99,
-                        "peak_p99_samples": p99_samples,
-                        "peak_p999_ms": p999,
-                        "peak_p999_samples": p999_samples,
-                        "threshold_ms": threshold_ms,
-                    }
-                else:
-                    active["end_second"] = second + 1
-                    if p99 is not None and p99 > active["peak_p99_ms"]:
-                        active["peak_p99_ms"] = p99
-                        active["peak_p99_samples"] = p99_samples
-                    if p999 is not None and (
-                        active["peak_p999_ms"] is None or p999 > active["peak_p999_ms"]
-                    ):
-                        active["peak_p999_ms"] = p999
-                        active["peak_p999_samples"] = p999_samples
-            elif active is not None:
-                active["duration_seconds"] = active["end_second"] - active["start_second"]
-                episodes.append(active)
-                active = None
-        if active is not None:
-            active["duration_seconds"] = active["end_second"] - active["start_second"]
-            episodes.append(active)
-
-        computed_p99_seconds = sum(1 for point in points if point["p99_ms"] is not None)
-        if threshold_ms is None:
-            status = "UNAVAILABLE"
-        elif matching_mode != "exact":
-            status = "INCOMPLETE"
-        elif computed_p99_seconds == 0:
-            status = "UNAVAILABLE"
-        else:
-            status = "AVAILABLE"
+        event_seconds = self.published_by_second.keys() | self.processed_by_second.keys()
+        event_seconds |= self.latency_samples_by_second.keys()
+        points = []
+        first_second = last_second = None
+        if event_seconds:
+            first_second = min(0, min(event_seconds))
+            last_second = max(max(event_seconds), observed_until_second or 0)
+            rolling = RollingLatencyHistogram()
+            window: deque[Counter[int]] = deque()
+            for second in range(first_second, last_second + 1):
+                if len(window) == window_seconds:
+                    rolling.update(window.popleft(), -1)
+                histogram = Counter(self.latency_samples_by_second.get(second, ()))
+                window.append(histogram)
+                rolling.update(histogram, 1)
+                points.append({
+                    "second": second,
+                    "published": self.published_by_second[second],
+                    "processed": self.processed_by_second[second],
+                    "above_sla": self.exceeded_by_second[second],
+                    "p99_ms": rolling.p99(),
+                    "p99_samples": rolling.size,
+                })
         return {
-            "status": status,
-            "episode_status": (
-                "HAS_EPISODES" if episodes else "NO_EPISODES"
-            ) if status in {"AVAILABLE", "INCOMPLETE"} else "UNAVAILABLE",
+            "status": ("AVAILABLE" if matching_mode == "exact" else "INCOMPLETE") if points else "UNAVAILABLE",
             "threshold_ms": threshold_ms,
-            "computed_p99_seconds": computed_p99_seconds,
-            "unavailable_p99_seconds": len(points) - computed_p99_seconds,
             "scenario_start_ms": self.scenario_start_ms,
             "step_seconds": TIMELINE_STEP_SECONDS,
             "window_seconds": window_seconds,
-            "p99_min_samples": p99_min_samples,
-            "p999_min_samples": p999_min_samples,
             "matching_mode": matching_mode,
             "points": points,
-            "episodes": episodes,
             "observed_from_second": first_second,
-            "observed_until_second": last_second + 1,
+            "observed_until_second": last_second + 1 if last_second is not None else None,
         }
 
 
@@ -670,10 +606,13 @@ def distribution_summary(values: list[int | float]) -> dict[str, int | float | N
     }
 
 
-def histogram_distribution_summary(histogram: dict[int, int]) -> dict[str, int | float | None]:
+def histogram_distribution_summary(
+    histogram: dict[int, int], *, include_p999: bool = False,
+) -> dict[str, int | float | None]:
     items = [(value, count) for value, count in sorted(histogram.items()) if count > 0]
     if not items:
-        return empty_distribution_summary()
+        summary = empty_distribution_summary()
+        return {**summary, "p999": None} if include_p999 else summary
 
     count = sum(bucket_count for _, bucket_count in items)
     total = sum(value * bucket_count for value, bucket_count in items)
@@ -687,6 +626,7 @@ def histogram_distribution_summary(histogram: dict[int, int]) -> dict[str, int |
         "p50": rounded_number(histogram_percentile(items, count, 0.50)),
         "p95": rounded_number(histogram_percentile(items, count, 0.95)),
         "p99": rounded_number(histogram_percentile(items, count, 0.99)),
+        **({"p999": rounded_number(histogram_percentile(items, count, 0.999))} if include_p999 else {}),
         "max": maximum,
         "coefficient_of_variation": histogram_coefficient_of_variation(items, count, avg),
         "gini": histogram_gini(items, count, total),
@@ -889,8 +829,8 @@ class AuditStats:
     last_eviction_ms: int = 0
     eviction_interval_ms: int = 1_000
     latency_sla: dict[str, LatencySlaStats] = field(init=False)
-    e2e_latency: OnlineAgeStats = field(default_factory=OnlineAgeStats)
     e2e_latency_histogram: dict[int, int] = field(default_factory=dict)
+    e2e_assessed: int = 0
     e2e_exceeded: int = 0
     e2e_invalid_negative: int = 0
     timeline: TimelineStats = field(init=False)
@@ -1232,14 +1172,12 @@ class AuditStats:
                 if latency_ms < 0:
                     self.e2e_invalid_negative += 1
                 else:
-                    self.e2e_latency.add(latency_ms)
-                    if self.scenario_start_ms is None:
-                        self.e2e_latency_histogram[latency_ms] = (
-                            self.e2e_latency_histogram.get(latency_ms, 0) + 1
-                        )
-                    self.timeline.add_latency(state.processed.audit_timestamp_ms, latency_ms)
-                    if self.latency_limit_ms is not None and latency_ms > self.latency_limit_ms:
-                        self.e2e_exceeded += 1
+                    self.e2e_latency_histogram[latency_ms] = self.e2e_latency_histogram.get(latency_ms, 0) + 1
+                    limit = self.latency_limit_ms
+                    exceeded = limit is not None and latency_ms > limit
+                    self.e2e_assessed += limit is not None
+                    self.e2e_exceeded += exceeded
+                    self.timeline.add_latency(state.processed.audit_timestamp_ms, latency_ms, exceeded)
                 for latency in self.latency_sla.values():
                     if latency.rule.applies_to(key.topic_id):
                         latency.add_latency(latency_ms)
@@ -1361,12 +1299,14 @@ class AuditAccumulator:
         topic_rules = tuple(
             rule for rule in self.latency_sla_rules if rule.applies_to(topic_id)
         )
+        rule_limits = {rule.max_ms for rule in topic_rules}
+        limit = None
+        if len(rule_limits) <= 1:
+            limit = self.latency_limits_ms.get(topic_id, next(iter(rule_limits), None))
         stats = AuditStats(
             open_record_ttl_ms=self.open_record_ttl_ms,
             scenario_start_ms=self.scenario_start_ms,
-            latency_limit_ms=self.latency_limits_ms.get(topic_id)
-            if topic_id in self.latency_limits_ms
-            else (topic_rules[0].max_ms if len(topic_rules) == 1 else None),
+            latency_limit_ms=limit,
             latency_sla_rules=topic_rules,
             key_fairness=KeyFairnessStats() if topic_id == 3 else None,
         )
@@ -1478,7 +1418,6 @@ class MultiWindowAuditAccumulator:
                 window,
                 AuditAccumulator(
                     open_record_ttl_ms=open_record_ttl_ms,
-                    scenario_start_ms=scenario_start_ms,
                     latency_sla_rules=latency_sla_rules,
                     latency_limits_ms=latency_limits_ms,
                     key_order_spool=self.key_order_spool,
@@ -1653,12 +1592,6 @@ def ordering_summary(stats: ProcessingOrderStats) -> dict[str, int]:
     }
 
 
-def e2e_histogram(stats: AuditStats) -> dict[int, int]:
-    if stats.timeline.latency_samples_by_second:
-        return stats.timeline.histogram()
-    return stats.e2e_latency_histogram
-
-
 def stats_summary(
     stats: AuditStats,
     topic_id: int | None = None,
@@ -1711,17 +1644,19 @@ def stats_summary(
             matching_mode=("bounded_ttl" if stats.open_record_ttl_ms is not None else "exact"),
             observed_until_second=observed_until_second,
         )
-    e2e = histogram_distribution_summary(e2e_histogram(stats))
+    histogram = stats.e2e_latency_histogram
+    e2e = histogram_distribution_summary(histogram, include_p999=True)
     e2e.update({
         "limit_ms": stats.latency_limit_ms,
+        "assessed": stats.e2e_assessed,
         "exceeded": stats.e2e_exceeded,
         "exceeded_percent": (
-            round(100 * stats.e2e_exceeded / int(e2e["count"]), 6)
-            if e2e["count"]
-            else None
+            round(100 * stats.e2e_exceeded / stats.e2e_assessed, 6) if stats.e2e_assessed else None
         ),
         "invalid_negative_latency": stats.e2e_invalid_negative,
     })
+    if include_timeline and topic_id in TOPIC_NAMES:
+        e2e["histogram_ms"] = dict(sorted(histogram.items()))
     summary["e2e_latency"] = e2e
     if stats.key_fairness is not None:
         summary["key_fairness"] = stats.key_fairness.summary()
@@ -1772,7 +1707,6 @@ def load_latency_sla_rules(path_value: str | None) -> tuple[LatencySlaRule, ...]
     if not isinstance(latency, dict) or not isinstance(latency.get("rules"), list):
         raise ValueError(f"SLA profile latency.rules must be a list: {path}")
     topic_ids_by_name = {name: topic_id for topic_id, name in TOPIC_NAMES.items()}
-    used_topics: set[str] = set()
     identifiers: set[str] = set()
     rules = []
     for index, value in enumerate(latency["rules"], start=1):
@@ -1789,10 +1723,6 @@ def load_latency_sla_rules(path_value: str | None) -> tuple[LatencySlaRule, ...]
         unknown_topics = sorted(set(topics) - set(topic_ids_by_name))
         if unknown_topics:
             raise ValueError(f"Unknown latency SLA topics {unknown_topics}: {path}")
-        overlapping_topics = sorted(set(topics) & used_topics)
-        if overlapping_topics:
-            raise ValueError(f"Latency SLA topics may occur in only one rule; repeated: {overlapping_topics}")
-        used_topics.update(topics)
         max_ms = value.get("max_ms")
         allowed_percent = value.get("allowed_exceed_percent")
         if not isinstance(max_ms, int | float) or max_ms < 0:
@@ -1893,6 +1823,8 @@ def aggregate_stats(accumulator: AuditAccumulator, excluded_topics: frozenset[in
         "handoff_unique",
         "unexpected_terminal_outcomes",
         "e2e_invalid_negative",
+        "e2e_assessed",
+        "e2e_exceeded",
     )
     for topic_id, stats in accumulator.by_topic.items():
         if topic_id in excluded_topics:
@@ -1907,7 +1839,7 @@ def aggregate_stats(accumulator: AuditAccumulator, excluded_topics: frozenset[in
             aggregate.replay_dropped_after_processed_by_reason[reason] = (
                 aggregate.replay_dropped_after_processed_by_reason.get(reason, 0) + count
             )
-        for latency_ms, count in e2e_histogram(stats).items():
+        for latency_ms, count in stats.e2e_latency_histogram.items():
             aggregate.e2e_latency_histogram[latency_ms] = (
                 aggregate.e2e_latency_histogram.get(latency_ms, 0) + count
             )
@@ -1945,49 +1877,30 @@ def target_timeline_from_topics(
     scenario_start_ms: int | None,
     matching_mode: str,
 ) -> dict[str, object]:
-    points_by_second: dict[int, dict[str, int]] = {}
+    counts = {key: Counter() for key in ("published", "processed")}
+    if any(topic["e2e_latency"]["assessed"] for topic in topics.values()):
+        counts["above_sla"] = Counter()
+    seconds = set()
     for topic in topics.values():
-        timeline = topic.get("timeline")
-        if not isinstance(timeline, dict):
-            continue
-        for point in timeline.get("points", []):
-            second = int(point["second"])
-            target = points_by_second.setdefault(second, {"published": 0, "processed": 0})
-            target["published"] += int(point.get("published") or 0)
-            target["processed"] += int(point.get("processed") or 0)
-    if not points_by_second:
-        return TimelineStats(scenario_start_ms).summary(None, matching_mode=matching_mode)
-    first_second = min(points_by_second)
-    last_second = max(points_by_second)
+        for point in (topic.get("timeline") or {}).get("points", []):
+            second = point["second"]
+            seconds.add(second)
+            for key, series in counts.items():
+                series[second] += point[key]
+    first_second = min(seconds, default=None)
+    last_second = max(seconds, default=None)
     points = [
-        {
-            "second": second,
-            "published": points_by_second.get(second, {}).get("published", 0),
-            "processed": points_by_second.get(second, {}).get("processed", 0),
-            "p99_ms": None,
-            "p99_samples": 0,
-            "p999_ms": None,
-            "p999_samples": 0,
-        }
+        {"second": second, **{key: series[second] for key, series in counts.items()}}
         for second in range(first_second, last_second + 1)
-    ]
+    ] if seconds else []
     return {
-        "status": "UNAVAILABLE",
-        "episode_status": "UNAVAILABLE",
-        "threshold_ms": None,
-        "computed_p99_seconds": 0,
-        "unavailable_p99_seconds": len(points),
+        "status": ("AVAILABLE" if matching_mode == "exact" else "INCOMPLETE") if points else "UNAVAILABLE",
         "scenario_start_ms": scenario_start_ms,
         "step_seconds": TIMELINE_STEP_SECONDS,
-        "window_seconds": TIMELINE_WINDOW_SECONDS,
-        "p99_min_samples": TIMELINE_P99_MIN_SAMPLES,
-        "p999_min_samples": TIMELINE_P999_MIN_SAMPLES,
         "matching_mode": matching_mode,
-        "p99_scope": "per_topic",
         "points": points,
-        "episodes": [],
         "observed_from_second": first_second,
-        "observed_until_second": last_second + 1,
+        "observed_until_second": last_second + 1 if last_second is not None else None,
     }
 
 
@@ -2014,17 +1927,6 @@ def audit_summary(
         name: topic for name, topic in topics.items()
         if name in TOPIC_NAMES.values()
     }
-    intervals = sorted(
-        (episode["start_second"], episode["end_second"])
-        for topic in application_topics.values()
-        for episode in topic.get("timeline", {}).get("episodes", [])
-    )
-    target_episodes: list[dict[str, int]] = []
-    for start, end in intervals:
-        if target_episodes and start <= target_episodes[-1]["end_second"]:
-            target_episodes[-1]["end_second"] = max(target_episodes[-1]["end_second"], end)
-        else:
-            target_episodes.append({"start_second": start, "end_second": end})
     aggregate = aggregate_stats(accumulator, aggregate_excluded_topics)
     aggregate_summary = stats_summary(aggregate, include_timeline=False)
     timeline = target_timeline_from_topics(
@@ -2032,32 +1934,6 @@ def audit_summary(
         scenario_start_ms=accumulator.scenario_start_ms,
         matching_mode=("bounded_ttl" if accumulator.open_record_ttl_ms is not None else "exact"),
     )
-    timeline["episodes"] = [
-        {**episode, "duration_seconds": episode["end_second"] - episode["start_second"]}
-        for episode in target_episodes
-    ]
-    evaluated_topics = [
-        topic for topic in application_topics.values()
-        if topic.get("timeline", {}).get("status") in {"AVAILABLE", "INCOMPLETE"}
-    ]
-    unavailable_topics = [
-        name for name, topic in application_topics.items()
-        if topic.get("timeline", {}).get("status") == "UNAVAILABLE"
-    ]
-    if not evaluated_topics:
-        timeline["status"] = "UNAVAILABLE"
-        timeline["episode_status"] = "UNAVAILABLE"
-    elif unavailable_topics:
-        timeline["status"] = "PARTIAL"
-        timeline["episode_status"] = "HAS_EPISODES" if target_episodes else "NO_EPISODES"
-    elif any(topic["timeline"]["status"] == "INCOMPLETE" for topic in evaluated_topics):
-        timeline["status"] = "INCOMPLETE"
-        timeline["episode_status"] = "HAS_EPISODES" if target_episodes else "NO_EPISODES"
-    else:
-        timeline["status"] = "AVAILABLE"
-        timeline["episode_status"] = "HAS_EPISODES" if target_episodes else "NO_EPISODES"
-    timeline["evaluated_topics"] = len(evaluated_topics)
-    timeline["unavailable_topics"] = unavailable_topics
     timeline["diagnostic_topics"] = [
         TOPIC_NAMES.get(topic_id, f"unknown-topic-{topic_id}")
         for topic_id in sorted(diagnostic_topic_ids)
@@ -2083,109 +1959,31 @@ def clipped_timeline(
     window: MeasurementWindow,
     scenario_start_ms: int | None,
 ) -> dict[str, object]:
-    """Project the canonical completion timeline onto a publication window."""
-    if scenario_start_ms is None:
-        return {
-            "status": "UNAVAILABLE",
-            "episode_status": "UNAVAILABLE",
-            "threshold_ms": timeline.get("threshold_ms"),
-            "computed_p99_seconds": 0,
-            "unavailable_p99_seconds": 0,
-            "matching_mode": timeline.get("matching_mode"),
-            "source": "full_target_completion_timeline",
-            "window_start_second": None,
-            "window_end_second": None,
-            "observed_from_second": None,
-            "observed_until_second": None,
-            "points": [],
-            "episodes": [],
-        }
-    start_second = (window.published_from_ms - scenario_start_ms) / 1000
-    end_second = (window.published_until_ms - scenario_start_ms) / 1000
-    observed_start = timeline.get("observed_from_second")
-    observed_end = timeline.get("observed_until_second")
-    if observed_start is not None and observed_end is not None:
-        observed_start = max(observed_start, start_second)
-        observed_end = min(observed_end, end_second)
-        if observed_start >= observed_end:
-            observed_start = observed_end = None
-
-    def overlaps(point: dict[str, object], start: float, end: float) -> bool:
-        second = point["second"]
-        return second < end and second + 1 > start
-
+    """Project the full-target flow onto the time interval of a measurement window."""
+    start = end = observed_start = observed_end = None
+    if scenario_start_ms is not None:
+        start = (window.published_from_ms - scenario_start_ms) / 1000
+        end = (window.published_until_ms - scenario_start_ms) / 1000
+        if timeline.get("observed_from_second") is not None and timeline.get("observed_until_second") is not None:
+            observed_start = max(timeline["observed_from_second"], start)
+            observed_end = min(timeline["observed_until_second"], end)
+            if observed_start >= observed_end:
+                observed_start = observed_end = None
     points = [
         point for point in timeline.get("points", [])
         if observed_start is not None and observed_end is not None
-        and overlaps(point, observed_start, observed_end)
+        and point["second"] < observed_end and point["second"] + 1 > observed_start
     ]
-    episodes: list[dict[str, object]] = []
-    for episode in timeline.get("episodes", []):
-        start = max(float(episode["start_second"]), start_second)
-        end = min(float(episode["end_second"]), end_second)
-        if end <= start:
-            continue
-        clipped = dict(episode)
-        if "peak_p99_ms" in episode:
-            episode_points = [point for point in points if overlaps(point, start, end)]
-            for percentile in ("p99", "p999"):
-                value_key = f"{percentile}_ms"
-                samples_key = f"{percentile}_samples"
-                peak = max(
-                    (point for point in episode_points if point.get(value_key) is not None),
-                    key=lambda point: point[value_key],
-                    default={},
-                )
-                clipped[f"peak_{value_key}"] = peak.get(value_key)
-                clipped[f"peak_{samples_key}"] = peak.get(samples_key)
-        clipped.update({
-            "start_second": int(start) if start.is_integer() else start,
-            "end_second": int(end) if end.is_integer() else end,
-            "duration_seconds": end - start,
-        })
-        episodes.append(clipped)
-    result = {
-        key: value
-        for key, value in timeline.items()
-        if key not in {"points", "episodes", "observed_from_second", "observed_until_second"}
-    }
-    result.update({
+    return {
+        **timeline,
+        "status": timeline["status"] if points else "UNAVAILABLE",
         "source": "full_target_completion_timeline",
-        "window_start_second": start_second,
-        "window_end_second": end_second,
+        "window_start_second": start,
+        "window_end_second": end,
         "points": points,
-        "episodes": episodes,
         "observed_from_second": observed_start,
         "observed_until_second": observed_end,
-    })
-    computed_p99_seconds = 0
-    unavailable_p99_seconds = 0
-    if observed_start is not None and observed_end is not None:
-        for point in points:
-            second = point["second"]
-            duration = min(second + 1, observed_end) - max(second, observed_start)
-            if point.get("p99_ms") is None:
-                unavailable_p99_seconds += duration
-            else:
-                computed_p99_seconds += duration
-    threshold_ms = result.get("threshold_ms")
-    matching_mode = result.get("matching_mode")
-    if result.get("p99_scope") == "per_topic":
-        result["status"] = timeline.get("status", "UNAVAILABLE")
-        result["episode_status"] = "HAS_EPISODES" if episodes else "NO_EPISODES"
-    elif threshold_ms is None or computed_p99_seconds == 0:
-        result["status"] = "UNAVAILABLE"
-        result["episode_status"] = "UNAVAILABLE"
-    elif matching_mode != "exact":
-        result["status"] = "INCOMPLETE"
-        result["episode_status"] = "HAS_EPISODES" if episodes else "NO_EPISODES"
-    else:
-        result["status"] = "AVAILABLE"
-        result["episode_status"] = "HAS_EPISODES" if episodes else "NO_EPISODES"
-    # Audit window bounds have millisecond precision.
-    result["computed_p99_seconds"] = round(computed_p99_seconds, 3)
-    result["unavailable_p99_seconds"] = round(unavailable_p99_seconds, 3)
-    return result
+    }
 
 
 def summary_document(
@@ -2205,53 +2003,6 @@ def summary_document(
             window_audit["timeline"] = clipped_timeline(
                 audit["timeline"], window, accumulator.complete.scenario_start_ms
             )
-            window_audit["timeline"]["episode_source"] = "full_target_completion_timeline"
-            window_topic_timelines: dict[str, dict[str, object]] = {}
-            for topic_name, topic_summary in window_audit["topics"].items():
-                full_topic = audit["topics"].get(topic_name)
-                if isinstance(full_topic, dict) and isinstance(full_topic.get("timeline"), dict):
-                    topic_timeline = clipped_timeline(
-                        full_topic["timeline"], window, accumulator.complete.scenario_start_ms
-                    )
-                    topic_summary["episode_intersections"] = topic_timeline["episodes"]
-                    if topic_name in TOPIC_NAMES.values():
-                        window_topic_timelines[topic_name] = topic_timeline
-            evaluated_window_topics = [
-                topic for topic in window_topic_timelines.values()
-                if topic["status"] in {"AVAILABLE", "INCOMPLETE"}
-            ]
-            unavailable_window_topics = [
-                name for name, topic in window_topic_timelines.items()
-                if topic["status"] == "UNAVAILABLE"
-            ]
-            window_audit["timeline"]["coverage_by_topic"] = {
-                name: {
-                    "status": topic["status"],
-                    "computed_p99_seconds": topic["computed_p99_seconds"],
-                    "unavailable_p99_seconds": topic["unavailable_p99_seconds"],
-                }
-                for name, topic in window_topic_timelines.items()
-            }
-            if not evaluated_window_topics:
-                window_audit["timeline"]["status"] = "UNAVAILABLE"
-                window_audit["timeline"]["episode_status"] = "UNAVAILABLE"
-            elif unavailable_window_topics:
-                window_audit["timeline"]["status"] = "PARTIAL"
-                window_audit["timeline"]["episode_status"] = (
-                    "HAS_EPISODES" if window_audit["timeline"]["episodes"] else "NO_EPISODES"
-                )
-            elif any(topic["status"] == "INCOMPLETE" for topic in evaluated_window_topics):
-                window_audit["timeline"]["status"] = "INCOMPLETE"
-                window_audit["timeline"]["episode_status"] = (
-                    "HAS_EPISODES" if window_audit["timeline"]["episodes"] else "NO_EPISODES"
-                )
-            else:
-                window_audit["timeline"]["status"] = "AVAILABLE"
-                window_audit["timeline"]["episode_status"] = (
-                    "HAS_EPISODES" if window_audit["timeline"]["episodes"] else "NO_EPISODES"
-                )
-            window_audit["timeline"]["evaluated_topics"] = len(evaluated_window_topics)
-            window_audit["timeline"]["unavailable_topics"] = unavailable_window_topics
             audit["measurement_windows"].append({
                 "name": window.name,
                 "published_from_ms": window.published_from_ms,
@@ -2362,8 +2113,11 @@ def print_yaml(value: object, indent: int = 0) -> None:
     if isinstance(value, dict):
         for key, nested in value.items():
             if isinstance(nested, dict):
-                print(f"{prefix}{key}:")
-                print_yaml(nested, indent + 2)
+                if nested:
+                    print(f"{prefix}{key}:")
+                    print_yaml(nested, indent + 2)
+                else:
+                    print(f"{prefix}{key}: {{}}")
             elif isinstance(nested, list):
                 if nested:
                     print(f"{prefix}{key}:")

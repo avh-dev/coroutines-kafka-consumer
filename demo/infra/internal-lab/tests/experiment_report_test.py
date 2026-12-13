@@ -171,7 +171,7 @@ class ExperimentReportTest(unittest.TestCase):
 
         self.assertIn("100.00% within SLA · 340 measured", cells[0])
         self.assertIn("0% outside SLA · 0 messages", cells[0])
-        self.assertIn("660 unmeasured (invalid or unavailable timestamps)", cells[0])
+        self.assertNotIn("unmeasured", cells[0])
 
     def test_application_resources_are_averaged_after_summing_live_pods(self) -> None:
         cpu_query = STANDARD_MEASUREMENTS["cpu_average_cores"]
@@ -1672,7 +1672,7 @@ class ExperimentReportTest(unittest.TestCase):
         for svg in (long_svg, short_svg):
             document = ET.fromstring(svg)
             panels = document.findall("svg:rect[@data-panel]", ns)
-            self.assertEqual(["throughput", "latency"], [panel.get("data-panel") for panel in panels])
+            self.assertEqual(["throughput", "latency", "latency-distribution"], [panel.get("data-panel") for panel in panels])
             backgrounds = document.findall('svg:rect[@data-plot-background="true"]', ns)
             self.assertGreater(len(backgrounds), 1)
             self.assertTrue(all(plot.get("fill") == "white" for plot in backgrounds))
@@ -1709,7 +1709,8 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertTrue(latency_path.startswith(f"M{px},"))
             self.assertEqual(2, latency_path.count("M"))
             self.assertIsNone(latency.find('svg:g[@data-series="p99-extended"]', ns))
-            self.assertEqual("p99 above target · 90–91 s", latency.findtext("svg:circle/svg:title", namespaces=ns))
+            self.assertIsNone(latency.find("svg:circle", ns))
+            self.assertIn("Latency distribution unavailable", svg)
         self.assertNotEqual(published_xy[0][0], published_xy[1][0])
         self.assertEqual(published_xy[0][1], published_xy[1][1])
         self.assertIn(">101</text>", short_svg)
@@ -1724,8 +1725,11 @@ class ExperimentReportTest(unittest.TestCase):
         worker = long_document.find('svg:g[@data-series="worker-pods"]', ns)
         self.assertEqual("prometheus", worker.get("data-source"))
         badges = long_document.findall("svg:g[@data-metric-source]", ns)
-        self.assertEqual(["audit", "audit", "prometheus", "audit"], [badge.get("data-metric-source") for badge in badges])
-        for name, badge in zip(("Published", "Successfully processed", "Application pods", "End-to-end latency"), badges, strict=True):
+        self.assertEqual(["audit", "audit", "audit", "prometheus", "audit", "audit"], [badge.get("data-metric-source") for badge in badges])
+        for name, badge in zip(
+            ("Published", "Successfully processed", "Above SLA unavailable", "Application pods", "End-to-end latency"),
+            badges[:5], strict=True,
+        ):
             label = next(element for element in long_document.findall("svg:text", ns) if element.text == name)
             circle = badge.find("svg:circle", ns)
             children = list(long_document)
@@ -1738,7 +1742,7 @@ class ExperimentReportTest(unittest.TestCase):
                 origin, length = swatch.get("d").removeprefix("M").split("h")
                 self.assertAlmostEqual(7, name_x - float(origin.split(",")[0]) - float(length), places=2)
         plot = long_document.find('svg:rect[@data-plot-background="true"]', ns)
-        worker_badge = badges[2].find("svg:circle", ns)
+        worker_badge = badges[3].find("svg:circle", ns)
         self.assertEqual(float(plot.get("x")) + float(plot.get("width")),
                          float(worker_badge.get("cx")) + float(worker_badge.get("r")))
         published_badge_index = list(long_document).index(badges[0])
@@ -1760,23 +1764,89 @@ class ExperimentReportTest(unittest.TestCase):
                             if float(label.get("y")) == float(topic_plot.get("y")) + 5
                             and label.get("text-anchor") == "end")
             if peak_exceeds_target:
-                self.assertGreater(float(target_line.get("y1")), float(topic_plot.get("y")))
+                self.assertIsNone(target_line)
                 self.assertGreaterEqual(float(top_tick.text), 30)
                 self.assertLess(float(top_tick.text), 45)
             else:
-                self.assertEqual(float(target_line.get("y1")), float(topic_plot.get("y")))
-                self.assertEqual("2", top_tick.text)
+                self.assertIsNone(target_line)
+                self.assertEqual("1.5", top_tick.text)
         self.assertNotIn("data-event", legacy_svg)
         self.assertNotIn("Planned only for the treatment", legacy_svg)
-        self.assertIn("Target 2 s", long_svg)
+        self.assertIn("SLA ≤ 2 s", long_svg)
         markdown = render_markdown(report)
         self.assertLess(markdown.index("</tbody></table>", markdown.index("## Results")), markdown.index("## Results timeline"))
         self.assertIn("### partial · warmup off", markdown)
-        self.assertIn("20 s average", long_svg)
+        self.assertIn("60 s average", long_svg)
         self.assertIn("p99 · seconds · 5 s window", long_svg)
         self.assertNotIn("p99 with a longer window", long_svg)
         self.assertNotIn("15- or 30-second window", markdown)
         self.assertNotIn("Planned load", long_svg)
+
+    def test_results_timeline_renders_nested_areas_and_shared_exact_distribution(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+        first = report.targets[0]
+        second, compliant, missing = deepcopy(first), deepcopy(first), deepcopy(first)
+        report.targets.extend((second, compliant, missing))
+        for target, histograms, violations in (
+            (first, ({2_000: 80, 3_000: 300, 3_001: 20}, {3_000: 10, 4_000: 10, 7_000: 79, 10_000_000: 1}), 410),
+            (second, ({2_000: 50, 5_000: 39, 8_000: 10, 500_000: 1}, {3_000: 400}), 50),
+            (compliant, ({2_000: 400}, {3_000: 100}), 0),
+        ):
+            target.audit_timeline = {"points": [
+                {"second": second, "published": 500, "processed": 500, "above_sla": violations}
+                for second in range(60)
+            ]}
+            target.topic_evidence = {}
+            assessed = sum(sum(histogram.values()) for histogram in histograms)
+            target.delivery["e2e_latency"] = {"assessed": assessed, "exceeded": violations}
+            for topic, limit, histogram in zip(
+                ("order.events.v1", "batch.events.v1"), (2_000, 3_000), histograms, strict=True,
+            ):
+                target.topic_evidence[topic] = {
+                    "processed": sum(histogram.values()),
+                    "timeline": {"window_seconds": 60, "threshold_ms": limit, "points": [{"second": 30, "p99_ms": 3_000}]},
+                    "e2e_latency": {
+                        "histogram_ms": histogram, "limit_ms": limit, "assessed": sum(histogram.values()),
+                        "count": sum(histogram.values()), "p999": 3_001,
+                        "exceeded": sum(count for latency, count in histogram.items() if latency > limit),
+                    },
+                }
+        missing.topic_evidence = {}
+        documents = [ET.fromstring(svg) for svg in results_timeline_svgs(report).values()]
+        namespace = {"svg": "http://www.w3.org/2000/svg"}
+        groups = [doc.findall('svg:g[@data-excess-bin]', namespace) for doc in documents]
+        def labels(bins):
+            return [group.findall("svg:text", namespace)[1].text for group in bins]
+        self.assertEqual(labels(groups[0]), labels(groups[1]))
+        self.assertEqual("+0–1", labels(groups[0])[0])
+        self.assertEqual("> +6", labels(groups[0])[-1])
+        self.assertEqual([310, 20, 0, 79, 0, 0, 1], [int(group.get("data-count")) for group in groups[0]])
+        segments = groups[0][0].findall("svg:rect", namespace)
+        self.assertEqual(["#60a5fa", "#a78bfa"], [segment.get("fill") for segment in segments])
+        self.assertEqual(["order.events.v1 · 300 messages", "batch.events.v1 · 10 messages"],
+                         [segment.findtext("svg:title", namespaces=namespace) for segment in segments])
+        self.assertEqual([0, 0, 39, 0, 0, 10, 1], [int(group.get("data-count")) for group in groups[1]])
+        for target, bins in zip((first, second), groups[:2], strict=True):
+            self.assertEqual(target.delivery["e2e_latency"]["exceeded"], sum(int(group.get("data-count")) for group in bins))
+        self.assertEqual([], groups[2])
+        self.assertEqual([], groups[3])
+        self.assertIn("No SLA violations", "".join(documents[2].itertext()))
+        self.assertIn("Latency distribution unavailable", "".join(documents[3].itertext()))
+        areas = documents[0].findall('svg:path[@data-area]', namespace)
+        self.assertEqual(["processed", "above_sla"], [area.get("data-area") for area in areas])
+        points = [area.get("d").split("V") for area in areas]
+        self.assertEqual(points[0][-1], points[1][-1])
+        self.assertLess(float(points[0][1].split("L")[0]), float(points[1][1].split("L")[0]))
+        self.assertIn("60 s window", "".join(documents[0].itertext()))
+        markdown = render_markdown(report)
+        self.assertIn("410 / 500 · 82.000%", markdown)
+        self.assertIn("50 / 500 · 10.000%", markdown)
+        self.assertIn("E2E latency p99.9", markdown)
+        self.assertNotIn("Time when p99 was above", markdown)
 
     def test_results_timeline_aligns_pods_to_peak_and_keeps_highest_count_visible(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1820,14 +1890,19 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertNotIn("align with", svgs[2])
 
     def test_flow_average_resets_at_gaps_and_drain_uses_raw_events(self) -> None:
-        raw = [{"second": seconds, "published": 20 if not seconds else 0, "processed": 0} for seconds in range(22)]
-        raw.append({"second": 42, "published": 0, "processed": 1})
+        raw = [{"second": seconds, "published": 20 if not seconds else 0, "processed": 0} for seconds in range(62)]
+        raw.append({"second": 82, "published": 0, "processed": 1})
         averaged = dict(smooth_flow(raw, "published"))
-        self.assertEqual(1, averaged[19])
-        self.assertEqual(0, averaged[20])
+        self.assertEqual(20 / 60, averaged[59])
+        self.assertEqual(0, averaged[60])
         self.assertEqual(1, smooth_flow(raw, "processed")[-1][1])
+        partial = [{"second": second, "above_sla": None if second == 10 else 1} for second in range(71)]
+        above = dict(smooth_flow(partial, "above_sla"))
+        self.assertEqual(1, above[9])
+        self.assertIsNone(above[69])
+        self.assertEqual(1, above[70])
         target = SimpleNamespace(audit_timeline={"points": raw})
-        self.assertIn("about 42 s", drain_description(target))
+        self.assertIn("about 82 s", drain_description(target))
         raw[0]["processed"] = 15
         raw[-1]["processed"] = 0
         self.assertIn("within 1 s", drain_description(target))
@@ -2666,7 +2741,13 @@ class ExperimentReportTest(unittest.TestCase):
                                 "topics": ["order.events.v1", "batch.events.v1"],
                                 "max_ms": 1000,
                                 "allowed_exceed_percent": 0,
-                            }
+                            },
+                            {
+                                "id": "order-events",
+                                "topics": ["order.events.v1"],
+                                "max_ms": 1000,
+                                "allowed_exceed_percent": 60,
+                            },
                         ]
                     },
                 },
@@ -2676,6 +2757,11 @@ class ExperimentReportTest(unittest.TestCase):
             analyzer_target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(analyzer_source, analyzer_target)
             run_dir = root / "results" / "runs" / "run-a"
+            limits_path = root / "latency-limits.json"
+            limits_path.write_text('{"order.events.v1": 3500}', encoding="utf-8")
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            summary["experiments"][0]["latency_limits_file"] = str(limits_path)
+            summary_path.write_text(json.dumps(summary), encoding="utf-8")
             (run_dir / "audit" / "audit-run-a.log").write_text(
                 "\n".join(
                     [
@@ -2706,6 +2792,10 @@ class ExperimentReportTest(unittest.TestCase):
             model = yaml.safe_load((outputs[0].parent / "report-model.yaml").read_text(encoding="utf-8"))
             latency = model["targets"][0]["latency_sla"][0]
             self.assertEqual(2, latency["processed"])
+            self.assertEqual("PASS", model["targets"][0]["latency_sla"][1]["status"])
+            distribution = model["targets"][0]["topic_evidence"]["order.events.v1"]["e2e_latency"]
+            self.assertEqual((3500, 0), (distribution["limit_ms"], distribution["exceeded"]))
+            self.assertEqual({500: 1, 3000: 1}, distribution["histogram_ms"])
             self.assertEqual(1, latency["exceeded"])
             self.assertEqual(3000, latency["max_observed_ms"])
             self.assertEqual("FAIL", model["targets"][0]["evaluation_status"])
@@ -3004,7 +3094,7 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertIn("Full target including preparation · 360.0 s", diagnostics)
             self.assertIn("| Average memory working set (MiB) | no data | 256 | no data |", diagnostics)
 
-    def test_highlights_report_exact_misses_and_union_duration_separately(self) -> None:
+    def test_highlights_report_exact_misses_and_ignore_archived_episodes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             summary_path = self.fixture(root)
@@ -3042,7 +3132,7 @@ class ExperimentReportTest(unittest.TestCase):
         topic_row = '<span class="topic-breakdown">order.events.v1</span><span class="metric-source'
         self.assertLess(highlights.index("Messages above E2E target"), highlights.index(topic_row))
         self.assertNotIn("2,000 ms", highlights)
-        self.assertIn("1 detected interval · 15 s<br>partial audit coverage", markdown)
+        self.assertNotIn("detected interval", markdown)
         self.assertIn("2.3519 vCPU·h", markdown)
         self.assertIn(">End-to-end latency</th></tr>", markdown)
         self.assertIn(">Application CPU budget</th></tr>", markdown)
@@ -3062,7 +3152,7 @@ class ExperimentReportTest(unittest.TestCase):
         target.full_target_budget["broker"]["requested_cpu"] = None
         markdown = render_markdown(report)
         self.assertIn("91 / 6,201,617", markdown)
-        self.assertIn("0 detected intervals · 0 s</td>", markdown)
+        self.assertNotIn("detected interval", markdown)
         self.assertNotIn("p99 unavailable", markdown)
         self.assertIn("Warmup Kafka · reserved CPU (configured)</th><td>unavailable</td>", markdown)
         self.assertIn("partial · application 1.9237 vCPU·h", markdown)
@@ -3163,8 +3253,10 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual(1, highlights.count("Lost messages"))
         self.assertNotIn("lower than baseline", highlights)
         for line in highlights.splitlines():
-            if "freshness-first drops" in line or "Messages above E2E target" in line:
+            if "freshness-first drops" in line:
                 self.assertTrue(line.endswith('<td><span class="no-issues">0</span></td></tr>'))
+            if "Messages above E2E target" in line:
+                self.assertIn('<span class="no-issues">0</span> / 1,000,000 · 0%', line)
 
     def test_report_collects_and_renders_multiple_measurement_windows(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3249,8 +3341,7 @@ class ExperimentReportTest(unittest.TestCase):
                 self.assertEqual(1, interval.count('</tbody></table>'))
             self.assertIn("10–30 msg/s<br>avg 10 msg/s", full_run)
 
-            self.assertIn("1 detected interval · 1 s", markdown)
-            self.assertIn("0 detected intervals · 0 s</td>", markdown)
+            self.assertNotIn("detected interval", markdown)
             self.assertNotIn("p99 unavailable", markdown)
             timeline = (outputs[0].parent / "load-profile.svg").read_text(encoding="utf-8")
             self.assertIn(">Baseline</text>", timeline)

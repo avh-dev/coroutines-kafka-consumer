@@ -7,18 +7,22 @@ from dataclasses import dataclass
 from typing import Any
 
 from .analyze import parse_load_profile
+from .latency_distribution import LatencyDistribution, shared_latency_boundaries, target_latency_distribution
 from .model import ExperimentReport, TargetReport
 from .prometheus import report_time_series_step
 from .svg import esc, estimated_text_width, horizontal_tick_seconds, nice_step, svg_document
 from .theme import TOPIC_PALETTE, topic_palette
 
 
-THROUGHPUT_WINDOW_SECONDS = 20
+THROUGHPUT_WINDOW_SECONDS = 60
+FLOW_SIMPLIFICATION_PX = 1.8
+PROCESSED_FILL = "#e3f3e8"
+ABOVE_SLA_FILL = "#f9dddd"
 PUBLISHED = "#1d4ed8"
 PROCESSED = "#047857"
 REPLICAS = "#7e22ce"
 CHAOS = "#a21caf"
-THRESHOLD = "#b91c1c"
+ABOVE_SLA = "#b91c1c"
 CHAOS_COLORS = {
     "Applied": CHAOS, "Recovered": "#047857", "Failed": "#b91c1c",
     "Unconfirmed": "#64748b",
@@ -36,21 +40,31 @@ def series_path(
     *,
     step: float,
     stepped: bool = False,
+    baseline: float | None = None,
 ) -> str:
     commands = []
     previous = None
     for second, value in points:
         if value is None or not math.isfinite(value):
+            if previous is not None and baseline is not None:
+                commands.append(f"V{baseline:.2f}Z")
             previous = None
             continue
         px, py = x(second), y(value)
         if previous is None or second - previous > step + 0.001:
-            commands.append(f"M{px:.2f},{py:.2f}h0.01")
+            if previous is not None and baseline is not None:
+                commands.append(f"V{baseline:.2f}Z")
+            if baseline is None:
+                commands.append(f"M{px:.2f},{py:.2f}h0.01")
+            else:
+                commands.append(f"M{px:.2f},{baseline:.2f}V{py:.2f}")
         elif stepped:
             commands.append(f"H{px:.2f}V{py:.2f}")
         else:
             commands.append(f"L{px:.2f},{py:.2f}")
         previous = second
+    if previous is not None and baseline is not None:
+        commands.append(f"V{baseline:.2f}Z")
     return "".join(commands)
 
 
@@ -59,25 +73,72 @@ def topic_timeline(target: TargetReport, topic: str) -> dict[str, Any]:
 
 
 def smooth_flow(points: list[dict[str, Any]], key: str) -> list[tuple[int, float | None]]:
-    window: deque[float] = deque()
+    window: deque[float | None] = deque()
     total = 0.0
+    missing = 0
     previous = None
     result = []
     for point in points:
         second, value = point["second"], point.get(key)
-        if previous is None or second != previous + 1 or value is None:
+        if previous is None or second != previous + 1:
             window.clear()
             total = 0.0
+            missing = 0
         previous = second
-        if value is None:
-            result.append((second, None))
-            continue
         if len(window) == THROUGHPUT_WINDOW_SECONDS:
-            total -= window.popleft()
+            expired = window.popleft()
+            if expired is None:
+                missing -= 1
+            else:
+                total -= expired
         window.append(value)
-        total += value
-        result.append((second, total / len(window)))
+        if value is None:
+            missing += 1
+        else:
+            total += value
+        result.append((second, None if missing else total / len(window)))
     return result
+
+
+def simplify_flow(
+    flow: dict[str, list[tuple[int, float | None]]], tolerance: float,
+) -> dict[str, list[tuple[int, float | None]]]:
+    """Use the same vertices for all series so the filled areas keep their ordering."""
+    series = list(flow.values())
+    kept = set()
+    parts = []
+    start = None
+    previous = None
+    for index, row in enumerate(zip(*series, strict=True)):
+        second = row[0][0]
+        present = tuple(i for i, (_, value) in enumerate(row) if value is not None)
+        if previous is None or second != previous[0] + 1 or present != previous[1]:
+            if start is not None:
+                parts.append((start, index - 1, previous[1]))
+                kept.update((start, index - 1))
+            start = index
+        previous = (second, present)
+    if start is not None:
+        parts.append((start, len(series[0]) - 1, previous[1]))
+        kept.update((start, len(series[0]) - 1))
+    while parts:
+        first, last, present = parts.pop()
+        if last - first < 2 or not present:
+            continue
+        slopes = [(series[i][last][1] - series[i][first][1]) / (last - first) for i in present]
+        worst_error, split = tolerance, None
+        for index in range(first + 1, last):
+            error = max(
+                abs(series[i][index][1] - series[i][first][1] - slope * (index - first))
+                for i, slope in zip(present, slopes, strict=True)
+            )
+            if error > worst_error:
+                worst_error, split = error, index
+        if split is not None:
+            kept.add(split)
+            parts.extend(((first, split, present), (split, last, present)))
+    indices = sorted(kept)
+    return {key: [points[index] for index in indices] for key, points in flow.items()}
 
 
 def chaos_events(target: TargetReport) -> list[tuple[float, str, str]]:
@@ -183,12 +244,13 @@ def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:
         if any(config.get("topic") == topic for config in report.test_definition.get("load_topics", []))
         or any(
             topic_timeline(target, topic).get("points")
+            or (target.topic_evidence.get(topic, {}).get("e2e_latency") or {}).get("count")
             or any(config.get("kafka_topic") == topic for config in target.configuration.get("topics", []))
             for target in report.targets
         )
     ] or list(TOPIC_PALETTE)
     flows = [
-        {key: smooth_flow(target.audit_timeline.get("points", []), key) for key in ("processed", "published")}
+        {key: smooth_flow(target.audit_timeline.get("points", []), key) for key in ("processed", "published", "above_sla")}
         for target in report.targets
     ]
     flow_max = max(
@@ -217,12 +279,14 @@ def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:
             )
             flow_max = max(flow_max, visible_max * anchor.published_peak / anchor.pods)
     flow_scale = axis_scale(flow_max, ticks=5)
+    distributions = [target_latency_distribution(target, topics) for target in report.targets]
+    boundaries = shared_latency_boundaries(distributions)
     return {
         timeline_filename(index): render_target_timeline(
-            target, flow, flow_scale, replicas, ready, pod_scale, anchor, topics,
+            target, flow, flow_scale, replicas, ready, pod_scale, anchor, topics, distribution, boundaries,
         )
-        for index, (target, flow, (replicas, ready), anchor) in enumerate(
-            zip(report.targets, flows, replica_data, anchors, strict=True)
+        for index, (target, flow, (replicas, ready), anchor, distribution) in enumerate(
+            zip(report.targets, flows, replica_data, anchors, distributions, strict=True)
         )
     }
 
@@ -236,6 +300,8 @@ def render_target_timeline(
     pod_scale: tuple[int, int],
     pod_anchor: PodScaleAnchor | None,
     topics: list[str],
+    distribution: LatencyDistribution | None,
+    boundaries: list[int],
 ) -> str:
     width, left, right = 1100, 100, 996
     panel_inset, content_left = 8, 24
@@ -267,6 +333,26 @@ def render_target_timeline(
         if len(events) > len(event_labels):
             height += 23
 
+    distribution_top = height + 12
+    has_distribution = distribution is not None and distribution.assessed > 0
+    has_violations = has_distribution and distribution.above_sla > 0
+    distribution_height = 354 if has_violations else 136 if has_distribution else 84
+    height = distribution_top + distribution_height + panel_inset
+
+    # Keep real gaps as explicit breaks while simplifying the shared vertices.
+    visible_flow = {}
+    for key, series in flow.items():
+        visible_flow[key] = []
+        previous = None
+        for second, value in series:
+            if not 0 <= second <= observed_end:
+                continue
+            if previous is not None and second > previous + 1:
+                visible_flow[key].append((previous + 1, None))
+            visible_flow[key].append((second, value))
+            previous = second
+    visible_flow = simplify_flow(visible_flow, FLOW_SIMPLIFICATION_PX * flow_scale[0] / flow_height)
+
     def x(second: float) -> float:
         return left + (right - left) * second / total
 
@@ -281,9 +367,10 @@ def render_target_timeline(
         )
 
     def trace(path: str, color: str, stroke_width: float = 1.8) -> str:
+        dash = ' stroke-dasharray="7 4"' if color == REPLICAS else ""
         return (
             f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{stroke_width}" '
-            'stroke-linecap="round" stroke-linejoin="round"/>'
+            f'stroke-linecap="round" stroke-linejoin="round"{dash}/>'
         )
 
     def chaos_symbol(px: float, py: float, outcome: str) -> str:
@@ -330,18 +417,22 @@ def render_target_timeline(
         ".legend-label,.axis-label{font-size:14px;fill:#475569}"
         ".source-audit,.source-prometheus{font-size:12px;font-weight:700}"
         ".source-audit{fill:#1d4ed8}.source-prometheus{fill:#c2410c}"
+        ".sla-within,.sla-above{font-size:16px;font-weight:650}"
+        f".sla-within{{fill:{PROCESSED}}}.sla-above{{fill:{ABOVE_SLA}}}"
         "</style>",
         f'<rect data-panel="throughput" x="{panel_inset}" y="{flow_panel_top}" width="{width - 2 * panel_inset}" '
         f'height="{flow_bottom - flow_panel_top + 16}" rx="12" fill="#edf4fc" stroke="#b5c8e3"/>',
         f'<rect data-panel="latency" x="{panel_inset}" y="{latency_panel_top}" width="{width - 2 * panel_inset}" '
         f'height="{latency_panel_bottom - latency_panel_top}" rx="12" fill="#f0f5f9" stroke="#b5c8e3"/>',
-        label(content_left, flow_panel_top + 30, "Throughput", "panel-title"),
-        label(179, flow_panel_top + 30, f"{THROUGHPUT_WINDOW_SECONDS} s average", "legend-label"),
+        label(content_left, flow_panel_top + 30, "Throughput & SLA", "panel-title"),
+        label(230, flow_panel_top + 30, f"{THROUGHPUT_WINDOW_SECONDS} s average", "legend-label"),
         label(left - 9, flow_top - 11, "msg/s", "legend-label", "end"),
     ]
+    above_label = "Above SLA" if any(value is not None for _, value in flow["above_sla"]) else "Above SLA unavailable"
     for px, color, name, source in (
         (left, PUBLISHED, "Published", "audit"),
         (left + series_key_width("Published") + 25, PROCESSED, "Successfully processed", "audit"),
+        (left + series_key_width("Published") + series_key_width("Successfully processed") + 50, ABOVE_SLA, above_label, "audit"),
         (right - series_key_width("Application pods"), REPLICAS, "Application pods", "prometheus"),
     ):
         body.extend(series_key(px, flow_panel_top + 56, name, color, source))
@@ -360,14 +451,6 @@ def render_target_timeline(
         source_badge(latency_badge_x, panel_title_y - 7, "audit"),
         label(latency_badge_x + 19, panel_title_y, latency_note, "legend-label"),
     ])
-    if any(data.get("threshold_ms") is not None for data in latency_data.values()):
-        body.extend([
-            line(772, panel_title_y - 5, 794, panel_title_y - 5, THRESHOLD, "4 3"),
-            label(802, panel_title_y, "E2E target", "legend-label"),
-            f'<circle cx="916" cy="{panel_title_y-5}" r="3" fill="{THRESHOLD}"/>',
-            label(926, panel_title_y, "p99 above target", "legend-label"),
-        ])
-
     time_divisor, time_unit = (60, "min") if total >= 300 else (1, "s")
     tick = max(time_divisor, horizontal_tick_seconds(total, right - left))
     ticks = list(range(0, math.floor(total) + 1, tick))
@@ -377,7 +460,9 @@ def render_target_timeline(
             ticks.pop()
         ticks.append(total)
 
-    def grid(top: float, plot_height: float, maximum: float, step: float) -> Callable[[float], float]:
+    def grid(
+        top: float, plot_height: float, maximum: float, step: float, *, shade_flow: bool = False,
+    ) -> Callable[[float], float]:
         def y(value: float) -> float:
             return top + plot_height * (1 - value / maximum)
 
@@ -385,6 +470,11 @@ def render_target_timeline(
             f'<rect data-plot-background="true" x="{left}" y="{top}" width="{right-left}" height="{plot_height}" '
             'rx="3" fill="white" stroke="#dbe5f0"/>'
         )
+        if shade_flow:
+            for key, fill in (("processed", PROCESSED_FILL), ("above_sla", ABOVE_SLA_FILL)):
+                path = series_path(visible_flow[key], x, y, step=math.inf, baseline=y(0))
+                if path:
+                    body.append(f'<path data-area="{key}" d="{path}" fill="{fill}"/>')
         for second in ticks:
             px = x(second)
             body.append(line(px, top, px, top + plot_height, "#e2e8f0"))
@@ -394,18 +484,22 @@ def render_target_timeline(
             body.append(label(left - 9, y(value) + 5, f"{value:,.4f}".rstrip("0").rstrip("."), anchor="end"))
         return y
 
-    y_flow = grid(flow_top, flow_height, *flow_scale)
+    y_flow = grid(flow_top, flow_height, *flow_scale, shade_flow=True)
     latency_axes = {}
     for topic, data in latency_data.items():
         top = topic_tops[topic]
-        threshold = (data.get("threshold_ms") or 0) / 1000
+        threshold_ms = data.get("threshold_ms")
+        if threshold_ms is None:
+            threshold_ms = (target.topic_evidence.get(topic, {}).get("e2e_latency") or {}).get("limit_ms")
+        threshold = (threshold_ms or 0) / 1000
         peak = max((
             value / 1000 for point in data.get("points", [])
             if 0 <= point["second"] <= observed_end
             and (value := point.get("p99_ms")) is not None and math.isfinite(value)
         ), default=0)
-        scale = (threshold, threshold / 2) if threshold > 0 and peak <= threshold else axis_scale(max(0.001, peak))
-        body.append(label(left, top - 11, topic, "topic-title"))
+        scale = axis_scale(max(0.001, peak or threshold))
+        title = f"{topic} · SLA ≤ {threshold:g} s" if threshold_ms is not None else topic
+        body.append(label(left, top - 11, title, "topic-title"))
         latency_axes[topic] = grid(top, topic_height, *scale)
 
     body.append('<g data-time-axis="shared">')
@@ -427,8 +521,10 @@ def render_target_timeline(
             "</g>",
         ])
     has_flow = False
-    for key, color, weight in (("processed", PROCESSED, 2.0), ("published", PUBLISHED, 2.2)):
-        path = series_path(((t, value) for t, value in flow[key] if 0 <= t <= observed_end), x, y_flow, step=1)
+    for key, color, weight in (("processed", PROCESSED, 3.2), ("above_sla", ABOVE_SLA, 1.8), ("published", PUBLISHED, 1.8)):
+        if key == "above_sla" and not any(value is not None and value > 0 for _, value in visible_flow[key]):
+            continue
+        path = series_path(visible_flow[key], x, y_flow, step=math.inf)
         if path:
             has_flow = True
             body.append(f'<g data-series="{key}" data-source="audit">{trace(path, color, weight)}</g>')
@@ -474,25 +570,6 @@ def render_target_timeline(
         panel_top = topic_tops[topic]
         y_latency = latency_axes[topic]
         body.append(f'<g data-topic="{esc(topic)}" data-source="audit">')
-        for episode in data.get("episodes", []):
-            start, end = max(0, episode["start_second"]), min(observed_end, episode["end_second"])
-            if end <= start:
-                continue
-            peak = episode["peak_p99_ms"] / 1000
-            body.append(
-                f'<rect x="{x(start):.2f}" y="{panel_top}" width="{x(end) - x(start):.2f}" '
-                f'height="{topic_height}" fill="#fee2e2" opacity="0.65"><title>{start:g}–{end:g} s · '
-                f'peak p99 {peak:g} s</title></rect>'
-            )
-            body.append(
-                f'<circle cx="{x((start + end) / 2):.2f}" cy="{panel_top}" r="3" fill="{THRESHOLD}">'
-                f'<title>p99 above target · {start:g}–{end:g} s</title></circle>'
-            )
-        threshold = data.get("threshold_ms")
-        if threshold is not None:
-            value = threshold / 1000
-            body.append(line(left, y_latency(value), right, y_latency(value), THRESHOLD, "4 3"))
-            body.append(label(right + 8, y_latency(value) + 4, f"Target {value:g} s"))
         step = data.get("step_seconds") or 1
         color = topic_palette(topic)[2]
         path = series_path(
@@ -532,4 +609,78 @@ def render_target_timeline(
                 content_left, events_top + 23 + event_rows * 23,
                 f"{len(events) - len(event_labels):,} more markers shown on the timeline", "legend-label",
             ))
+    body.extend([
+        f'<rect data-panel="latency-distribution" x="{panel_inset}" y="{distribution_top}" '
+        f'width="{width - 2 * panel_inset}" height="{distribution_height}" rx="12" fill="#f0f5f9" stroke="#b5c8e3"/>',
+        label(content_left, distribution_top + 30, "End-to-end latency distribution", "panel-title"),
+        source_badge(content_left + 365, distribution_top + 23, "audit"),
+    ])
+    if not has_distribution:
+        message = "Latency distribution unavailable"
+        if distribution is not None and target.delivery.get("processed") == 0:
+            message = "No successful completions"
+        body.append(label(content_left, distribution_top + 60, message, "legend-label"))
+    else:
+        above = distribution.above_sla
+        within = distribution.assessed - above
+        for px, name, count, style in (
+            (content_left, "Within SLA", within, "sla-within"),
+            (content_left + 248, "Above SLA", above, "sla-above"),
+        ):
+            fraction = count / distribution.assessed
+            percentage = f"{fraction:.2%}"
+            if 0 < fraction < 0.0001:
+                percentage = "<0.01%"
+            elif 0.9999 < fraction < 1:
+                percentage = ">99.99%"
+            body.append(label(px, distribution_top + 61, name, "legend-title"))
+            body.append(label(px, distribution_top + 84, f"{count:,} · {percentage}", style))
+        if not has_violations:
+            body.append(label(content_left, distribution_top + 114, "No SLA violations", "legend-label"))
+    if has_violations:
+        bins = distribution.bins(boundaries)
+        totals = [sum(counts[index] for counts in bins.values()) for index in range(len(boundaries) + 1)]
+        chart_top, chart_bottom = distribution_top + 125, distribution_top + 301
+        chart_height = chart_bottom - chart_top
+        scale, step = axis_scale(max(totals), ticks=4)
+        scale, step = max(1, scale), max(1, step)
+        bar_step = (right - left) / len(totals)
+        bar_width = min(72, bar_step * 0.7)
+        legend_x = right
+        for topic in reversed(topics):
+            legend_width = estimated_text_width(topic, 14) + 35
+            legend_x -= legend_width
+            body.append(f'<rect x="{legend_x:.2f}" y="{distribution_top + 63}" width="12" height="12" rx="2" fill="{topic_palette(topic)[1]}"/>')
+            body.append(label(legend_x + 18, distribution_top + 74, topic, "legend-label"))
+        body.append(label(left - 9, chart_top - 13, "messages", "axis-label", "end"))
+        body.append(f'<rect x="{left}" y="{chart_top}" width="{right-left}" height="{chart_height}" rx="3" fill="white" stroke="#dbe5f0"/>')
+        for index in range(math.floor(scale / step) + 1):
+            value = index * step
+            py = chart_bottom - value * chart_height / scale
+            body.append(line(left, py, right, py, "#e2e8f0"))
+            body.append(label(left - 9, py + 4, f"{value:,.0f}", anchor="end"))
+        edges = [0, *boundaries]
+        for index, count in enumerate(totals):
+            lower = edges[index]
+            upper = boundaries[index] if index < len(boundaries) else None
+            interval = f"+{lower / 1000:g}–{upper / 1000:g}" if upper is not None else f"> +{lower / 1000:g}"
+            px = left + bar_step * (index + 0.5)
+            py = chart_bottom
+            body.append(f'<g data-excess-bin="{index}" data-count="{count}">')
+            for topic, topic_counts in bins.items():
+                segment = topic_counts[index]
+                if not segment:
+                    continue
+                segment_height = segment * chart_height / scale
+                py -= segment_height
+                body.append(
+                    f'<rect x="{px - bar_width / 2:.2f}" y="{py:.2f}" width="{bar_width:.2f}" '
+                    f'height="{segment_height:.4f}" fill="{topic_palette(topic)[1]}">'
+                    f'<title>{esc(topic)} · {segment:,} messages</title></rect>'
+                )
+            body.append(label(px, py - 7, f"{count:,}", "legend-title" if count else "axis-label", "middle"))
+            body.append(label(px, chart_bottom + 20, interval, anchor="middle"))
+            body.append("</g>")
+        body.append(label((left + right) / 2, chart_bottom + 40, "Time above each topic’s SLA · s", anchor="middle"))
+
     return svg_document(width, height, body, "Experiment results timeline")

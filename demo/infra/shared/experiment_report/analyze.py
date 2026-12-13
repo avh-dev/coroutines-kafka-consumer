@@ -493,7 +493,6 @@ def load_sla_profile(lab_root: Path, experiment: dict[str, Any]) -> dict[str, An
         if not isinstance(latency, dict) or not isinstance(latency.get("rules"), list) or not latency["rules"]:
             raise ValueError("Experiment acceptance latency.rules must be a non-empty list")
         latency_ids = set()
-        used_topics = set()
         supported_topics = {"order.events.v1", "batch.events.v1", "cauldron.events.v1"}
         for index, rule in enumerate(latency["rules"], start=1):
             if not isinstance(rule, dict):
@@ -508,10 +507,6 @@ def load_sla_profile(lab_root: Path, experiment: dict[str, Any]) -> dict[str, An
             unknown_topics = sorted(set(topics) - supported_topics)
             if unknown_topics:
                 raise ValueError(f"Unknown latency acceptance topics {unknown_topics}")
-            repeated_topics = sorted(set(topics) & used_topics)
-            if repeated_topics:
-                raise ValueError(f"Latency acceptance topics may occur in only one rule; repeated: {repeated_topics}")
-            used_topics.update(topics)
             max_ms = rule.get("max_ms")
             allowed_percent = rule.get("allowed_exceed_percent")
             if not isinstance(max_ms, int | float) or max_ms < 0:
