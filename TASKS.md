@@ -644,6 +644,7 @@
 | [INFRA-425](#infra-425) | Redesign experiment result charts and SLA analysis. | DONE |
 | [INFRA-426](#infra-426) | Add a full-CPU KEDA control and measure the end of the load plateau. | DONE |
 | [INFRA-427](#infra-427) | Remove warm-up suffixes from results timeline target headings. | DONE |
+| [INFRA-428](#infra-428) | Rename the local Thread Stats autoscaling experiment to reflect its 8,000 TPS peak. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8078,3 +8079,12 @@ _Date: 2026-12-13_
 Use the target name alone above each results timeline.
 Keep warm-up status in the report's configuration details.
 Passed 313 report and internal-lab tests. Verified the headings by rendering the saved HPA/KEDA report model through the checkout lab.
+
+<a id="infra-428"></a>
+### INFRA-428 - Rename the local 8,000 TPS autoscaling experiment
+
+_Date: 2026-12-13_
+
+Use `ckc-thread-stats-autoscaling-8k-local` as the experiment name and YAML filename to match the configured 8,000 TPS peak.
+Point the deployment-plan test at the renamed experiment.
+Passed 100 shared orchestration tests and an internal-lab launch dry run with the new name.
