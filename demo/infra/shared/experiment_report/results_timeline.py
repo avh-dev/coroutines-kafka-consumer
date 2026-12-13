@@ -468,7 +468,7 @@ def render_target_timeline(
         return text
 
     def series_key_width(name: str) -> float:
-        return swatch_width + swatch_gap + estimated_text_width(name, LABEL_FONT_SIZE) * 0.94 + badge_gap + badge_size
+        return swatch_width + swatch_gap + estimated_text_width(name, LABEL_FONT_SIZE) * 0.90 + badge_gap + badge_size
 
     def series_key(px: float, py: float, key: str, name: str, source: str) -> str:
         if key == "processed":
@@ -482,11 +482,11 @@ def render_target_timeline(
             swatch = trace(f"M0,-2h{swatch_width / 2:g}v-6h{swatch_width / 2:g}", REPLICAS, 2.2)
         else:
             swatch = trace(f"M0,-5h{swatch_width}", PUBLISHED, 2.2)
-        text_x = swatch_width + swatch_gap
         badge_x = series_key_width(name) - badge_size
+        text_end = badge_x - badge_gap
         return (
             f'<g data-legend-series="{key}" transform="translate({px:.2f} {py:.2f})">'
-            f'{swatch}{label(text_x, 0, name, "legend-label")}{source_badge(badge_x, 0, source)}</g>'
+            f'{swatch}{label(text_end, 0, name, "legend-label", "end")}{source_badge(badge_x, 0, source)}</g>'
         )
 
     windows = sorted({

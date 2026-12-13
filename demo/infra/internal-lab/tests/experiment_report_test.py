@@ -1752,8 +1752,10 @@ class ExperimentReportTest(unittest.TestCase):
         )
         for group in groups:
             caption = group.find("svg:text", ns)
-            self.assertEqual(30, float(caption.get("x")))
-            self.assertIsNotNone(group.find("svg:g[@data-metric-source]", ns))
+            circle = group.find("svg:g[@data-metric-source]/svg:circle", ns)
+            self.assertEqual("end", caption.get("text-anchor"))
+            self.assertNotIn("textLength", caption.attrib)
+            self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - float(caption.get("x")), places=2)
         processed_swatch = groups[1].find("svg:rect", ns)
         self.assertEqual("#e3f3e8", processed_swatch.get("fill"))
         self.assertIsNone(processed_swatch.get("stroke"))
