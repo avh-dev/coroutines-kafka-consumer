@@ -1751,6 +1751,11 @@ class ExperimentReportTest(unittest.TestCase):
         titles = long_document.findall('svg:text[@class="panel-title"]', ns)
         self.assertEqual(3, len(titles))
         self.assertEqual(1, len({title.get("x") for title in titles}))
+        header_badges = [long_document.find('svg:g[@data-metric-source="audit"]/svg:circle', ns),
+                         badges[-1].find("svg:circle", ns)]
+        for title, circle in zip(titles[1:], header_badges, strict=True):
+            title_end = float(title.get("x")) + float(title.get("textLength"))
+            self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - title_end, places=2)
         header_details = [
             text for text in long_document.findall('svg:text[@class="legend-label"]', ns)
             if text.text in {"20 s average · 3-point curve filter", "seconds · 5 s window"}
@@ -1883,6 +1888,21 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual([], groups[3])
         self.assertIn("No messages above target", "".join(documents[2].itertext()))
         self.assertIn("Latency distribution unavailable", "".join(documents[3].itertext()))
+        document = documents[0]
+        plot = document.find('svg:rect[@data-distribution-plot="true"]', namespace)
+        self.assertEqual(176, float(plot.get("height")))
+        metric = next(text for text in document.findall("svg:text", namespace)
+                      if "target-within" in text.get("class", ""))
+        legend = [text for text in document.findall('svg:text[@class="legend-label"]', namespace)
+                  if text.text == "order.events.v1"][0]
+        messages = next(text for text in document.findall("svg:text", namespace) if text.text == "messages")
+        metric_y, legend_y, messages_y, plot_y = (float(element.get("y")) for element in (metric, legend, messages, plot))
+        divider, = [line for line in document.findall("svg:line", namespace)
+                    if metric_y < float(line.get("y1")) == float(line.get("y2")) < legend_y]
+        self.assertGreaterEqual(float(divider.get("y1")) - metric_y, 27)
+        self.assertGreaterEqual(legend_y - float(divider.get("y1")), 34)
+        self.assertGreaterEqual(messages_y - legend_y, 30)
+        self.assertGreaterEqual(plot_y - messages_y, 16)
         areas = documents[0].findall('svg:path[@data-area]', namespace)
         self.assertEqual(["processed", "above_sla"], [area.get("data-area") for area in areas])
         green_path, red_path = (area.get("d") for area in areas)

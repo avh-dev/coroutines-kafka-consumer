@@ -404,7 +404,8 @@ def render_target_timeline(
     has_violations = has_distribution and distribution.above_sla > 0
     metric_label_y = distribution_top + HEADER_BASELINE + HEADER_TO_CONTENT
     metric_value_y = metric_label_y + 26
-    distribution_legend_y = metric_value_y + 41
+    distribution_divider_y = metric_value_y + 27
+    distribution_legend_y = distribution_divider_y + 34
     legend_columns = max(1, min(len(topics), (right - left) // 230))
     legend_column_width = (right - left) / legend_columns
     legend_entries = [
@@ -413,7 +414,7 @@ def render_target_timeline(
     ]
     legend_rows = [legend_entries[index:index + legend_columns] for index in range(0, len(topics), legend_columns)]
     legend_row_heights = [max(map(len, row)) * 20 + 4 for row in legend_rows]
-    distribution_plot_top = distribution_legend_y + sum(legend_row_heights) + 8
+    distribution_plot_top = distribution_legend_y + sum(legend_row_heights) + 24
     distribution_plot_bottom = distribution_plot_top + 176
     if has_violations:
         distribution_bottom = distribution_plot_bottom + 89
@@ -507,12 +508,18 @@ def render_target_timeline(
             f'{label(cx, cy + 4, letter, f"source-{source}", "middle")}</g>'
         )
 
-    def heading(top: int, title: str, detail: str = "", source: str = "") -> str:
+    def heading(top: int, title: str, detail: str = "", *, audit_title_advance: float | None = None) -> str:
         py = top + HEADER_BASELINE
-        text = label(content_left, py, title, "panel-title")
-        if source:
-            title_end = content_left + estimated_text_width(title, PANEL_FONT_SIZE)
-            text += source_badge(title_end + badge_gap, py, source)
+        if audit_title_advance is None:
+            text = label(content_left, py, title, "panel-title")
+        else:
+            # Keep the SVG badge gap fixed even when the viewer uses a fallback font.
+            title_width = audit_title_advance * PANEL_FONT_SIZE / 22
+            text = (
+                f'<text class="panel-title" x="{content_left:.2f}" y="{py:.2f}" '
+                f'textLength="{title_width:.2f}" lengthAdjust="spacingAndGlyphs">{esc(title)}</text>'
+                f'{source_badge(content_left + title_width + badge_gap, py, "audit")}'
+            )
         if detail:
             text += label(content_right, py, detail, "legend-label", "end")
         return text
@@ -548,7 +555,7 @@ def render_target_timeline(
         f".panel-title{{font-size:{PANEL_FONT_SIZE}px;font-weight:600;fill:{TEXT_PRIMARY}}}"
         f".topic-title,.legend-title{{font-size:16px;font-weight:600;fill:{TEXT_PRIMARY}}}"
         f".legend-label,.axis-label{{font-size:{LABEL_FONT_SIZE}px;font-weight:400;fill:{TEXT_SECONDARY}}}"
-        '.throughput-key{font-family:"Noto Sans",Arial,sans-serif}'
+        '.throughput-key,.panel-title[textLength]{font-family:"Noto Sans",Arial,sans-serif}'
         ".axis-label,.metric-value,.bar-count{font-variant-numeric:tabular-nums}"
         ".source-audit,.source-prometheus{font-size:11px;font-weight:700}"
         ".source-audit{fill:#1d4ed8}.source-prometheus{fill:#c2410c}"
@@ -560,7 +567,7 @@ def render_target_timeline(
         panel("throughput", flow_panel_top, flow_panel_bottom),
         panel("latency", latency_panel_top, latency_panel_bottom),
         heading(flow_panel_top, "Throughput & E2E target", f"{THROUGHPUT_WINDOW_SECONDS} s average · 3-point curve filter"),
-        heading(latency_panel_top, "P99 end-to-end latency", latency_note, "audit"),
+        heading(latency_panel_top, "P99 end-to-end latency", latency_note, audit_title_advance=251.35),
         label(left - 10, flow_top - 16, "msg/s", "legend-label", "end"),
     ]
     has_above = any(value is not None for _, value in flow["above_sla"])
@@ -749,7 +756,7 @@ def render_target_timeline(
             ))
     body.extend([
         panel("latency-distribution", distribution_top, distribution_bottom),
-        heading(distribution_top, "E2E target exceedance distribution", source="audit"),
+        heading(distribution_top, "E2E target exceedance distribution", audit_title_advance=382.12),
     ])
     if not has_distribution:
         message = "Latency distribution unavailable"
@@ -780,7 +787,7 @@ def render_target_timeline(
         scale, step = histogram_scale
         bar_step = (right - left) / len(totals)
         bar_width = min(72, bar_step * 0.7)
-        body.append(line(content_left, metric_value_y + 17, width - content_left, metric_value_y + 17, PLOT_GRID))
+        body.append(line(content_left, distribution_divider_y, content_right, distribution_divider_y, PLOT_GRID))
         legend_y = distribution_legend_y
         for row_index, (row, row_height) in enumerate(zip(legend_rows, legend_row_heights, strict=True)):
             for column, lines in enumerate(row):
