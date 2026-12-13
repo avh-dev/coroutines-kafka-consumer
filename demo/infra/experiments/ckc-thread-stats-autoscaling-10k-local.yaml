@@ -1,10 +1,12 @@
 schema_version: 2
 name: ckc-thread-stats-autoscaling-10k-local
 description: >-
-  Compare HPA with KEDA, which scales on CPU usage excluding native JIT
-  compilation, calculated from metrics provided by Thread Stats. Both CKC
-  targets run the same one-hour 8k/s normal-ramp profile on deliberately small
-  400m pods, so JVM compilation can expose cascading scale-out behaviour.
+  Compare standard CPU HPA, KEDA with full container CPU, and KEDA with Thread
+  Stats CPU excluding native JIT compilation. Both KEDA targets use the same
+  scaling policies. All three CKC targets run the same one-hour 8k/s normal-ramp
+  profile on deliberately small 400m pods, so JVM compilation can expose
+  cascading scale-out behaviour. Measure steady state in the final five
+  minutes of the peak plateau.
 workload:
   stubs:
     error_rate_percent: 0
@@ -52,7 +54,7 @@ workload:
     maximum_first_sample_delay_seconds: 90
   measurement_windows:
   - name: steady-state
-    start: 28m
+    start: 30m
     duration: 5m
   topics:
     order: {kafka_topic: order.events.v1, traffic_percent: 40, max_e2e_latency_ms: 1000}
@@ -69,7 +71,7 @@ targets:
       requests: {cpu: 400m, memory: 512Mi}
       limits: {memory: 1280Mi}
     java_options: -Xms256m -Xmx768m -Xss256k -XX:+UseSerialGC
-    hpa:
+    hpa: &cpu_hpa
       enabled: true
       min_replicas: 1
       max_replicas: 12
@@ -98,16 +100,14 @@ targets:
       batch: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
       telemetry: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY}
 - <<: *ckc_target
-  name: KEDA.no-jit
-  application:
+  name: KEDA.full-cpu
+  application: &keda_application
     <<: *small_ckc_application
-    hpa:
-      enabled: true
-      min_replicas: 1
-      max_replicas: 12
-      hot_pod_cpu:
+    hpa: &keda_hpa
+      <<: *cpu_hpa
+      hot_pod_cpu: &keda_cpu
         enabled: true
-        source: thread_stats_excluding_jit
+        source: container_cpu
         strategy: replica_demand
         replace_cpu_trigger: true
         target_utilization_percentage: 75
@@ -118,6 +118,15 @@ targets:
         polling_interval_seconds: 15
         scale_up: {max_pods: 2, period_seconds: 60, tolerance: 0.1}
         scale_down: {max_pods: 1, period_seconds: 60, stabilization_window_seconds: 120}
+- <<: *ckc_target
+  name: KEDA.no-jit
+  application:
+    <<: *keda_application
+    hpa:
+      <<: *keda_hpa
+      hot_pod_cpu:
+        <<: *keda_cpu
+        source: thread_stats_excluding_jit
 environments:
   internal-lab:
     lab:

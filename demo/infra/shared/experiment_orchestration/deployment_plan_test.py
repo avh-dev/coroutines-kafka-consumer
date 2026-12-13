@@ -1109,7 +1109,7 @@ class DeploymentPlanTest(unittest.TestCase):
         targets = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
 
         self.assertEqual(
-            ["HPA", "KEDA.no-jit"],
+            ["HPA", "KEDA.full-cpu", "KEDA.no-jit"],
             [target.target.name for target in targets],
         )
         topics = resolved.snapshot["workload"]["topics"]
@@ -1118,18 +1118,13 @@ class DeploymentPlanTest(unittest.TestCase):
             target.target.name: yaml.safe_load(target.deployment_plan_path.read_text(encoding="utf-8"))
             for target in targets
         }
-        self.assertEqual(
+        load_profile = (
             "0 -> (5m, normal-ramp-1) -> 1 -> (5m, normal-ramp-2) -> 6 -> "
             "(5m, normal-ramp-3) -> 28 -> (5m, normal-ramp-4) -> 73 -> "
             "(5m, normal-ramp-5) -> 100 -> (10m, steady) -> 100 -> "
             "(5m, normal-cool-down-1) -> 73 -> (5m, normal-cool-down-2) -> 28 -> "
             "(5m, normal-cool-down-3) -> 6 -> (5m, normal-cool-down-4) -> 1 -> "
-            "(5m, normal-cool-down-5) -> 0",
-            plans["KEDA.no-jit"]["workload"]["load"]["load_profile"],
-        )
-        self.assertEqual(
-            {"cpu": "400m", "memory": "512Mi"},
-            plans["KEDA.no-jit"]["application"]["configuration"]["resources"]["requests"],
+            "(5m, normal-cool-down-5) -> 0"
         )
 
         bindings = DeploymentBindings(
@@ -1144,11 +1139,27 @@ class DeploymentPlanTest(unittest.TestCase):
             application_namespace="ckc-perf",
             autoscaling_metrics_url="http://ckc-prometheus.ckc-perf.svc.cluster.local:9090",
         )
-        classic = render_project_manifests(plans["HPA"], bindings)
-        custom = render_project_manifests(plans["KEDA.no-jit"], bindings)
-        for name, manifests in (("HPA", classic), ("KEDA.no-jit", custom)):
+        autoscalers = {}
+        for target in targets:
+            name = target.target.name
+            plan = plans[name]
             with self.subTest(target=name):
-                self.assertEqual(8000, plans[name]["workload"]["load"]["base_tps"])
+                definition = yaml.safe_load(target.definition_path.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    [{"name": "steady-state", "start_seconds": 1800, "duration_seconds": 300}],
+                    definition["load_test"]["measurement_windows"],
+                )
+                self.assertEqual(load_profile, plan["workload"]["load"]["load_profile"])
+                self.assertEqual(8000, plan["workload"]["load"]["base_tps"])
+                self.assertEqual(
+                    {"cpu": "400m", "memory": "512Mi"},
+                    plan["application"]["configuration"]["resources"]["requests"],
+                )
+                manifests = render_project_manifests(plan, bindings)
+                autoscaler, = (
+                    item for item in manifests if item["kind"] in {"HorizontalPodAutoscaler", "ScaledObject"}
+                )
+                autoscalers[name] = autoscaler
                 application = next(
                     item for item in manifests
                     if item["kind"] == "Deployment" and item["metadata"]["name"] == "ckc-demo"
@@ -1161,22 +1172,40 @@ class DeploymentPlanTest(unittest.TestCase):
                 self.assertIn({"name": "BASE_TPS", "value": "8000"}, load_env)
                 self.assertIn({"name": "KAFKA_PRODUCER_LINGER_MS", "value": "150"}, load_env)
 
-        hpa = next(item for item in classic if item["kind"] == "HorizontalPodAutoscaler")
-        scaler = next(item for item in custom if item["kind"] == "ScaledObject")
+        hpa = autoscalers["HPA"]
+        self.assertEqual("HorizontalPodAutoscaler", hpa["kind"])
+        self.assertEqual((1, 12), (hpa["spec"]["minReplicas"], hpa["spec"]["maxReplicas"]))
         self.assertEqual(75, hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"])
         self.assertEqual(120, hpa["spec"]["behavior"]["scaleDown"]["stabilizationWindowSeconds"])
-        self.assertEqual(1, len(scaler["spec"]["triggers"]))
-        self.assertIn(
-            'group!="native-jit"',
-            scaler["spec"]["triggers"][0]["metadata"]["query"],
-        )
-        self.assertEqual("0.3", scaler["spec"]["triggers"][0]["metadata"]["threshold"])
-        self.assertEqual("AverageValue", scaler["spec"]["triggers"][0]["metricType"])
-        self.assertTrue(scaler["spec"]["triggers"][0]["metadata"]["query"].startswith("avg_over_time((sum (rate("))
-        scale_down = scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleDown"]
-        self.assertEqual("0.1", scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleUp"]["tolerance"])
-        self.assertEqual(120, scale_down["stabilizationWindowSeconds"])
-        self.assertEqual({"type": "Pods", "value": 1, "periodSeconds": 60}, scale_down["policies"][0])
+
+        selectors = 'namespace="ckc-perf", pod=~"ckc-demo-.+"'
+        queries = {
+            "KEDA.full-cpu": (
+                "avg_over_time((sum(sum by (pod) (rate(container_cpu_usage_seconds_total"
+                f'{{namespace="ckc-perf", container="demo", pod=~"ckc-demo-.+"}}[30s]))))[1m:15s])'
+            ),
+            "KEDA.no-jit": (
+                "avg_over_time((sum (rate(thread_stats_cpu_seconds_total"
+                f'{{{selectors}, group!="native-jit"}}[30s])))[1m:15s])'
+            ),
+        }
+        for name, query in queries.items():
+            with self.subTest(target=name):
+                scaler = autoscalers[name]
+                self.assertEqual("ScaledObject", scaler["kind"])
+                spec = scaler["spec"]
+                self.assertEqual((1, 12), (spec["minReplicaCount"], spec["maxReplicaCount"]))
+                self.assertEqual(15, spec["pollingInterval"])
+                trigger, = spec["triggers"]
+                self.assertEqual("prometheus", trigger["type"])
+                self.assertEqual("AverageValue", trigger["metricType"])
+                self.assertEqual("0.3", trigger["metadata"]["threshold"])
+                self.assertEqual(query, trigger["metadata"]["query"])
+                behavior = spec["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
+                self.assertEqual("0.1", behavior["scaleUp"]["tolerance"])
+                self.assertEqual([{"type": "Pods", "value": 2, "periodSeconds": 60}], behavior["scaleUp"]["policies"])
+                self.assertEqual(120, behavior["scaleDown"]["stabilizationWindowSeconds"])
+                self.assertEqual([{"type": "Pods", "value": 1, "periodSeconds": 60}], behavior["scaleDown"]["policies"])
 
     def test_materializes_per_topic_autoscaling_aws_spring_experiment(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-spring-keda-50k-ramp.yaml"
