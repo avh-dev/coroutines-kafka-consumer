@@ -446,23 +446,29 @@ def render_target_timeline(
             f'rx="4" fill="{PLOT_BACKGROUND}" stroke="{PLOT_GRID}"/>'
         )
 
-    def source_badge(source: str) -> str:
-        glyph, meaning = ("Ⓐ", "Audit records") if source == "audit" else ("Ⓟ", "Prometheus")
+    def source_badge(px: float, baseline: float, source: str) -> str:
+        letter, meaning = ("A", "Audit records") if source == "audit" else ("P", "Prometheus time series")
+        radius = badge_size / 2
+        cx, cy = px + radius, baseline - 5
         return (
-            f'<tspan class="source-{source}" dx="{badge_gap}" data-metric-source="{source}" '
-            f'aria-label="{meaning}">{glyph}<title>{meaning}</title></tspan>'
+            f'<g data-metric-source="{source}"><title>{meaning}</title>'
+            f'<circle class="badge-{source}" cx="{cx:.2f}" cy="{cy:.2f}" r="{radius:g}"/>'
+            f'{label(cx, cy + 4, letter, f"source-{source}", "middle")}</g>'
         )
 
     def heading(top: int, title: str, detail: str = "", source: str = "") -> str:
-        badge = source_badge(source) if source else ""
-        note = f'<tspan class="legend-label" dx="{SECTION_GAP}">{esc(detail)}</tspan>' if detail else ""
-        return (
-            f'<text class="panel-title" x="{content_left}" y="{top + HEADER_BASELINE}">'
-            f'{esc(title)}{badge}{note}</text>'
-        )
+        py = top + HEADER_BASELINE
+        title_end = content_left + estimated_text_width(title, PANEL_FONT_SIZE)
+        text = label(content_left, py, title, "panel-title")
+        if source:
+            text += source_badge(title_end + badge_gap, py, source)
+            title_end += badge_gap + badge_size
+        if detail:
+            text += label(title_end + SECTION_GAP, py, detail, "legend-label")
+        return text
 
     def series_key_width(name: str) -> float:
-        return swatch_width + swatch_gap + estimated_text_width(name, LABEL_FONT_SIZE) + badge_gap + badge_size
+        return swatch_width + swatch_gap + estimated_text_width(name, LABEL_FONT_SIZE) * 0.94 + badge_gap + badge_size
 
     def series_key(px: float, py: float, key: str, name: str, source: str) -> str:
         if key == "processed":
@@ -476,10 +482,11 @@ def render_target_timeline(
             swatch = trace(f"M0,-2h{swatch_width / 2:g}v-6h{swatch_width / 2:g}", REPLICAS, 2.2)
         else:
             swatch = trace(f"M0,-5h{swatch_width}", PUBLISHED, 2.2)
+        text_x = swatch_width + swatch_gap
+        badge_x = series_key_width(name) - badge_size
         return (
             f'<g data-legend-series="{key}" transform="translate({px:.2f} {py:.2f})">'
-            f'{swatch}<text class="legend-label" x="{swatch_width + swatch_gap}" y="0">'
-            f'{esc(name)}{source_badge(source)}</text></g>'
+            f'{swatch}{label(text_x, 0, name, "legend-label")}{source_badge(badge_x, 0, source)}</g>'
         )
 
     windows = sorted({
@@ -493,8 +500,9 @@ def render_target_timeline(
         f".topic-title,.legend-title{{font-size:16px;font-weight:600;fill:{TEXT_PRIMARY}}}"
         f".legend-label,.axis-label{{font-size:{LABEL_FONT_SIZE}px;font-weight:400;fill:{TEXT_SECONDARY}}}"
         ".axis-label,.metric-value,.bar-count{font-variant-numeric:tabular-nums}"
-        f".source-audit,.source-prometheus{{font-size:{badge_size}px;font-weight:400}}"
-        ".source-audit{fill:#1d4ed8}.source-prometheus{fill:#9a4a14}"
+        ".source-audit,.source-prometheus{font-size:11px;font-weight:700}"
+        ".source-audit{fill:#1d4ed8}.source-prometheus{fill:#c2410c}"
+        ".badge-audit{fill:#eff6ff;stroke:#93c5fd}.badge-prometheus{fill:#fff7ed;stroke:#fdba74}"
         ".metric-value{font-size:21px;font-weight:600}"
         f".target-within{{fill:{PROCESSED}}}.target-above{{fill:{ABOVE_SLA}}}"
         f".bar-count{{font-size:{count_font_size:.1f}px;font-weight:500;fill:{TEXT_PRIMARY}}}"

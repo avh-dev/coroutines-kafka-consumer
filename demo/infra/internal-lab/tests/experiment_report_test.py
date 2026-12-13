@@ -1731,10 +1731,15 @@ class ExperimentReportTest(unittest.TestCase):
         pod_trace = worker.find("svg:path", ns)
         self.assertEqual("#9a4a14", pod_trace.get("stroke"))
         self.assertNotIn("stroke-dasharray", pod_trace.attrib)
-        badges = long_document.findall(".//svg:tspan[@data-metric-source]", ns)
+        badges = long_document.findall(".//svg:g[@data-metric-source]", ns)
         self.assertEqual(["audit", "audit", "audit", "audit", "prometheus", "audit"],
                          [badge.get("data-metric-source") for badge in badges])
-        self.assertTrue(all(badge.get("dx") == "6" for badge in badges))
+        for badge in badges:
+            source = badge.get("data-metric-source")
+            circle = badge.find("svg:circle", ns)
+            self.assertEqual(f"badge-{source}", circle.get("class"))
+            self.assertEqual("9", circle.get("r"))
+            self.assertEqual("A" if source == "audit" else "P", badge.find("svg:text", ns).text)
 
         titles = long_document.findall('svg:text[@class="panel-title"]', ns)
         self.assertEqual(3, len(titles))
@@ -1747,8 +1752,8 @@ class ExperimentReportTest(unittest.TestCase):
         )
         for group in groups:
             caption = group.find("svg:text", ns)
-            self.assertEqual("30", caption.get("x"))
-            self.assertIsNotNone(caption.find("svg:tspan[@data-metric-source]", ns))
+            self.assertEqual(30, float(caption.get("x")))
+            self.assertIsNotNone(group.find("svg:g[@data-metric-source]", ns))
         processed_swatch = groups[1].find("svg:rect", ns)
         self.assertEqual("#e3f3e8", processed_swatch.get("fill"))
         self.assertIsNone(processed_swatch.get("stroke"))
