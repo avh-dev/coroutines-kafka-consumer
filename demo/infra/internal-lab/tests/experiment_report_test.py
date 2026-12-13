@@ -1821,7 +1821,7 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("E2E target · 2 s", long_svg)
         markdown = render_markdown(report)
         self.assertLess(markdown.index("</tbody></table>", markdown.index("## Results")), markdown.index("## Results timeline"))
-        self.assertIn("### partial · warmup off", markdown)
+        self.assertIn("\n### partial\n\n![Results timeline for partial]", markdown)
         self.assertIn("20 s average", long_svg)
         self.assertIn("seconds · 5 s window", long_svg)
         self.assertNotIn("p99 with a longer window", long_svg)

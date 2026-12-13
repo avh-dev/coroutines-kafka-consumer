@@ -1801,10 +1801,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     if targets:
         lines.extend(["## Results timeline", ""])
         for index, target in enumerate(targets):
-            enabled = target.warmup.get("enabled")
-            variant = " · warmup on" if enabled is True else " · warmup off" if enabled is False else ""
             lines.extend([
-                f"### {escaped(target.name)}{variant}",
+                f"### {escaped(target.name)}",
                 "",
                 f"![Results timeline for {escaped(target.name)}]({timeline_filename(index)})",
                 "",
