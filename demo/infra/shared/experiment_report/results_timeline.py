@@ -429,7 +429,7 @@ def render_target_timeline(
         fill = color if outcome in {"Applied", "Recovered"} else "white"
         return f'<path d="M{px:.2f},{py - 5}l5,5 -5,5 -5,-5z" fill="{fill}" stroke="{color}"/>'
 
-    badge_radius, badge_gap = 9, 6
+    badge_size, badge_gap = 18, 6
     swatch_width, swatch_gap = 22, 8
 
     def panel(name: str, top: int, end: int) -> str:
@@ -446,43 +446,41 @@ def render_target_timeline(
             f'rx="4" fill="{PLOT_BACKGROUND}" stroke="{PLOT_GRID}"/>'
         )
 
-    def source_badge(px: float, baseline: float, source: str) -> str:
-        letter, meaning = ("A", "Audit records") if source == "audit" else ("P", "Prometheus")
-        py = baseline - 5
+    def source_badge(source: str) -> str:
+        glyph, meaning = ("Ⓐ", "Audit records") if source == "audit" else ("Ⓟ", "Prometheus")
         return (
-            f'<g data-metric-source="{source}"><title>{meaning}</title>'
-            f'<circle class="badge-{source}" cx="{px:.2f}" cy="{py:.2f}" r="{badge_radius}"/>'
-            f'{label(px, py + 4, letter, f"source-{source}", "middle")}</g>'
+            f'<tspan class="source-{source}" dx="{badge_gap}" data-metric-source="{source}" '
+            f'aria-label="{meaning}">{glyph}<title>{meaning}</title></tspan>'
         )
 
-    def source_label(px: float, py: float, name: str, style: str, size: int, source: str) -> tuple[list[str], float]:
-        text_end = px + estimated_text_width(name, size) * 0.94
-        text = label(text_end, py, name, style, "end")
-        badge_x = text_end + badge_gap + badge_radius
-        return [text, source_badge(badge_x, py, source)], badge_x + badge_radius
-
-    def heading(top: int, title: str, detail: str = "", source: str = "") -> list[str]:
-        py = top + HEADER_BASELINE
-        if source:
-            elements, title_end = source_label(content_left, py, title, "panel-title", PANEL_FONT_SIZE, source)
-        else:
-            elements = [label(content_left, py, title, "panel-title")]
-            title_end = content_left + estimated_text_width(title, PANEL_FONT_SIZE)
-        if detail:
-            elements.append(label(title_end + SECTION_GAP, py, detail, "legend-label"))
-        return elements
+    def heading(top: int, title: str, detail: str = "", source: str = "") -> str:
+        badge = source_badge(source) if source else ""
+        note = f'<tspan class="legend-label" dx="{SECTION_GAP}">{esc(detail)}</tspan>' if detail else ""
+        return (
+            f'<text class="panel-title" x="{content_left}" y="{top + HEADER_BASELINE}">'
+            f'{esc(title)}{badge}{note}</text>'
+        )
 
     def series_key_width(name: str) -> float:
-        return swatch_width + swatch_gap + estimated_text_width(name, LABEL_FONT_SIZE) * 0.94 + badge_gap + 2 * badge_radius
+        return swatch_width + swatch_gap + estimated_text_width(name, LABEL_FONT_SIZE) + badge_gap + badge_size
 
-    def series_key(px: float, py: float, name: str, color: str, source: str, *, filled: bool = False) -> list[str]:
-        cy = py - 5
-        swatch = (
-            f'<rect x="{px:.2f}" y="{cy - 5}" width="{swatch_width}" height="10" rx="2" fill="{color}"/>'
-            if filled else trace(f"M{px:.2f},{cy}h{swatch_width}", color, 2.2)
+    def series_key(px: float, py: float, key: str, name: str, source: str) -> str:
+        if key == "processed":
+            swatch = (
+                f'<rect x="0" y="-10" width="{swatch_width}" height="10" fill="{PROCESSED_FILL}"/>'
+                f'{trace(f"M0,-10h{swatch_width}", PROCESSED, 1.4)}'
+            )
+        elif key == "above":
+            swatch = f'<rect x="0" y="-10" width="{swatch_width}" height="10" rx="2" fill="{ABOVE_SLA_FILL}"/>'
+        elif key == "pods":
+            swatch = trace(f"M0,-2h{swatch_width / 2:g}v-6h{swatch_width / 2:g}", REPLICAS, 2.2)
+        else:
+            swatch = trace(f"M0,-5h{swatch_width}", PUBLISHED, 2.2)
+        return (
+            f'<g data-legend-series="{key}" transform="translate({px:.2f} {py:.2f})">'
+            f'{swatch}<text class="legend-label" x="{swatch_width + swatch_gap}" y="0">'
+            f'{esc(name)}{source_badge(source)}</text></g>'
         )
-        elements, _ = source_label(px + swatch_width + swatch_gap, py, name, "legend-label", LABEL_FONT_SIZE, source)
-        return [swatch, *elements]
 
     windows = sorted({
         data["window_seconds"] for data in latency_data.values() if data.get("points") and data.get("window_seconds")
@@ -495,26 +493,31 @@ def render_target_timeline(
         f".topic-title,.legend-title{{font-size:16px;font-weight:600;fill:{TEXT_PRIMARY}}}"
         f".legend-label,.axis-label{{font-size:{LABEL_FONT_SIZE}px;font-weight:400;fill:{TEXT_SECONDARY}}}"
         ".axis-label,.metric-value,.bar-count{font-variant-numeric:tabular-nums}"
-        ".source-audit,.source-prometheus{font-size:11px;font-weight:600}"
+        f".source-audit,.source-prometheus{{font-size:{badge_size}px;font-weight:400}}"
         ".source-audit{fill:#1d4ed8}.source-prometheus{fill:#9a4a14}"
-        ".badge-audit{fill:#eff6ff;stroke:#bfdbfe}.badge-prometheus{fill:#fff7ed;stroke:#fed7aa}"
         ".metric-value{font-size:21px;font-weight:600}"
         f".target-within{{fill:{PROCESSED}}}.target-above{{fill:{ABOVE_SLA}}}"
         f".bar-count{{font-size:{count_font_size:.1f}px;font-weight:500;fill:{TEXT_PRIMARY}}}"
         "</style>",
         panel("throughput", flow_panel_top, flow_panel_bottom),
         panel("latency", latency_panel_top, latency_panel_bottom),
-        *heading(flow_panel_top, "Throughput & E2E target", f"{THROUGHPUT_WINDOW_SECONDS} s average"),
-        *heading(latency_panel_top, "P99 end-to-end latency", latency_note, "audit"),
+        heading(flow_panel_top, "Throughput & E2E target", f"{THROUGHPUT_WINDOW_SECONDS} s average"),
+        heading(latency_panel_top, "P99 end-to-end latency", latency_note, "audit"),
         label(left - 10, flow_top - 16, "msg/s", "legend-label", "end"),
     ]
     above_label = "Above E2E target" if any(value is not None for _, value in flow["above_sla"]) else "Above E2E target unavailable"
+    legend = (
+        ("published", "Published", "audit"),
+        ("processed", "Successfully processed", "audit"),
+        ("above", above_label, "audit"),
+        ("pods", "Application pods", "prometheus"),
+    )
+    legend_widths = [series_key_width(name) for _, name, _ in legend]
+    group_gap = (right - left - sum(legend_widths)) / (len(legend) - 1)
     entry_x = left
-    for name, color in (("Published", PUBLISHED), ("Successfully processed", PROCESSED), (above_label, ABOVE_SLA_FILL)):
-        body.extend(series_key(entry_x, flow_legend_y, name, color, "audit", filled=color == ABOVE_SLA_FILL))
-        entry_x += series_key_width(name) + PANEL_PADDING
-    pod_label = "Application pods"
-    body.extend(series_key(right - series_key_width(pod_label), flow_legend_y, pod_label, REPLICAS, "prometheus"))
+    for (key, name, source), entry_width in zip(legend, legend_widths, strict=True):
+        body.append(series_key(entry_x, flow_legend_y, key, name, source))
+        entry_x += entry_width + group_gap
 
     time_divisor, time_unit = (60, "min") if total >= 300 else (1, "s")
     tick = max(time_divisor, horizontal_tick_seconds(total, right - left))
@@ -683,7 +686,7 @@ def render_target_timeline(
             ))
     body.extend([
         panel("latency-distribution", distribution_top, distribution_bottom),
-        *heading(distribution_top, "E2E target exceedance distribution", source="audit"),
+        heading(distribution_top, "E2E target exceedance distribution", source="audit"),
     ])
     if not has_distribution:
         message = "Latency distribution unavailable"
