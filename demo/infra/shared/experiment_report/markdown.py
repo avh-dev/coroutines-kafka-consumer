@@ -7,7 +7,7 @@ from typing import Any
 
 from .autoscaling import autoscalers, differing_settings
 from .model import ExperimentReport, TargetReport
-from .results_timeline import THROUGHPUT_WINDOW_SECONDS, drain_description, timeline_filename
+from .results_timeline import drain_description, timeline_filename
 from .theme import topic_palette
 from .warmup import RESOURCE_ROWS, WARMUP_PROFILE_KEYS
 
@@ -63,19 +63,21 @@ def report_methodology() -> list[str]:
         "## Methodology and artifacts",
         "",
         "Audit throughput counts unique Kafka publications and first successful completions by event second. "
-        f"Published, Successfully processed, and Above E2E target use the same trailing {THROUGHPUT_WINDOW_SECONDS}-second "
-        "mean and a one-second step. Per-topic P99 is calculated from individual E2E latency measurements "
+        "Published and Successfully processed use a centered three-point median over consecutive one-second counts. "
+        "The curves omit vertices within one pixel of the filtered series. The red fill shows raw counts above the "
+        "E2E target with a minimum visible width of one SVG pixel. "
+        "Per-topic P99 is calculated from individual E2E latency measurements "
         "in the preceding 60 seconds, including the plotted second. Archived charts show their recorded window size.",
         "When the peak-to-cooldown transition is covered, the right-hand pod axis aligns the last sample before the transition with the peak Published rate up to that point. Read each target's pod counts from its own axis.",
         "",
         "A successful completion exceeds the E2E target when its E2E latency is strictly greater than its topic's configured limit. "
-        "The timeline sums these messages across topics by completion second. The red area is part of the processed rate.",
+        "The timeline sums these messages across topics by completion second. Each red step shows the count that finished above target in that second.",
         "",
         "The distribution uses exact full-run audit counts. Each message above its E2E target contributes once, in the interval "
         "for its measured latency minus its topic's E2E target. Each interval includes its upper endpoint. "
         "Compared targets share interval boundaries and a count axis. The widest target P99.9 excess sets the range. "
-        "From 1 to 25 seconds, the report uses one-second intervals up to 20 seconds. Longer ranges use wider "
-        "intervals and subsecond ranges use finer ones. A final interval appears when any target has observations beyond the last regular boundary. "
+        "The report chooses the smallest interval from 1, 2, 5, 10, 30 and 60 seconds that gives at most ten columns "
+        "including the tail. For longer ranges, the tail follows nine 60-second intervals. "
         "The maximum is shown beside each target's last occupied interval. Timeline smoothing affects only the charts. Full-run counts, "
         "percentiles and E2E target criteria use the underlying audit measurements.",
         "",

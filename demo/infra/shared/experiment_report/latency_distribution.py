@@ -7,7 +7,6 @@ from collections import Counter
 from dataclasses import dataclass
 
 from .model import TargetReport
-from .svg import nice_step
 
 
 @dataclass
@@ -99,13 +98,14 @@ def shared_latency_boundaries(distributions: list[LatencyDistribution | None]) -
              for excess in histogram),
             default=0,
         )
-    if 0 < upper < 1_000:
-        width = max(1, round(nice_step(upper, target_ticks=10)))
-        cutoff = upper
-    elif upper <= 25_000:
-        width = 1_000
-        cutoff = min(upper, 20_000)
+    if not available:
+        return []
+    maximum = max(distribution.max_excess_ms for distribution in available)
+    for seconds in (1, 2, 5, 10, 30, 60):
+        width = seconds * 1_000
+        regular = max(1, math.ceil(upper / width))
+        if regular + (maximum > regular * width) <= 10:
+            break
     else:
-        width = max(1_000, round(nice_step(upper, target_ticks=20)))
-        cutoff = upper
-    return [width * index for index in range(1, math.ceil(cutoff / width) + 1)]
+        regular = 9
+    return [width * index for index in range(1, regular + 1)]

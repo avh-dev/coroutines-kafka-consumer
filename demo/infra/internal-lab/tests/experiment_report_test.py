@@ -40,7 +40,7 @@ from experiment_report.markdown import (  # noqa: E402
 from experiment_report.model import ExperimentReport, LatencySlaResult  # noqa: E402
 from experiment_report.prometheus import STANDARD_MEASUREMENTS  # noqa: E402
 from experiment_report import svg as svg_renderer  # noqa: E402
-from experiment_report.results_timeline import drain_description, results_timeline_svgs, smooth_flow  # noqa: E402
+from experiment_report.results_timeline import drain_description, reduce_flow_noise, results_timeline_svgs, simplify_flow  # noqa: E402
 
 
 class ExperimentReportTest(unittest.TestCase):
@@ -1685,6 +1685,8 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertIsNone(document.find('svg:rect[@data-boundary="results-timeline"]', ns))
             time_axes = document.findall('svg:g[@data-time-axis="shared"]', ns)
             self.assertEqual(1, len(time_axes))
+            throughput_axis = document.find('svg:g[@data-time-axis="throughput"]', ns)
+            self.assertEqual([label.text for label in time_axes[0]], [label.text for label in throughput_axis])
             latency_panel_bottom = float(panels[1].get("y")) + float(panels[1].get("height"))
             self.assertTrue(all(float(label.get("y")) < latency_panel_bottom for label in time_axes[0]))
             processed = document.find('svg:g[@data-series="processed"]', ns)
@@ -1742,8 +1744,12 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertAlmostEqual(4, float(circle.get("cx")) - float(circle.get("r")) - name_x - name_width, places=2)
             if name_width:
                 swatch = children[children.index(label) - 1]
-                origin, length = swatch.get("d").removeprefix("M").split("h")
-                self.assertAlmostEqual(7, name_x - float(origin.split(",")[0]) - float(length), places=2)
+                if swatch.tag.endswith("rect"):
+                    swatch_end = float(swatch.get("x")) + float(swatch.get("width"))
+                else:
+                    origin, length = swatch.get("d").removeprefix("M").split("h")
+                    swatch_end = float(origin.split(",")[0]) + float(length)
+                self.assertAlmostEqual(7, name_x - swatch_end, places=2)
         plot = long_document.find('svg:rect[@data-plot-background="true"]', ns)
         worker_badge = badges[3].find("svg:circle", ns)
         self.assertEqual(float(plot.get("x")) + float(plot.get("width")),
@@ -1778,7 +1784,7 @@ class ExperimentReportTest(unittest.TestCase):
         markdown = render_markdown(report)
         self.assertLess(markdown.index("</tbody></table>", markdown.index("## Results")), markdown.index("## Results timeline"))
         self.assertIn("### partial · warmup off", markdown)
-        self.assertIn("60 s average", long_svg)
+        self.assertIn("1 s audit counts", long_svg)
         self.assertIn("seconds · 5 s window", long_svg)
         self.assertNotIn("p99 with a longer window", long_svg)
         self.assertNotIn("15- or 30-second window", markdown)
@@ -1845,9 +1851,12 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("Latency distribution unavailable", "".join(documents[3].itertext()))
         areas = documents[0].findall('svg:path[@data-area]', namespace)
         self.assertEqual(["processed", "above_sla"], [area.get("data-area") for area in areas])
-        points = [area.get("d").split("V") for area in areas]
-        self.assertEqual(points[0][-1], points[1][-1])
-        self.assertLess(float(points[0][1].split("L")[0]), float(points[1][1].split("L")[0]))
+        green_path, red_path = (area.get("d") for area in areas)
+        self.assertEqual(60, red_path.count("M"))
+        self.assertIsNone(areas[1].get("stroke"))
+        self.assertIsNone(documents[0].find('svg:g[@data-series="above_sla"]', namespace))
+        self.assertIsNone(documents[2].find('svg:path[@data-area="above_sla"]', namespace))
+        self.assertLess(float(green_path.split("V")[1].split("L")[0]), float(red_path.split("V")[1].split("H")[0]))
         self.assertIn("60 s window", "".join(documents[0].itertext()))
         markdown = render_markdown(report)
         self.assertIn("410 / 500 · 82.000%", markdown)
@@ -1896,18 +1905,21 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertIn(f"{pods} pods before 120 s align with 1,000.00 msg/s", worker.findtext("svg:title", namespaces=ns))
         self.assertNotIn("align with", svgs[2])
 
-    def test_flow_average_resets_at_gaps_and_drain_uses_raw_events(self) -> None:
-        raw = [{"second": seconds, "published": 20 if not seconds else 0, "processed": 0} for seconds in range(62)]
-        raw.append({"second": 82, "published": 0, "processed": 1})
-        averaged = dict(smooth_flow(raw, "published"))
-        self.assertEqual(20 / 60, averaged[59])
-        self.assertEqual(0, averaged[60])
-        self.assertEqual(1, smooth_flow(raw, "processed")[-1][1])
-        partial = [{"second": second, "above_sla": None if second == 10 else 1} for second in range(71)]
-        above = dict(smooth_flow(partial, "above_sla"))
-        self.assertEqual(1, above[9])
-        self.assertIsNone(above[69])
-        self.assertEqual(1, above[70])
+    def test_flow_reduces_small_variations_without_averaging_or_bridging_gaps(self) -> None:
+        flow = {"processed": [(0, 100), (1, 101), (2, 100), (3, 80), (4, 100), (5, None), (6, 100)]}
+        simplified = simplify_flow(flow, tolerance=1)["processed"]
+        self.assertNotIn((1, 101), simplified)
+        self.assertIn((3, 80), simplified)
+        self.assertIn((5, None), simplified)
+
+    def test_flow_median_removes_isolated_noise_and_keeps_a_sustained_dip(self) -> None:
+        points = list(enumerate((100, 103, 100, 80, 80, 100, None, 200)))
+        filtered = reduce_flow_noise(points)
+        self.assertEqual(list(enumerate((100, 100, 100, 80, 80, 100, None, 200))), filtered)
+        self.assertEqual((1, 103), points[1])
+
+    def test_drain_uses_raw_events(self) -> None:
+        raw = [{"second": 0, "published": 20, "processed": 0}, {"second": 82, "published": 0, "processed": 1}]
         target = SimpleNamespace(audit_timeline={"points": raw})
         self.assertIn("about 82 s", drain_description(target))
         raw[0]["processed"] = 15
