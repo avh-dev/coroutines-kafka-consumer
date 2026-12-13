@@ -1,6 +1,16 @@
 from __future__ import annotations
 
 
+PANEL_BACKGROUND = "#f8fafc"
+PANEL_BORDER = "#64748b"
+PANEL_RADIUS = 14
+PANEL_BORDER_WIDTH = 1.5
+PLOT_BACKGROUND = "white"
+PLOT_GRID = "#e5e7eb"
+TEXT_PRIMARY = "#1f2937"
+TEXT_SECONDARY = "#475569"
+
+
 TOPIC_PALETTE = {
     "order.events.v1": ("#bfdbfe", "#60a5fa", "#1e3a8a"),
     "batch.events.v1": ("#ddd6fe", "#a78bfa", "#4c1d95"),

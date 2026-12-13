@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from .model import ExperimentReport
-from .theme import topic_palette
+from .theme import (
+    PANEL_BACKGROUND, PANEL_BORDER, PANEL_BORDER_WIDTH, PANEL_RADIUS, PLOT_BACKGROUND, PLOT_GRID,
+    TEXT_PRIMARY, topic_palette,
+)
 
 
 PALETTE = ["#2563eb", "#7c3aed", "#0891b2", "#059669", "#d97706", "#dc2626", "#4f46e5", "#64748b"]
@@ -85,7 +88,7 @@ def svg_document(
         [
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{" ".join(str(value) for value in view_box)}" role="img" aria-label="{esc(title)}">',
             "<style>",
-            "text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;fill:#1f2937}",
+            f"text{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;fill:{TEXT_PRIMARY}}}",
             ".title{font-size:22px;font-weight:600}.label{font-size:16px}.muted{font-size:18px;font-weight:500;fill:#6b7280}.detail{font-size:18px;font-weight:400;font-style:normal;fill:#6b7280}",
             ".axis-label{font-size:11px;font-weight:500;fill:#374151}",
             ".card-title{font-size:18px;font-weight:500;fill:#374151}.emphasis{font-size:18px;font-weight:500;fill:#374151}.card-time{font-size:13px;fill:#4b5563}.icon-letter{font-size:10px;font-weight:700;fill:white}",
@@ -675,7 +678,7 @@ def environment_topology_svg(
         worker_header_lines = wrap_words(worker_model, 38) + wrap_detail_parts(worker_summary, 38)
         body = [
             f'<text class="title" x="30" y="32">Resolved two-host environment · {esc(provider)}</text>',
-            f'<rect x="20" y="55" width="820" height="{970 + controller_extra}" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>',
+            f'<rect x="20" y="55" width="820" height="{970 + controller_extra}" rx="12" fill="{PANEL_BACKGROUND}" stroke="{PANEL_BORDER}" stroke-width="2"/>',
             f'<text class="card-title" x="42" y="87">Controller host · {esc(controller_name)}</text>',
             *text_block("detail", 42, 116, controller_header_lines),
             f'<rect x="870" y="55" width="390" height="{970 + controller_extra}" rx="12" fill="#fafafa" stroke="#64748b" stroke-width="2"/>',
@@ -797,7 +800,7 @@ def environment_topology_svg(
         stub_request_line, stub_limit_line = resource_display_lines(stub_resources)
         body = [
             f'<text class="title" x="30" y="32">Resolved single-host environment · {esc(provider)}</text>',
-            f'<rect x="20" y="55" width="1240" height="{1010 + broker_extra}" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>',
+            f'<rect x="20" y="55" width="1240" height="{1010 + broker_extra}" rx="12" fill="{PANEL_BACKGROUND}" stroke="{PANEL_BORDER}" stroke-width="2"/>',
             f'<text class="card-title" x="42" y="87">Physical host · {esc(controller_name)}</text>',
             *text_block("detail", 42, 116, host_header_lines),
 
@@ -1538,9 +1541,9 @@ def load_profile_svg(report: ExperimentReport) -> str:
         "</style>",
         f'<rect data-boundary="load-profile" x="{LOAD_FRAME_INSET}" y="{LOAD_FRAME_INSET}" '
         f'width="{width-2*LOAD_FRAME_INSET}" height="{frame_bottom-LOAD_FRAME_INSET}" '
-        'rx="14" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>',
+        f'rx="{PANEL_RADIUS}" fill="{PANEL_BACKGROUND}" stroke="{PANEL_BORDER}" stroke-width="{PANEL_BORDER_WIDTH}"/>',
         f'<rect data-load-plot="background" x="{left}" y="{top}" '
-        f'width="{plot_width}" height="{plot_height}" fill="white"/>',
+        f'width="{plot_width}" height="{plot_height}" fill="{PLOT_BACKGROUND}"/>',
     ]
     body.extend(topic_legend)
     grid_lines = []
@@ -1548,7 +1551,7 @@ def load_profile_svg(report: ExperimentReport) -> str:
     while tick <= axis_max_tps + tps_step / 2:
         py = y(tick)
         grid_lines.append(
-            f'<line x1="{left}" y1="{py:.1f}" x2="{width-right}" y2="{py:.1f}" stroke="#e5e7eb"/>'
+            f'<line x1="{left}" y1="{py:.1f}" x2="{width-right}" y2="{py:.1f}" stroke="{PLOT_GRID}"/>'
         )
         body.append(
             f'<text class="axis-label" x="{left-10}" y="{py+4:.1f}" text-anchor="end">{format_tps(tick)}</text>'
@@ -1556,7 +1559,7 @@ def load_profile_svg(report: ExperimentReport) -> str:
         tick += tps_step
     for _elapsed, px in x_ticks:
         grid_lines.append(
-            f'<line data-grid-axis="x" x1="{px:.1f}" y1="{top}" x2="{px:.1f}" y2="{axis_y}" stroke="#e5e7eb"/>'
+            f'<line data-grid-axis="x" x1="{px:.1f}" y1="{top}" x2="{px:.1f}" y2="{axis_y}" stroke="{PLOT_GRID}"/>'
         )
     body.append(
         f'<text class="plot-unit" x="29" y="{top+plot_height/2:.1f}" text-anchor="middle" '

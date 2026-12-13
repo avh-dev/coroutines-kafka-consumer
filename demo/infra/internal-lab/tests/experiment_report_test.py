@@ -1673,6 +1673,8 @@ class ExperimentReportTest(unittest.TestCase):
             document = ET.fromstring(svg)
             panels = document.findall("svg:rect[@data-panel]", ns)
             self.assertEqual(["throughput", "latency", "latency-distribution"], [panel.get("data-panel") for panel in panels])
+            self.assertEqual({("#f8fafc", "#64748b", "14")},
+                             {(panel.get("fill"), panel.get("stroke"), panel.get("rx")) for panel in panels})
             backgrounds = document.findall('svg:rect[@data-plot-background="true"]', ns)
             self.assertGreater(len(backgrounds), 1)
             self.assertTrue(all(plot.get("fill") == "white" for plot in backgrounds))
@@ -1730,31 +1732,34 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual("#9a4a14", pod_trace.get("stroke"))
         self.assertNotIn("stroke-dasharray", pod_trace.attrib)
         badges = long_document.findall("svg:g[@data-metric-source]", ns)
-        self.assertEqual(["audit", "audit", "audit", "prometheus", "audit", "audit"], [badge.get("data-metric-source") for badge in badges])
+        self.assertEqual(["audit", "audit", "audit", "audit", "prometheus", "audit"], [badge.get("data-metric-source") for badge in badges])
         for name, badge in zip(
-            ("Published", "Successfully processed", "Above E2E target unavailable", "Application pods", "P99 end-to-end latency"),
-            badges[:5], strict=True,
+            ("P99 end-to-end latency", "Published", "Successfully processed", "Above E2E target unavailable",
+             "Application pods", "End-to-end latency distribution"),
+            badges, strict=True,
         ):
             label = next(element for element in long_document.findall("svg:text", ns) if element.text == name)
             circle = badge.find("svg:circle", ns)
             children = list(long_document)
             self.assertGreater(children.index(badge), children.index(label))
-            name_x = float(label.get("x"))
-            name_width = float(label.get("textLength", 0))
-            self.assertAlmostEqual(4, float(circle.get("cx")) - float(circle.get("r")) - name_x - name_width, places=2)
-            if name_width:
+            name_end = float(label.get("x"))
+            name_start = name_end - float(label.get("textLength"))
+            self.assertEqual("end", label.get("text-anchor"))
+            self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - name_end, places=2)
+            self.assertEqual(5, float(label.get("y")) - float(circle.get("cy")))
+            if label.get("class") == "legend-label":
                 swatch = children[children.index(label) - 1]
                 if swatch.tag.endswith("rect"):
                     swatch_end = float(swatch.get("x")) + float(swatch.get("width"))
                 else:
                     origin, length = swatch.get("d").removeprefix("M").split("h")
                     swatch_end = float(origin.split(",")[0]) + float(length)
-                self.assertAlmostEqual(7, name_x - swatch_end, places=2)
+                self.assertAlmostEqual(8, name_start - swatch_end, places=2)
         plot = long_document.find('svg:rect[@data-plot-background="true"]', ns)
-        worker_badge = badges[3].find("svg:circle", ns)
+        worker_badge = badges[4].find("svg:circle", ns)
         self.assertEqual(float(plot.get("x")) + float(plot.get("width")),
                          float(worker_badge.get("cx")) + float(worker_badge.get("r")))
-        published_badge_index = list(long_document).index(badges[0])
+        published_badge_index = list(long_document).index(badges[1])
         published_key = list(long_document)[published_badge_index - 2]
         self.assertEqual(float(plot.get("x")), float(published_key.get("d").removeprefix("M").split(",")[0]))
         self.assertIn("Ready application pods · 30 s lookback", worker.findtext("svg:title", namespaces=ns))
