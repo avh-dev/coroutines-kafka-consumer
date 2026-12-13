@@ -639,6 +639,7 @@
 | [INFRA-420](#infra-420) | Pin Kafka brokers to G1 and configure Thread Stats 0.5.0. | DONE |
 | [INFRA-421](#infra-421) | Unify Grafana Thread Stats panels for application and Kafka JVMs. | DONE |
 | [INFRA-422](#infra-422) | Set the local HPA versus KEDA no-JIT comparison to 8,000 base TPS. | DONE |
+| [INFRA-423](#infra-423) | Set Spring Kafka comparison to 8,000 TPS and size the load-generator heap. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8024,3 +8025,13 @@ Use the same 8,000 TPS base rate for both HPA and KEDA no-JIT targets.
 Keep the existing catalog filename and producer capacity limits.
 Verified the resolved plans and BASE_TPS in both rendered load Jobs.
 Passed the shared orchestration suite and validated both experiment definitions in the launch queue.
+
+<a id="infra-423"></a>
+### INFRA-423 - Size the Spring Kafka comparison load generator
+
+_Date: 2026-12-13_
+
+Set the common Spring Kafka workload to 8,000 base TPS and set an explicit heap for the load generator.
+Use a 256–768 MiB heap and a 1280 MiB container limit, matching the successful 8,000 TPS autoscaling comparison.
+The existing planner resolves 28 order, 20 batch, and 176 telemetry partitions for the first five targets. The sixth uses three per topic.
+Passed 100 shared orchestration tests and validated the experiment definition. Runtime verification remains pending.

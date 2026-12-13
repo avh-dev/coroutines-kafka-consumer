@@ -36,8 +36,14 @@ class MaterializeTest(unittest.TestCase):
                 if item["kind"] == "Deployment" and item["metadata"]["name"] == "ckc-demo"
             )
             application_env = application["spec"]["template"]["spec"]["containers"][0]["env"]
+            load_job = next(item for item in manifests if item["kind"] == "Job")
+            load_container = load_job["spec"]["template"]["spec"]["containers"][0]
+            load_env = {entry["name"]: entry["value"] for entry in load_container["env"] if "value" in entry}
+            self.assertEqual("8000", load_env["BASE_TPS"])
+            self.assertEqual("-Xms256m -Xmx768m -XX:+UseSerialGC", load_env["JAVA_TOOL_OPTIONS"])
+            self.assertEqual("1280Mi", load_container["resources"]["limits"]["memory"])
 
-        partitions = (35, 25, 220)
+        partitions = (28, 20, 176)
         expected = {
             "partition-inline": (partitions, partitions, (1, 1, 1)),
             "partition-pollers-platform-pool": (partitions, partitions, partitions),
@@ -50,7 +56,7 @@ class MaterializeTest(unittest.TestCase):
         for target in targets:
             with self.subTest(target=target.target.name):
                 topic_partitions, pollers, workers = expected[target.target.name]
-                self.assertEqual(10000, target.plan["base_tps"])
+                self.assertEqual(8000, target.plan["base_tps"])
                 topics = {topic["name"]: topic for topic in target.plan["topics"]}
                 for index, name in enumerate(("order", "batch", "telemetry")):
                     topic = topics[name]
@@ -58,8 +64,11 @@ class MaterializeTest(unittest.TestCase):
                     self.assertEqual(pollers[index], topic["poll_loop_concurrency"])
                     self.assertEqual(workers[index], topic["worker_concurrency"])
                     self.assertEqual(4000, topic["work_channel_capacity"])
-                self.assertEqual(100, target.target.test.definition["load_test"]["kafka_producer_linger_ms"])
-                self.assertIs(True, target.target.test.definition["load_test"]["audit_log_enabled"])
+                load = target.target.test.definition["load_test"]
+                self.assertEqual(100, load["kafka_producer_linger_ms"])
+                self.assertEqual("1280Mi", load["memory_limit"])
+                self.assertEqual("-Xms256m -Xmx768m -XX:+UseSerialGC", load["java_options"])
+                self.assertIs(True, load["audit_log_enabled"])
                 self.assertIs(True, target.target.definition["env"]["AUDIT_LOG_ENABLED"])
         self.assertIn({
             "name": "JAVA_TOOL_OPTIONS",
