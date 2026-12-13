@@ -498,14 +498,22 @@ def render_target_timeline(
             f'rx="4" fill="{PLOT_BACKGROUND}" stroke="{PLOT_GRID}"/>'
         )
 
-    def source_badge(px: float, baseline: float, source: str) -> str:
+    def text_with_source(
+        px: float, baseline: float, name: str, style: str, text_width: float, font_size: int, source: str,
+    ) -> str:
         letter, meaning = ("A", "Audit records") if source == "audit" else ("P", "Prometheus time series")
         radius = badge_size / 2
-        cx, cy = px + radius, baseline - 5
+        # Noto Sans capitals are about 0.714 em high.
+        half_cap_height = 0.714 / 2
+        cx = px + text_width + badge_gap + radius
+        cy = baseline - font_size * half_cap_height
+        letter_baseline = cy + 11 * half_cap_height
         return (
+            f'<g data-source-label=""><text class="{style}" x="{px:.2f}" y="{baseline:.2f}" '
+            f'textLength="{text_width:.2f}" lengthAdjust="spacingAndGlyphs">{esc(name)}</text>'
             f'<g data-metric-source="{source}"><title>{meaning}</title>'
             f'<circle class="badge-{source}" cx="{cx:.2f}" cy="{cy:.2f}" r="{radius:g}"/>'
-            f'{label(cx, cy + 4, letter, f"source-{source}", "middle")}</g>'
+            f'{label(cx, letter_baseline, letter, f"source-{source}", "middle")}</g></g>'
         )
 
     def heading(top: int, title: str, detail: str = "", *, audit_title_advance: float | None = None) -> str:
@@ -515,11 +523,7 @@ def render_target_timeline(
         else:
             # Keep the SVG badge gap fixed even when the viewer uses a fallback font.
             title_width = audit_title_advance * PANEL_FONT_SIZE / 22
-            text = (
-                f'<text class="panel-title" x="{content_left:.2f}" y="{py:.2f}" '
-                f'textLength="{title_width:.2f}" lengthAdjust="spacingAndGlyphs">{esc(title)}</text>'
-                f'{source_badge(content_left + title_width + badge_gap, py, "audit")}'
-            )
+            text = text_with_source(content_left, py, title, "panel-title", title_width, PANEL_FONT_SIZE, "audit")
         if detail:
             text += label(content_right, py, detail, "legend-label", "end")
         return text
@@ -537,13 +541,8 @@ def render_target_timeline(
         else:
             swatch = trace(f"M0,-5h{swatch_width}", PUBLISHED, 2.2)
         text_x = swatch_width + swatch_gap
-        badge_x = text_x + text_width + badge_gap
-        return (
-            f'<g data-legend-series="{key}" transform="translate({px:.2f} {py:.2f})">'
-            f'{swatch}<text class="legend-label throughput-key" x="{text_x}" y="0" '
-            f'textLength="{text_width:.2f}" lengthAdjust="spacingAndGlyphs">{esc(name)}</text>'
-            f'{source_badge(badge_x, 0, source)}</g>'
-        )
+        caption = text_with_source(text_x, 0, name, "legend-label throughput-key", text_width, LABEL_FONT_SIZE, source)
+        return f'<g data-legend-series="{key}" transform="translate({px:.2f} {py:.2f})">{swatch}{caption}</g>'
 
     windows = sorted({
         data["window_seconds"] for data in latency_data.values() if data.get("points") and data.get("window_seconds")

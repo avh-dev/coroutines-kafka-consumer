@@ -1748,14 +1748,18 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual("9", circle.get("r"))
             self.assertEqual("A" if source == "audit" else "P", badge.find("svg:text", ns).text)
 
-        titles = long_document.findall('svg:text[@class="panel-title"]', ns)
+        titles = long_document.findall('.//svg:text[@class="panel-title"]', ns)
         self.assertEqual(3, len(titles))
         self.assertEqual(1, len({title.get("x") for title in titles}))
-        header_badges = [long_document.find('svg:g[@data-metric-source="audit"]/svg:circle', ns),
-                         badges[-1].find("svg:circle", ns)]
-        for title, circle in zip(titles[1:], header_badges, strict=True):
-            title_end = float(title.get("x")) + float(title.get("textLength"))
-            self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - title_end, places=2)
+        source_labels = long_document.findall(".//svg:g[@data-source-label]", ns)
+        self.assertEqual(6, len(source_labels))
+        for source_label in source_labels:
+            caption = source_label.find("svg:text", ns)
+            circle = source_label.find("svg:g[@data-metric-source]/svg:circle", ns)
+            caption_end = float(caption.get("x")) + float(caption.get("textLength"))
+            font_size = 22 if caption.get("class") == "panel-title" else 15
+            self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - caption_end, places=2)
+            self.assertAlmostEqual(font_size * .714 / 2, float(caption.get("y")) - float(circle.get("cy")), places=2)
         header_details = [
             text for text in long_document.findall('svg:text[@class="legend-label"]', ns)
             if text.text in {"20 s average · 3-point curve filter", "seconds · 5 s window"}
@@ -1770,17 +1774,12 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual(["published", "processed", "above", "pods"], [group.get("data-legend-series") for group in groups])
         self.assertEqual(
             ["Published", "Successfully processed", "Above E2E target unavailable", "Application pods"],
-            [group.find("svg:text", ns).text for group in groups],
+            [group.find("svg:g[@data-source-label]/svg:text", ns).text for group in groups],
         )
         for group in groups:
-            caption = group.find("svg:text", ns)
-            circle = group.find("svg:g[@data-metric-source]/svg:circle", ns)
-            marker_end = 22
-            text_x = float(caption.get("x"))
-            text_end = text_x + float(caption.get("textLength"))
-            self.assertEqual(12, text_x - marker_end)
+            caption = group.find("svg:g[@data-source-label]/svg:text", ns)
+            self.assertEqual(12, float(caption.get("x")) - 22)
             self.assertEqual("spacingAndGlyphs", caption.get("lengthAdjust"))
-            self.assertAlmostEqual(6, float(circle.get("cx")) - float(circle.get("r")) - text_end, places=2)
         _, legend_y = groups[0].get("transform").removeprefix("translate(").removesuffix(")").split()
         topic_heading = long_document.find('svg:text[@class="topic-title"]', ns)
         distribution_notice = next(text for text in long_document.findall("svg:text", ns)
