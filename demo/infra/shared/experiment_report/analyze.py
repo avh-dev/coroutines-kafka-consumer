@@ -12,6 +12,7 @@ from typing import Any
 
 import yaml
 
+from .autoscaling import deployment_autoscaling_evidence
 from .model import CriterionResult, ExperimentReport, LatencySlaResult, TargetReport
 from .prometheus import (
     STANDARD_MEASUREMENTS,
@@ -1083,6 +1084,11 @@ def analyze_experiment(
     load_topics = planned_load_topics(load_test)
     workload = experiment.get("workload") if isinstance(experiment.get("workload"), dict) else {}
     workload_topics = workload.get("topics") if isinstance(workload.get("topics"), dict) else {}
+    e2e_targets_ms = {
+        str(topic["kafka_topic"]): topic["max_e2e_latency_ms"]
+        for topic in workload_topics.values()
+        if isinstance(topic, dict) and topic.get("kafka_topic") and topic.get("max_e2e_latency_ms") is not None
+    }
     topic_contracts = {
         str(topic.get("kafka_topic")): dict(topic["contract"])
         for topic in workload_topics.values()
@@ -1097,6 +1103,7 @@ def analyze_experiment(
     )
     sla_profile = load_sla_profile(lab_root, experiment)
     prometheus = PrometheusClient(prometheus_url)
+    result_dir = Path(str(experiment_summary.get("result_dir") or test_definition_path.parent))
     targets: list[TargetReport] = []
     report_warnings: list[str] = []
     observed_events: list[dict[str, Any]] = []
@@ -1118,6 +1125,11 @@ def analyze_experiment(
         if isinstance(item, dict)
     }
 
+    audit_analysis_by_run = {
+        item["run_dir"]: item
+        for item in experiment_summary.get("analysis") or []
+        if isinstance(item, dict) and item.get("run_dir")
+    }
     for target in experiment_summary.get("targets", []):
         report_target_name = str(target.get("name") or target.get("target") or "")
         run_dir = Path(str(target.get("run_dir") or ""))
@@ -1161,6 +1173,11 @@ def analyze_experiment(
         audit_document = load_yaml(audit_path) if audit_path.is_file() else {}
         audit = audit_document.get("audit") if isinstance(audit_document.get("audit"), dict) else {}
         audit_timeline = audit.get("timeline") if isinstance(audit.get("timeline"), dict) else {}
+        audit_analysis = audit_analysis_by_run.get(str(run_dir), {})
+        audit_collection = {
+            "enabled": metadata.get("audit_log_enabled", target_load_test.get("audit_log_enabled")),
+            "analysis_error": bool(audit_analysis.get("exit_code")) and not audit,
+        }
         configured_target = configured_targets.get(report_target_name, {})
         implementation = str(
             target.get("implementation")
@@ -1459,6 +1476,7 @@ def analyze_experiment(
                     "base_tps": target_load_test.get("base_tps"),
                     "load_duration_seconds": target_load_duration,
                     "load_topics": planned_load_topics(target_load_test),
+                    "e2e_targets_ms": e2e_targets_ms,
                     "load_profile": target_load_test.get("load_profile"),
                     "telemetry_source_mode": target_load_test.get("telemetry_source_mode"),
                     "telemetry_publish_interval_seconds": target_load_test.get("telemetry_publish_interval_seconds"),
@@ -1480,6 +1498,8 @@ def analyze_experiment(
                 network_counters=network_counters,
                 time_series=time_series,
                 audit_timeline=audit_timeline,
+                autoscaling_evidence=deployment_autoscaling_evidence(run_dir, target_test_path, result_dir),
+                audit_collection=audit_collection,
                 resource_windows=resource_windows,
                 full_target_budget=full_target_budget,
                 warmup=warmup,

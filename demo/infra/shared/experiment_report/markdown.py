@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import html
 import math
+import re
 from datetime import datetime
 from typing import Any
 
-from .autoscaling import autoscalers, differing_settings
+from .autoscaling import Autoscaler, autoscalers, differing_settings
 from .model import ExperimentReport, TargetReport
+from .prometheus import POD_SERIES_SOURCES, application_pod_samples
 from .results_timeline import THROUGHPUT_WINDOW_SECONDS, drain_description, timeline_filename
 from .theme import topic_palette
-from .warmup import RESOURCE_ROWS, WARMUP_PROFILE_KEYS
+from .warmup import RESOURCE_ROWS, WARMUP_PROFILE_KEYS, cpu_cores
 
 REPORT_GENERATOR_VERSION = "5"
 ZERO_ISSUES = '<span class="no-issues">0</span>'
@@ -30,6 +32,8 @@ def exceedance_rate(measured: int | None, exceeded: int | None) -> float | None:
 
 
 def slow_messages(measured: int | None, exceeded: int | None) -> str:
+    if measured == 0 and exceeded == 0:
+        return "0 / 0 · —"
     rate = exceedance_rate(measured, exceeded)
     if rate is None:
         return "unavailable"
@@ -70,18 +74,23 @@ def report_methodology() -> list[str]:
         "The red area and pod counts retain their original series. "
         "Per-topic P99 is calculated from individual E2E latency measurements "
         "in the preceding 60 seconds, including the plotted second. Archived charts show their recorded window size.",
-        "When the peak-to-cooldown transition is covered, the right-hand pod axis aligns the last sample before the transition with the peak Published rate up to that point. Read each target's pod counts from its own axis.",
+        "The throughput and pod axes each use a shared scale across compared targets.",
         "",
-        "A successful completion exceeds the E2E target when its E2E latency is strictly greater than its topic's configured limit. "
+        "A message is above target when its E2E latency exceeds the target for its topic. "
+        "The percentage uses successful completions with a measured latency and an applicable target. "
         "The timeline sums these messages across topics by completion second. The red area is the part of the processed rate that finished above target.",
         "",
-        "The distribution uses exact full-run audit counts. Each message above its E2E target contributes once, in the interval "
-        "for its measured latency minus its topic's E2E target. Each interval includes its upper endpoint. "
-        "Compared targets share interval boundaries and a count axis. The widest target P99.9 excess sets the range. "
+        "For each target, the report pools positive latency excesses across all topics over the full run. Each successful completion above its topic limit contributes one observation equal to the measured E2E latency minus that limit. The largest per-target P99.9 excess guides the choice of shared histogram intervals. "
+        "For N ≥ 2 excesses, the one-based rank is min(N − 1, ceil(0.999 × N)). A target with one excess does not supply a percentile. If no target has two or more excesses, the smallest available positive excess guides the intervals.",
+        "",
+        "Compared targets share interval boundaries and a count axis. Each regular interval includes its upper endpoint. "
         "The report chooses the smallest interval from 1, 2, 5, 10, 30 and 60 seconds that gives at most ten columns "
-        "including the tail. For longer ranges, the tail follows nine 60-second intervals. "
-        "The maximum is shown beside each target's last occupied interval. Timeline smoothing affects only the charts. Full-run counts, "
-        "percentiles and E2E target criteria use the underlying audit measurements.",
+        "including the final open-ended interval. For longer ranges, the tail follows nine 60-second intervals. "
+        "The maximum is shown beside each target's last occupied interval. Timeline smoothing affects only the charts. Full-run counts and percentiles use the underlying audit measurements.",
+        "",
+        "Application pod counts use Prometheus Ready samples with a 30 s lookback, or observed application containers with a 60 s lookback when the Ready series is absent. "
+        "A measurement window includes its start and excludes its end. Full run spans zero through the last observed chart second, including that endpoint. "
+        "The average is the arithmetic mean of available samples. Zero is a valid observation, and gaps are left unfilled.",
         "",
         "Measurement-window E2E latency follows publication cohorts, including valid completions after the window. Cohort membership uses the publication audit timestamp. Prometheus rates and resource samples cover the corresponding time interval. Reserved CPU integrates configured requests for the application and dedicated Warmup Kafka across the full target, including preparation.",
         "",
@@ -90,8 +99,6 @@ def report_methodology() -> list[str]:
         "Application CPU requests combine configured pod requests with replica time from Prometheus. Warmup Kafka requests use configured capacity and target duration. Main broker CPU covers the load interval. Self-managed CPU is summed across brokers, and relative usage uses the configured CPU limit. The peak uses one-minute rates sampled every 15 seconds. MSK percentages describe the busiest broker.",
         "",
         "Kafka network totals sum sent and received bytes during the load interval, using nftables counters from Prometheus. Producer bytes per message use acknowledged publications. Consumer bytes per record use Kafka poll counts where available, or processed plus dropped records. Total bytes per message sum the two normalized values. Consumer and total bytes per message are compared when the consumer denominators use the same method.",
-        "",
-        "[Report model](report-model.yaml)",
         "",
     ]
 
@@ -398,7 +405,6 @@ def render_warmup_and_resources(
         lines.extend(["| " + " | ".join(cells) + " |", ""])
         qualification = outcome.get("scale_up")
         if qualification:
-            lines.extend([f"Controlled scale-up verification **{escaped(qualification['status'])}**", ""])
             processed = qualification.get("processed_by_participant", {})
             if processed:
                 lines.extend([
@@ -466,6 +472,103 @@ def metric_source_legend(lines: list[str]) -> str:
         '<div><span class="metric-source source-p">P</span>Prometheus time series</div>'
         f'{capture}</div>'
     )
+
+
+def settings_paragraph(settings: dict[str, Any]) -> str:
+    return "<p>" + "<br>".join(
+        f"{escaped(label)}: {escaped(value)}" for label, value in settings.items() if value is not None
+    ) + "</p>"
+
+
+def render_autoscaling_details(target: TargetReport, autoscaler: Autoscaler) -> list[str]:
+    deployment = f"ckc-demo-{autoscaler.workload}" if autoscaler.workload else "ckc-demo"
+    evidence = target.autoscaling_evidence.get(deployment) or {}
+    kind = evidence.get("kind") or autoscaler.kind
+    settings = {
+        "Autoscaler": kind,
+        "Pods": autoscaler.pods,
+        **autoscaler.targets,
+        "Signal": autoscaler.signal,
+        **autoscaler.settings,
+    }
+    if kind == "HPA":
+        metrics = evidence.get("resource_metrics", [])
+        if not evidence:
+            metrics = [{"type": "Resource", "resource": "cpu", "target_type": "Utilization"}]
+        for metric in metrics:
+            if metric.get("resource") == "cpu" and metric.get("utilization") is not None:
+                settings["Target CPU"] = f"{metric['utilization']}% of request"
+        return [
+            settings_paragraph(settings),
+            *(
+                settings_paragraph({
+                    "Source": "Kubernetes Resource Metrics API (metrics.k8s.io)",
+                    "Metric source type": metric.get("type"),
+                    "Resource": metric.get("resource"),
+                    "Metric target type": metric.get("target_type"),
+                    "Target utilization": f"{utilization}% of request"
+                    if metric.get("resource") != "cpu" and (utilization := metric.get("utilization")) is not None else None,
+                })
+                for metric in metrics
+            ),
+        ]
+
+    triggers = evidence.get("prometheus_triggers") or []
+    if not triggers:
+        lines = [settings_paragraph(settings)]
+        if autoscaler.prometheus_metric and not evidence:
+            lines.append(settings_paragraph({
+                "Source": "Prometheus",
+                "Prometheus metrics": autoscaler.prometheus_metric,
+                "Scrape interval": "Unknown",
+            }))
+            lines.append("<p>Query unavailable</p>")
+        return lines
+
+    for key in (
+        "Trigger", "Prometheus threshold", "CPU rate window", "Observation window",
+        "Prometheus query step", "KEDA polling interval", "Activation threshold", "Ignore missing metric values",
+    ):
+        settings.pop(key, None)
+    settings["Built-in CPU trigger"] = "Enabled" if evidence.get("built_in_cpu") else "Disabled"
+    if (polling := evidence.get("polling_interval")) is not None:
+        settings["KEDA polling interval"] = f"{polling}s"
+    lines = [settings_paragraph(settings)]
+    for trigger in triggers:
+        threshold = trigger.get("threshold")
+        if trigger.get("name") == "total-effective-cpu" and (cores := cpu_cores(str(threshold))) is not None:
+            threshold = f"{threshold} CPU ({cores * 1000:g}m per pod)"
+        ignore_null = trigger.get("ignore_null_values")
+        lines.append(settings_paragraph({
+            "Source": "Prometheus",
+            "Trigger name": trigger.get("name") or "Unnamed",
+            "Metric type": trigger.get("metric_type"),
+            "Prometheus threshold": threshold,
+            "Activation threshold": trigger.get("activation_threshold"),
+            "Ignore missing metric values": {"true": "Yes", "false": "No"}.get(str(ignore_null).lower()),
+            **(trigger.get("settings") or {"Scrape interval": "Unknown"}),
+        }))
+        query = trigger.get("query")
+        if query:
+            fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", query)), default=0) + 1)
+            lines.extend(["", f"{fence}promql", query.rstrip("\n"), fence, ""])
+        else:
+            lines.append("<p>Query unavailable</p>")
+    return lines
+
+
+def topic_targets_ms(target: TargetReport) -> dict[str, int]:
+    limits = dict(target.test_definition.get("e2e_targets_ms") or {})
+    for evidence in (
+        target.window_topic_evidence,
+        *(window.get("topic_evidence", {}) for window in target.measurement_windows),
+        target.topic_evidence,
+    ):
+        for topic, value in evidence.items():
+            limit = (value.get("e2e_latency") or {}).get("limit_ms")
+            if limit is not None:
+                limits[topic] = limit
+    return limits
 
 
 def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> str:
@@ -854,19 +957,6 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         }.get(mode)
         return {"ordering": ordering} if ordering else {}
 
-    def contract_label(topic: str) -> str:
-        contract = topic_contract(topic)
-        if contract.get("semantics") == "freshness_first":
-            return "Consumer contract: freshness first; delivery and ordering not guaranteed"
-        guarantees = []
-        if contract.get("delivery") == "at_least_once":
-            guarantees.append("at-least-once delivery")
-        if contract.get("ordering") == "per_key":
-            guarantees.append("per-key ordering")
-        elif contract.get("ordering") == "per_partition":
-            guarantees.append("per-partition ordering")
-        return f"Consumer contract: {', '.join(guarantees)}" if guarantees else ""
-
     def without_publish_count(data: dict[str, Any]) -> int | None:
         value = data.get("without_publish")
         if not isinstance(value, dict):
@@ -945,19 +1035,17 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     ]
 
     e2e_cards = []
+    topic_targets_by_target = [topic_targets_ms(target) for target in targets]
     e2e_topics = dict.fromkeys([
-        *topics, *(topic for target in targets for rule in target.latency_sla for topic in rule.topics),
+        *topics, *(topic for limits in topic_targets_by_target for topic in limits),
+        *(topic for target in targets for rule in target.latency_sla for topic in rule.topics),
     ])
     for topic in e2e_topics:
         limits_by_target = []
-        for target in targets:
-            limits = {rule.max_ms for rule in target.latency_sla if topic in rule.topics or not rule.topics}
-            if not limits:
-                for evidence in (target.topic_evidence, target.window_topic_evidence,
-                                 *(window.get("topic_evidence", {}) for window in target.measurement_windows)):
-                    limit = (evidence.get(topic, {}).get("e2e_latency") or {}).get("limit_ms")
-                    if limit is not None:
-                        limits.add(limit)
+        for target, canonical_limits in zip(targets, topic_targets_by_target, strict=True):
+            limits = {rule.max_ms for rule in target.latency_sla if topic in rule.topics}
+            if topic in canonical_limits:
+                limits.add(canonical_limits[topic])
             limits_by_target.append(tuple(sorted(limits)))
         if not any(limits_by_target):
             continue
@@ -1127,9 +1215,6 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         requirements = []
         if show_target and not configuration_rendering and len(limits) == 1:
             requirements.append(f"E2E target ≤ {number(limits.pop(), 0)} ms")
-        contract = contract_label(topic)
-        if contract:
-            requirements.append(contract)
         if suffix:
             requirements.append(suffix)
         detail = " · ".join(requirements)
@@ -1311,11 +1396,15 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         row("Peak telemetry fleet", [number(target.test_definition.get("peak_telemetry_fleet_size"), 0) for target in targets])
     row("Warm-up", [warmup_status(target) for target in targets])
 
-    configured_topics = []
+    configured_topics = {}
     for target in targets:
         for topic in target.configuration.get("topics", []):
-            if isinstance(topic, dict) and topic.get("name") not in configured_topics:
-                configured_topics.append(topic.get("name"))
+            if isinstance(topic, dict) and topic.get("name"):
+                name = topic["name"]
+                configured_topics[name] = configured_topics.get(name) or topic.get("kafka_topic")
+    for topic in topic_contracts:
+        if topic not in configured_topics.values():
+            configured_topics.setdefault(topic, topic)
 
     def configured_topic(target: TargetReport, topic_name: str) -> dict[str, Any]:
         return next(
@@ -1360,6 +1449,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     section("Topics configuration")
     shared_kafka_settings: set[str] = set()
     if configured_topics:
+        first_topic = next(iter(configured_topics))
         for label, formatter in kafka_setting_rows:
             per_target = [
                 [formatter(configured_topic(target, topic_name)) for topic_name in configured_topics]
@@ -1371,9 +1461,9 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             subsection("Shared topic settings" if shared_warmup_profile else "Shared Kafka client settings")
             for label, formatter in kafka_setting_rows:
                 if label in shared_kafka_settings:
-                    row(label, [formatter(configured_topic(target, configured_topics[0])) for target in targets])
+                    row(label, [formatter(configured_topic(target, first_topic)) for target in targets])
             if shared_warmup_profile:
-                row("Warm-up load profile", warmup_profiles[configured_topics[0]], show_empty=True)
+                row("Warm-up load profile", warmup_profiles[first_topic], show_empty=True)
 
     def ordering_violation_count(data: dict[str, Any], order: str) -> int | None:
         ordering = data.get("ordering") if isinstance(data.get("ordering"), dict) else {}
@@ -1405,24 +1495,37 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                 topic=topic if summary else None,
             )
 
-    for topic_name in configured_topics:
-        kafka_topic = next(
-            (
-                configured_topic(target, topic_name).get("kafka_topic")
-                for target in targets
-                if configured_topic(target, topic_name).get("kafka_topic")
-            ),
-            topic_name,
-        )
+    for topic_name, kafka_topic in configured_topics.items():
+        kafka_topic = kafka_topic or topic_name
         topic_subsection(str(kafka_topic))
-
-        row(
-            "Processing mode",
-            [
-                escaped(str(configured_topic(target, topic_name).get("processing_mode") or "").lower().replace("_", "-"))
-                for target in targets
-            ],
+        modes = [configured_topic(target, topic_name).get("processing_mode") for target in targets]
+        declared = topic_contract(str(kafka_topic))
+        mode_labels = {
+            "AT_LEAST_ONCE_KEY_ORDERING": "At least once",
+            "AT_LEAST_ONCE_PARTITION_ORDERING": "At least once",
+            "AT_LEAST_ONCE_NO_ORDERING": "At least once",
+            "AT_LEAST_ONCE_UNORDERED": "At least once",
+            "FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY": "Freshness first · replace pending records by key",
+            "FRESHNESS_FIRST_DROP_OLDEST": "Freshness first · drop oldest",
+            "HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED": "Freshness first · drop expired",
+        }
+        ordering_labels = {
+            "AT_LEAST_ONCE_KEY_ORDERING": "By key",
+            "AT_LEAST_ONCE_PARTITION_ORDERING": "By partition",
+            "AT_LEAST_ONCE_NO_ORDERING": "Unordered",
+            "AT_LEAST_ONCE_UNORDERED": "Unordered",
+        }
+        declared_mode = "Freshness first" if declared.get("semantics") == "freshness_first" else (
+            "At least once" if declared.get("delivery") == "at_least_once" else None
         )
+        declared_order = {"per_key": "By key", "per_partition": "By partition"}.get(declared.get("ordering"))
+        row("Processing mode", [
+            escaped(mode_labels.get(mode, str(mode).lower().replace("_", "-")) if mode else declared_mode)
+            for mode in modes
+        ])
+        row("Ordering", [
+            escaped(ordering_labels.get(mode, declared_order)) for mode in modes
+        ])
         row("Partitions", [number(configured_topic(target, topic_name).get("partitions"), 0) for target in targets])
         row("Poll/listener concurrency", [number(configured_topic(target, topic_name).get("pollers"), 0) for target in targets])
         row(
@@ -1538,16 +1641,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             for autoscaler in group:
                 if autoscaler.workload:
                     lines.append(f"<p><strong>{escaped(autoscaler.workload)}</strong></p>")
-                settings = {
-                    "Autoscaler": autoscaler.kind,
-                    "Pods": autoscaler.pods,
-                    **autoscaler.targets,
-                    "Signal": autoscaler.signal,
-                    **autoscaler.settings,
-                }
-                lines.append("<p>" + "<br>".join(
-                    f"{escaped(label)}: {escaped(value)}" for label, value in settings.items()
-                ) + "</p>")
+                lines.extend(render_autoscaling_details(target, autoscaler))
         lines.extend(["</details>", ""])
 
     lines.extend([
@@ -1608,9 +1702,9 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     ]
     section("Outcome")
     row("Execution status", [escaped(target.execution_status) for target in targets])
-    row("Delivery contract", [escaped(target.delivery_evaluation_status) for target in targets])
     section("Delivery")
     row("Published messages", [number(target.delivery.get("published"), 0) for target in targets], "audit", show_empty=True)
+    row("Successfully processed", [number(target.delivery.get("processed"), 0) for target in targets], "audit", show_empty=True)
     row("Lost messages", [audit_count(target.delivery.get("missing_terminal")) for target in targets], "audit", show_empty=True)
     row("Duplicate successful processing", [
         number((target.delivery.get("duplicates") or {}).get("processed"), 0) for target in targets
@@ -1629,36 +1723,49 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             row("Lost messages", [audit_count(value.get("missing_terminal")) for value in values], "audit", topic=topic)
         ordering_violation_rows(topic, values, summary=True)
     section("End-to-end latency")
-    limits = [topic_latency_limits(target.topic_evidence, topics) for target in targets]
+    limits = [topic_latency_limits(target.topic_evidence, list(e2e_topics)) for target in targets]
     aggregate_counts = []
     for target, topic_limits in zip(targets, limits, strict=True):
         latency = target.delivery.get("e2e_latency") or {}
         if "assessed" in latency:
-            aggregate_counts.append((latency["assessed"], latency["exceeded"]))
+            aggregate_counts.append((latency["assessed"], latency.get("exceeded")))
             continue
         distributions = [target.topic_evidence[topic]["e2e_latency"] for topic, _ in topic_limits]
-        measured = [(item["count"], item["exceeded"]) for item in distributions
-                    if item.get("count") is not None and item.get("exceeded") is not None]
+        measured = [
+            (count, exceeded) for item in distributions
+            if (count := item.get("assessed", item.get("count"))) is not None
+            and (exceeded := item.get("exceeded")) is not None
+        ]
         if measured:
             aggregate_counts.append((sum(count for count, _ in measured), sum(exceeded for _, exceeded in measured)))
         else:
             aggregate_counts.append((None, None))
     row("Messages above E2E target", slow_message_comparison(aggregate_counts, limits), "audit", show_empty=True)
-    rules_by_target = [
-        {(rule.id, tuple(sorted(rule.topics)), rule.max_ms): rule for rule in target.latency_sla}
-        for target in targets
-    ]
-    rule_cells = [[] for _ in targets]
+    rules_by_target = []
+    for target, topic_limits, aggregate in zip(targets, limits, aggregate_counts, strict=True):
+        canonical = {(tuple(sorted(topic_limits)), aggregate)}
+        for topic, limit in topic_limits:
+            latency = target.topic_evidence[topic]["e2e_latency"]
+            canonical.add((((topic, limit),), (latency.get("assessed", latency.get("count")), latency.get("exceeded"))))
+        rules = {}
+        for rule in target.latency_sla:
+            rule_topics = tuple(sorted(set(rule.topics)))
+            counts_for_rule = (rule.measured, rule.exceeded)
+            topic_limits_for_rule = tuple((topic, rule.max_ms) for topic in rule_topics)
+            if (topic_limits_for_rule, counts_for_rule) not in canonical:
+                rules[rule_topics, rule.max_ms] = counts_for_rule
+        rules_by_target.append(rules)
     for key in dict.fromkeys(key for rules in rules_by_target for key in rules):
-        rules = [target_rules.get(key) for target_rules in rules_by_target]
+        rule_topics, threshold = key
+        names = ", ".join(rule_topics) or "All topics"
         displays = slow_message_comparison(
-            [(rule.measured, rule.exceeded) if rule else (None, None) for rule in rules], [key] * len(rules),
+            [rules.get(key, (None, None)) for rules in rules_by_target], [key] * len(targets),
         )
-        for cells, rule, display in zip(rule_cells, rules, displays, strict=True):
-            if rule:
-                cells.append(f"{escaped(rule.title)} · {display}")
-    if any(rule_cells):
-        row("E2E target criteria", ["<br>".join(cells) if cells else "—" for cells in rule_cells], "audit")
+        row(
+            f"Messages above E2E target · {names} · {threshold:,g} ms",
+            [display if key in rules else "—" for rules, display in zip(rules_by_target, displays, strict=True)],
+            "audit",
+        )
     for topic in e2e_topics:
         values = [target.topic_evidence.get(topic, {}) for target in targets]
         if any((value.get("e2e_latency") or {}).get("limit_ms") is not None for value in values):
@@ -1907,15 +2014,30 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                     (value.get("e2e_latency") or {}).get(percentile) for value in values
                 ], 0, " ms"), "audit")
             if any(topic_latency_limits(item, [topic]) for item in evidence):
+                row("E2E target", [
+                    f"{limit:,g} ms" if (limit := (value.get("e2e_latency") or {}).get("limit_ms")) is not None else "—"
+                    for value in values
+                ], "audit")
                 row("Messages above E2E target", topic_slow_message_comparison(values), "audit")
             if any((value.get("dropped") or 0) > 0 for value in values):
                 render_temporal_freshness_rows(values)
 
+    def pod_summary(source: str | None, points: dict[float, int], start: float, end: float | None) -> str:
+        values = [value for second, value in points.items() if second >= start and (end is None or second < end)]
+        if not values:
+            return "—"
+        summary = f"{min(values):,} / {sum(values) / len(values):,.2f} / {max(values):,}"
+        if source == "application_replicas":
+            summary += f"<br>{POD_SERIES_SOURCES[source]}"
+        return summary
+
+    pod_data = [application_pod_samples(target) for target in targets]
+    has_autoscaling = any(autoscalers(target) for target in targets)
     if targets:
         lines.extend([
             "## Measurement windows",
             "",
-            "Throughput shows the range and average of observed one-second audit rates. Full-run throughput includes the drain after load. E2E latency follows publications in each window,.",
+            "Throughput shows the range and average of observed one-second audit rates. Full-run throughput includes the drain after load. E2E latency follows publications in each window.",
             "",
         ])
 
@@ -1942,6 +2064,10 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                     show_empty=True,
                 )
             subsection("Resource usage")
+            if has_autoscaling:
+                row("Application pods · min / avg / max", [
+                    pod_summary(source, points, start, end) for source, points in pod_data
+                ], "prometheus", show_empty=True)
             row("Application CPU average (all pods)", compared([
                 value.get("cpu_average_cores") for value in measurements
             ], 3, " cores"), "prometheus")

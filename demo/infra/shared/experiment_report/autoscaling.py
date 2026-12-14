@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+
+import yaml
 
 from .model import TargetReport
 from .warmup import cpu_cores
@@ -15,6 +19,144 @@ class Autoscaler:
     targets: dict[str, str]
     signal: str
     settings: dict[str, str]
+    prometheus_metric: str | None = None
+
+
+# These scrape jobs provide the CPU series used by the deployment planner.
+CPU_METRIC_JOBS = {
+    "container_cpu_usage_seconds_total": ("kubernetes-cadvisor", "kubernetes_cadvisor"),
+    "thread_stats_cpu_seconds_total": ("ckc-demo", "ckc_demo"),
+}
+PROMQL_STRING = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)""")
+PROMQL_DURATION = r"(?:[0-9]+(?:ms|[smhdwy]))+"
+
+
+def promql_settings(query: str, scrape_config: dict[str, Any]) -> dict[str, str]:
+    # Mask selectors and modifiers to distinguish metric names from functions and labels.
+    expression = PROMQL_STRING.sub('""', query)
+    expression = re.sub(r"#[^\n]*", "", expression)
+    metric_expression = re.sub(r"\{[^}]*\}|\[[^]]*\]", " ", expression)
+    metric_expression = re.sub(
+        r"\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)", " ", metric_expression,
+    )
+    metrics = sorted({
+        token.group() for token in re.finditer(r"(?<![\w.:])[a-zA-Z_:][\w:]*", metric_expression)
+        if token.group() not in {"and", "or", "unless", "bool", "offset", "NaN", "Inf", "group_left", "group_right"}
+        and not metric_expression[token.end():].lstrip().startswith("(")
+    })
+    settings = {}
+    if metrics:
+        settings["Prometheus metrics"] = ", ".join(metrics)
+    jobs = {job["job_name"]: job for job in scrape_config.get("scrape_configs", []) if job.get("job_name")}
+    explicit_jobs = set(re.findall(r'\bjob\s*=\s*"([^"]+)"', query))
+    if re.search(r"\bjob\s*(?:=|!=|!~)", query):
+        expected_jobs = explicit_jobs if len(metrics) == 1 and len(explicit_jobs) == 1 else set()
+    else:
+        expected_jobs = {
+            job for metric in metrics for job in CPU_METRIC_JOBS.get(metric, ()) if job in jobs
+        } if metrics and all(
+            any(job in jobs for job in CPU_METRIC_JOBS.get(metric, ())) for metric in metrics
+        ) else set()
+    default_interval = (scrape_config.get("global") or {}).get("scrape_interval")
+    intervals = {
+        job: jobs.get(job, {}).get("scrape_interval", default_interval) if job in jobs else None
+        for job in sorted(expected_jobs)
+    }
+    settings["Scrape interval"] = (
+        " · ".join(f"{interval} ({job})" for job, interval in intervals.items())
+        if intervals and all(intervals.values()) else "Unknown"
+    )
+
+    rate_windows = dict.fromkeys(re.findall(
+        rf"\brate\s*\(\s*[^()]+?\[\s*({PROMQL_DURATION})\s*\]\s*\)", expression,
+    ))
+    if rate_windows:
+        label = "CPU rate window" if metrics and all(metric in CPU_METRIC_JOBS for metric in metrics) else "Rate window"
+        settings[label] = " / ".join(rate_windows)
+    subqueries = re.findall(rf"\[\s*({PROMQL_DURATION})\s*:\s*({PROMQL_DURATION})?\s*\]", expression)
+    if subqueries:
+        windows, steps = zip(*subqueries)
+        window = " / ".join(dict.fromkeys(windows))
+        aggregations = set(re.findall(r"\b(\w+)_over_time\s*\(", expression))
+        if len(aggregations) == 1:
+            window += f" ({next(iter(aggregations))})"
+        settings["Observation window"] = window
+        settings["Prometheus query step"] = " / ".join(dict.fromkeys(step or "Default" for step in steps))
+    return settings
+
+
+def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Keep only the autoscaling fields needed to render the saved deployment offline."""
+    if not manifest.is_file():
+        return {}
+    result = {}
+    for document in yaml.safe_load_all(manifest.read_text(encoding="utf-8")):
+        if not isinstance(document, dict) or document.get("kind") not in {"HorizontalPodAutoscaler", "ScaledObject"}:
+            continue
+        spec = document.get("spec") or {}
+        deployment = (spec.get("scaleTargetRef") or {}).get("name")
+        if not deployment:
+            continue
+        if document["kind"] == "HorizontalPodAutoscaler":
+            metrics = []
+            for metric in spec.get("metrics", []):
+                metric_type = metric.get("type")
+                if metric_type not in {"Resource", "ContainerResource"}:
+                    continue
+                resource = metric.get("resource" if metric_type == "Resource" else "containerResource") or {}
+                target = resource.get("target") or {}
+                metrics.append({
+                    "type": metric_type,
+                    "resource": resource.get("name"),
+                    "target_type": target.get("type"),
+                    "utilization": target.get("averageUtilization"),
+                })
+            result[deployment] = {"kind": "HPA", "resource_metrics": metrics}
+        else:
+            triggers = spec.get("triggers") or []
+            prometheus = []
+            for trigger in triggers:
+                if trigger.get("type") != "prometheus":
+                    continue
+                metadata = trigger.get("metadata") or {}
+                query = metadata.get("query")
+                query = query if isinstance(query, str) and query.strip() else None
+                prometheus.append({
+                    "name": trigger.get("name"),
+                    "metric_type": trigger.get("metricType"),
+                    "threshold": metadata.get("threshold"),
+                    "activation_threshold": metadata.get("activationThreshold"),
+                    "ignore_null_values": metadata.get("ignoreNullValues"),
+                    "query": query,
+                    "settings": promql_settings(query, scrape_config or {}) if query else {},
+                })
+            result[deployment] = {
+                "kind": "KEDA",
+                "polling_interval": spec.get("pollingInterval"),
+                "built_in_cpu": any(trigger.get("type") == "cpu" for trigger in triggers),
+                "prometheus_triggers": prometheus,
+            }
+    return result
+
+
+def deployment_autoscaling_evidence(run_dir: Path, test_path: Path, result_dir: Path) -> dict[str, Any]:
+    scrape_config = {}
+    for config_path in (run_dir / "generated/prometheus.yml", result_dir / "config/prometheus.yml"):
+        if config_path.is_file():
+            try:
+                config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            except (OSError, yaml.YAMLError):
+                continue
+            if isinstance(config, dict):
+                scrape_config = config
+                break
+    for manifest in (run_dir / "generated/project-deployment.yaml", test_path.with_name("project-deployment.yaml")):
+        if manifest.is_file():
+            try:
+                return read_autoscaling_evidence(manifest, scrape_config)
+            except (OSError, yaml.YAMLError):
+                continue
+    return {}
 
 
 def value(settings: dict[str, Any], snake: str, camel: str, default: Any = None) -> Any:
@@ -56,12 +198,15 @@ def describe_autoscaler(name: str, hpa: dict[str, Any], cpu_request_cores: float
     cpu_target = value(hpa, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70)
     targets = {"Target CPU": f"{cpu_target}% of request"}
     signal = "Kubernetes CPU"
+    prometheus_metric = None
     scale_down_window = value(hpa, "scale_down_stabilization_window_seconds", "scaleDownStabilizationWindowSeconds")
 
     if cpu:
         replace = value(cpu, "replace_cpu_trigger", "replaceCpuTrigger", False)
         replica_demand = cpu.get("strategy") == "replica_demand"
-        signal = "Thread Stats CPU, excluding JIT" if cpu.get("source") == "thread_stats_excluding_jit" else "Container CPU"
+        thread_stats = cpu.get("source") == "thread_stats_excluding_jit"
+        signal = "Thread Stats CPU, excluding JIT" if thread_stats else "Container CPU"
+        prometheus_metric = "thread_stats_cpu_seconds_total" if thread_stats else "container_cpu_usage_seconds_total"
         if replace:
             targets.clear()
         else:
@@ -117,7 +262,7 @@ def describe_autoscaler(name: str, hpa: dict[str, Any], cpu_request_cores: float
             stabilization = down_window if snake == "scale_down" else None
         add(f"{label} stabilization", stabilization, "s")
 
-    return Autoscaler(name, kind, pods, targets, signal, settings)
+    return Autoscaler(name, kind, pods, targets, signal, settings, prometheus_metric)
 
 
 def differing_settings(autoscaler: Autoscaler, peers: list[Autoscaler]) -> dict[str, str]:
