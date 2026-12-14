@@ -1743,7 +1743,10 @@ class AwsSessionTest(unittest.TestCase):
             manifest = json.loads((result / "artifact-manifest.json").read_text(encoding="utf-8"))
             paths = {item["path"] for item in manifest["files"]}
             dashboard = json.loads((result / "config" / "ckc-experiment.json").read_text(encoding="utf-8"))
-            panel_html = dashboard["panels"][0]["options"]["content"]
+            overview = dashboard["spec"]["layout"]["spec"]["tabs"][0]["spec"]["layout"]
+            placement = overview["spec"]["items"][0]["spec"]
+            panel = dashboard["spec"]["elements"][placement["element"]["name"]]["spec"]
+            panel_html = panel["vizConfig"]["spec"]["options"]["content"]
         self.assertIn("config/ckc-experiment.json", paths)
         self.assertIn("config/ckc-annotations.json", paths)
         self.assertIn("config/result-capabilities.json", paths)
@@ -1800,10 +1803,15 @@ class AwsSessionTest(unittest.TestCase):
             ], check=True)
             dashboard = json.loads((result / "config/ckc-experiment.json").read_text(encoding="utf-8"))
             markers = json.loads((result / "config/ckc-annotations.json").read_text(encoding="utf-8"))
-        panel = dashboard["panels"][0]
-        self.assertEqual("html", panel["options"]["mode"])
-        self.assertEqual(3, panel["gridPos"]["h"])
-        panel_html = panel["options"]["content"]
+        overview = dashboard["spec"]["layout"]["spec"]["tabs"][0]["spec"]["layout"]
+        items = overview["spec"]["items"]
+        placement = items[0]["spec"]
+        panel = dashboard["spec"]["elements"][placement["element"]["name"]]["spec"]
+        options = panel["vizConfig"]["spec"]["options"]
+        self.assertEqual("html", options["mode"])
+        self.assertEqual(3, placement["height"])
+        self.assertEqual([0, 3, 3], [item["spec"]["y"] for item in items])
+        panel_html = options["content"]
         self.assertTrue(panel_html.split(">", 1)[1].startswith("<code>smoke</code>, base TPS <code>5000</code> | "))
         self.assertIn(">spring-kafka</a>", panel_html)
         self.assertIn(">ckc</a>", panel_html)
@@ -1823,11 +1831,12 @@ class AwsSessionTest(unittest.TestCase):
             pane = json.loads(params["panes"][0])["logs"]
             self.assertEqual(expression, pane["queries"][0]["expr"])
 
-        spring, ckc = [query for query in dashboard["annotations"]["list"] if not query.get("builtIn")]
+        annotation_specs = [query["spec"] for query in dashboard["spec"]["annotations"]]
+        spring, ckc = [query for query in annotation_specs if not query.get("builtIn")]
         self.assertEqual(["#6D1F62", "#705DA0"], [spring["iconColor"], ckc["iconColor"]])
         for query, marker in zip((spring, ckc), markers, strict=True):
             self.assertEqual([query["name"]], marker["tags"])
-            self.assertEqual(query["target"]["tags"], marker["tags"])
+            self.assertEqual(query["query"]["spec"]["tags"], marker["tags"])
             self.assertEqual("measurement started", marker["text"])
             self.assertIn(f'background-color:{query["iconColor"]};color:#fff', panel_html)
 

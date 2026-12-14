@@ -34,6 +34,8 @@ THREAD_STATS_CONCENTRATION_SELECTOR = re.compile(
     r"\bthread_stats_(?:group|category)_cpu_concentration_threads\{[^}]+\}(?!\s*\[)"
 )
 GRAFANA_VARIABLE = re.compile(r"\$(?:\{[^}]+\}|[a-zA-Z_][a-zA-Z0-9_]*)")
+DASHBOARD_V2 = "dashboard.grafana.app/v2"
+LAYOUT_SECTIONS = {"RowsLayout": "rows", "TabsLayout": "tabs"}
 
 
 def _aws_cadvisor_query(expression: str) -> str:
@@ -126,6 +128,56 @@ def _filter_panels(
     return filtered
 
 
+def grid_item(name: str, *, x: int, y: int, width: int, height: int) -> dict[str, Any]:
+    return {
+        "kind": "GridLayoutItem",
+        "spec": {
+            "x": x, "y": y, "width": width, "height": height,
+            "element": {"kind": "ElementReference", "name": name},
+        },
+    }
+
+
+def _filter_layout(
+    layout: dict[str, Any], excluded_rows: set[str], excluded_elements: set[str],
+) -> set[str]:
+    spec = layout["spec"]
+    section_key = LAYOUT_SECTIONS.get(layout["kind"])
+    if section_key:
+        sections = []
+        referenced = set()
+        for section in spec[section_key]:
+            section_spec = section["spec"]
+            if section["kind"] == "RowsLayoutRow" and section_spec.get("title") in excluded_rows:
+                continue
+            panels = _filter_layout(section_spec["layout"], excluded_rows, excluded_elements)
+            if panels:
+                sections.append(section)
+                referenced.update(panels)
+        spec[section_key] = sections
+        return referenced
+
+    spec["items"] = [
+        item for item in spec["items"] if item["spec"]["element"]["name"] not in excluded_elements
+    ]
+    return {item["spec"]["element"]["name"] for item in spec["items"]}
+
+
+def _filter_dashboard_v2(
+    spec: dict[str, Any], excluded_rows: set[str], excluded_panels: set[str], *, aws_cadvisor_lookback: bool,
+) -> None:
+    elements = spec["elements"]
+    excluded_elements = {key for key, element in elements.items() if element["spec"]["title"] in excluded_panels}
+    referenced = _filter_layout(spec["layout"], excluded_rows, excluded_elements)
+    spec["elements"] = {key: value for key, value in elements.items() if key in referenced}
+    if aws_cadvisor_lookback:
+        for element in spec["elements"].values():
+            for panel_query in element["spec"]["data"]["spec"]["queries"]:
+                query = panel_query["spec"]["query"]["spec"]
+                if isinstance(query.get("expr"), str):
+                    query["expr"] = _aws_query(query["expr"])
+
+
 def _filter_dashboard(
     dashboard: dict[str, Any],
     *,
@@ -137,6 +189,12 @@ def _filter_dashboard(
     if substitutions:
         dashboard = _replace_strings(dashboard, substitutions)
     excluded_rows = set(excluded_row_titles)
+    if dashboard.get("apiVersion") == DASHBOARD_V2:
+        _filter_dashboard_v2(
+            dashboard["spec"], excluded_rows, set(excluded_panel_titles), aws_cadvisor_lookback=aws_cadvisor_lookback,
+        )
+        return dashboard
+
     panels = _filter_rows(dashboard.get("panels", []), excluded_rows)
     dashboard["panels"] = _filter_panels(panels, set(excluded_panel_titles), aws_cadvisor_lookback=aws_cadvisor_lookback)
     if "Host Services: Kafka Thread Stats" in excluded_rows and "templating" in dashboard:
@@ -178,7 +236,7 @@ def materialize_environment_dashboard(
     options = environment_dashboard_options(environment, kafka_mode)
     dashboard = _filter_dashboard(load_json(source), **options)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(dashboard, indent=2) + "\n", encoding="utf-8")
+    target.write_text(json.dumps(dashboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return {
         "excluded_rows": sorted(options["excluded_row_titles"]),
         "excluded_panels": sorted(options["excluded_panel_titles"]),
@@ -192,6 +250,54 @@ def _latest_kafka_mode(context_dir: Path) -> str | None:
     latest = max(contexts, key=lambda path: path.stat().st_mtime)
     value = load_json(latest).get("kafka_mode")
     return str(value) if value else None
+
+
+def _add_experiment_panel(spec: dict[str, Any], html: str, height: int) -> None:
+    elements = spec["elements"]
+    panel_id = max((element["spec"]["id"] for element in elements.values()), default=0) + 1
+    name = f"panel-{panel_id}"
+    elements[name] = {
+        "kind": "Panel",
+        "spec": {
+            "id": panel_id, "title": "Experiment", "links": [],
+            "data": {"kind": "QueryGroup", "spec": {"queries": [], "transformations": [], "queryOptions": {}}},
+            "vizConfig": {
+                "kind": "VizConfig", "group": "text", "version": "",
+                "spec": {"options": {"mode": "html", "content": html}, "fieldConfig": {"defaults": {}, "overrides": []}},
+            },
+        },
+    }
+    tabs = spec["layout"]["spec"]["tabs"]
+    overview = next(tab["spec"]["layout"] for tab in tabs if tab["spec"]["title"] == "Overview")
+    item = grid_item(name, x=0, y=0, width=24, height=height)
+    if overview["kind"] == "GridLayout":
+        items = overview["spec"]["items"]
+        for existing in items:
+            existing["spec"]["y"] += height
+        items.insert(0, item)
+        return
+
+    overview["spec"]["rows"].insert(0, {
+        "kind": "RowsLayoutRow",
+        "spec": {
+            "hideHeader": True,
+            "layout": {"kind": "GridLayout", "spec": {"items": [item]}},
+        },
+    })
+
+
+def _annotation_v2(annotation: dict[str, Any]) -> dict[str, Any]:
+    datasource = annotation["datasource"]
+    return {
+        "kind": "AnnotationQuery",
+        "spec": {
+            **{key: annotation[key] for key in ("enable", "hide", "iconColor", "name")},
+            "query": {
+                "kind": "DataQuery", "group": datasource["type"], "version": "v0",
+                "datasource": {"name": datasource["uid"]}, "spec": annotation["target"],
+            },
+        },
+    }
 
 
 def patch_dashboard(
@@ -209,6 +315,8 @@ def patch_dashboard(
     substitutions: dict[str, str] | None = None,
     aws_cadvisor_lookback: bool = False,
 ) -> dict[str, Any]:
+    excluded_row_titles = set(excluded_row_titles)
+    excluded_panel_titles = set(excluded_panel_titles)
     dashboard = _filter_dashboard(
         load_json(source),
         excluded_row_titles=excluded_row_titles,
@@ -216,7 +324,37 @@ def patch_dashboard(
         substitutions=substitutions,
         aws_cadvisor_lookback=aws_cadvisor_lookback,
     )
-    dashboard["uid"] = "ckc-experiment"
+    uid = "ckc-experiment"
+    if dashboard.get("apiVersion") == DASHBOARD_V2:
+        dashboard["metadata"]["name"] = uid
+        spec = dashboard["spec"]
+        spec["title"] = title
+        time = spec["timeSettings"]
+        time["timezone"] = "utc"
+        if start and end:
+            time.update({"from": _utc_minute(start), "to": _utc_minute(_ceil_minute(end))})
+        spec["annotations"].extend(_annotation_v2(annotation) for annotation in annotation_queries)
+        _add_experiment_panel(spec, panel_html, info_height)
+    else:
+        time = _patch_classic_dashboard(dashboard, uid, title, panel_html, start, end, info_height, annotation_queries)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(dashboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return {
+        "uid": uid,
+        "title": title,
+        "from": time.get("from"),
+        "to": time.get("to"),
+        "excluded_rows": sorted(excluded_row_titles),
+        "excluded_panels": sorted(excluded_panel_titles),
+    }
+
+
+def _patch_classic_dashboard(
+    dashboard: dict[str, Any], uid: str, title: str, panel_html: str, start: datetime | None,
+    end: datetime | None, info_height: int, annotation_queries: Iterable[dict[str, Any]],
+) -> dict[str, Any]:
+    dashboard["uid"] = uid
     dashboard["title"] = title
     dashboard["timezone"] = "utc"
     if start and end:
@@ -237,17 +375,7 @@ def patch_dashboard(
         "gridPos": {"h": info_height, "w": 24, "x": 0, "y": 0},
         "options": {"mode": "html", "content": panel_html},
     })
-    dashboard["panels"] = panels
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(dashboard, indent=2) + "\n", encoding="utf-8")
-    return {
-        "uid": str(dashboard["uid"]),
-        "title": str(dashboard["title"]),
-        "from": dashboard.get("time", {}).get("from"),
-        "to": dashboard.get("time", {}).get("to"),
-        "excluded_rows": sorted(excluded_row_titles),
-        "excluded_panels": sorted(excluded_panel_titles),
-    }
+    return dashboard.get("time", {})
 
 
 def iter_dashboard_expressions(value: Any) -> Iterable[str]:
@@ -258,6 +386,10 @@ def iter_dashboard_expressions(value: Any) -> Iterable[str]:
         query = value.get("query")
         if isinstance(query, dict) and isinstance(query.get("query"), str):
             yield query["query"]
+        if value.get("kind") == "DataQuery":
+            query_spec = value.get("spec")
+            if isinstance(query_spec, dict) and isinstance(query_spec.get("query"), str):
+                yield query_spec["query"]
         for child in value.values():
             yield from iter_dashboard_expressions(child)
     elif isinstance(value, list):

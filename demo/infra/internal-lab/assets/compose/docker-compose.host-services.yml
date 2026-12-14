@@ -300,7 +300,7 @@ services:
           memory: 1G
 
   grafana:
-    image: grafana/grafana:11.6.0
+    image: grafana/grafana:13.4.0
     container_name: ckc-internal-grafana
     restart: unless-stopped
     ports:
