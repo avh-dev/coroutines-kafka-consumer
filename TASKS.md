@@ -647,6 +647,7 @@
 | [INFRA-428](#infra-428) | Rename the local Thread Stats autoscaling experiment to reflect its 8,000 TPS peak. | DONE |
 | [INFRA-429](#infra-429) | Upgrade Grafana and scope dashboard filters to sections. | DONE |
 | [INFRA-430](#infra-430) | Make experiment report charts and delivery measurements comparable. | DONE |
+| [INFRA-431](#infra-431) | Add a local KEDA control experiment with a 60-second CPU rate window. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8115,3 +8116,13 @@ Rename the local 8,000 TPS measurement window to describe its position on the pe
 Keep processing mode and ordering in application configuration and show autoscaling sources and queries from saved deployment manifests.
 Passed 307 internal-lab, 108 AWS, 100 orchestration, 61 evidence bundle, and 11 shared report tests.
 Verified the archived `20261213T205205Z` measurements. The approved window name is `peak-plateau-final-5m`.
+
+<a id="infra-431"></a>
+### INFRA-431 - Add a local KEDA CPU rate window control
+
+_Date: 2026-12-14_
+
+Compare KEDA full container CPU and Thread Stats CPU excluding native JIT in a separate experiment.
+End the 8,000 TPS load profile at 35 minutes, immediately after the peak plateau. Measure minutes 30–35.
+Use a 60-second CPU rate window in both targets with a 15-second scrape interval, a one-minute observation window, a 15-second query step, and the original scaling policies.
+Passed 100 shared orchestration tests, 307 internal-lab tests, and an internal-lab launch dry run. Compared both rendered KEDA manifests with the original and verified the Prometheus scrape configuration. The load run is pending.
