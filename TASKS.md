@@ -648,6 +648,7 @@
 | [INFRA-429](#infra-429) | Upgrade Grafana and scope dashboard filters to sections. | DONE |
 | [INFRA-430](#infra-430) | Make experiment report charts and delivery measurements comparable. | DONE |
 | [INFRA-431](#infra-431) | Add a local KEDA control experiment with a 60-second CPU rate window. | DONE |
+| [INFRA-432](#infra-432) | Raise the local KEDA control experiment to 9,000 TPS and rename it. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8126,3 +8127,13 @@ Compare KEDA full container CPU and Thread Stats CPU excluding native JIT in a s
 End the 8,000 TPS load profile at 35 minutes, immediately after the peak plateau. Measure minutes 30–35.
 Use a 60-second CPU rate window in both targets with a 15-second scrape interval, a one-minute observation window, a 15-second query step, and the original scaling policies.
 Passed 100 shared orchestration tests, 307 internal-lab tests, and an internal-lab launch dry run. Compared both rendered KEDA manifests with the original and verified the Prometheus scrape configuration. The load run is pending.
+
+<a id="infra-432"></a>
+### INFRA-432 - Raise the local KEDA control experiment to 9,000 TPS
+
+_Date: 2026-12-14_
+
+Set the peak load to 9,000 TPS for both KEDA targets.
+Rename the experiment and its catalog file to `ckc-thread-stats-autoscaling-9k-keda-rate-60s-local`.
+Keep the 35-minute load profile, final five-minute measurement window, and 60-second CPU rate window.
+Passed 100 shared orchestration tests and an internal-lab launch dry run. Verified that both generated targets use 9,000 TPS.

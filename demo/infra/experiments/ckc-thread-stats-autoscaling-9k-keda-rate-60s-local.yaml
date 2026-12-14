@@ -1,9 +1,9 @@
 schema_version: 2
-name: ckc-thread-stats-autoscaling-8k-keda-rate-60s-local
+name: ckc-thread-stats-autoscaling-9k-keda-rate-60s-local
 description: >-
   Compare KEDA with full container CPU and KEDA with Thread Stats CPU excluding
   native JIT compilation. Both targets use a 60-second CPU rate window and the
-  original scaling policies. Ramp to 8,000 TPS in 25 minutes and end the load
+  original scaling policies. Ramp to 9,000 TPS in 25 minutes and end the load
   after the ten-minute peak plateau. Measure the final five minutes of the plateau.
 workload:
   stubs:
@@ -21,7 +21,7 @@ workload:
     shards: 1
     workers: 100
     dispatcher_threads: 2
-    base_tps: 8000
+    base_tps: 9000
     producer_capacity_tps: {order: 10000, batch: 10000, telemetry: 10000}
     # Normal-distribution ramp followed by a ten-minute peak plateau.
     load_profile: >-
