@@ -5,8 +5,8 @@ description: >-
   Stats CPU excluding native JIT compilation. Both KEDA targets use the same
   scaling policies. All three CKC targets run the same one-hour 8k/s normal-ramp
   profile on deliberately small 400m pods, so JVM compilation can expose
-  cascading scale-out behaviour. Measure steady state in the final five
-  minutes of the peak plateau.
+  cascading scale-out behaviour. Compare measurements during the final five
+  minutes of the peak load plateau while replica counts may still change.
 workload:
   stubs:
     error_rate_percent: 0
@@ -53,9 +53,10 @@ workload:
     telemetry_settle_seconds: 180
     maximum_first_sample_delay_seconds: 90
   measurement_windows:
-  - name: steady-state
+  - name: peak-plateau-final-5m
     start: 30m
     duration: 5m
+    description: Final five minutes of the peak load plateau. Replica counts may still change.
   topics:
     order: {kafka_topic: order.events.v1, traffic_percent: 40, max_e2e_latency_ms: 1000}
     batch: {kafka_topic: batch.events.v1, traffic_percent: 40, max_e2e_latency_ms: 1000}

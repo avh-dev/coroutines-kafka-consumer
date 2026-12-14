@@ -62,6 +62,7 @@ class TargetReport:
     network_counters: dict[str, Any]
     time_series: dict[str, list[dict[str, float]]]
     audit_timeline: dict[str, Any] = field(default_factory=dict)
+    audit_collection: dict[str, Any] = field(default_factory=dict)
     resource_windows: list[dict[str, Any]] = field(default_factory=list)
     full_target_budget: dict[str, Any] = field(default_factory=dict)
     warmup: dict[str, Any] = field(default_factory=dict)
@@ -70,6 +71,7 @@ class TargetReport:
     latency_sla: list[LatencySlaResult] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     provenance: dict[str, Any] = field(default_factory=dict)
+    autoscaling_evidence: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

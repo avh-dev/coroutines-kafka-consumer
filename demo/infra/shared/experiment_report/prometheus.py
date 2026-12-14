@@ -7,6 +7,8 @@ import urllib.request
 from datetime import datetime, timedelta
 from typing import Any
 
+from .model import TargetReport
+
 
 STANDARD_MEASUREMENTS = {
     "kafka_network_receive_bytes_per_message": (
@@ -533,3 +535,27 @@ def collect_report_time_series(
 
 def report_time_series_step(duration_seconds: float) -> int:
     return max(5, min(60, int(max(1, duration_seconds) / 240)))
+
+
+POD_SERIES_SOURCES = {
+    "application_ready_replicas": "Ready application pods · 30 s lookback",
+    "application_replicas": "Observed application containers · 60 s lookback",
+}
+
+
+def application_pod_samples(target: TargetReport) -> tuple[str | None, dict[float, int]]:
+    """Select one source for the whole run and keep distinct, valid sample timestamps."""
+    source = next((name for name in POD_SERIES_SOURCES if target.time_series.get(name)), None)
+    if source is None:
+        return None, {}
+    points = {}
+    observed_end = target.audit_timeline.get("observed_until_second")
+    for point in target.time_series[source]:
+        second, value = point.get("at_seconds"), point.get("value")
+        if (
+            isinstance(second, (int, float)) and math.isfinite(second) and second >= 0
+            and (observed_end is None or second <= observed_end)
+            and isinstance(value, (int, float)) and value >= 0 and float(value).is_integer()
+        ):
+            points[second] = int(value)
+    return source, dict(sorted(points.items()))

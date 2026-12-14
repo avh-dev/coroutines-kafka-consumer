@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from copy import deepcopy
 import shutil
 import subprocess
@@ -29,7 +30,12 @@ from experiment_report.analyze import (  # noqa: E402
     requested_pod_capacity,
     resolved_environment_topologies,
 )
-from experiment_report.generate import generate_experiment_reports  # noqa: E402
+from experiment_report.generate import generate_experiment_reports, write_report  # noqa: E402
+from experiment_report.latency_distribution import (  # noqa: E402
+    LatencyDistribution,
+    shared_latency_boundaries,
+    target_latency_distribution,
+)
 from experiment_report.markdown import (  # noqa: E402
     adaptive_freshness_thresholds,
     e2e_compliance_cells,
@@ -1553,6 +1559,7 @@ class ExperimentReportTest(unittest.TestCase):
             )
             self.assertIn("<summary>Autoscaling details</summary>", report_text)
             self.assertIn("Trigger: Prometheus (total-effective-cpu, AverageValue)", report_text)
+            self.assertIn("Query unavailable", report_text)
             comparison = deepcopy(report)
             hpa_target = comparison.targets[0]
             hpa_target.configuration["hpa"] = {
@@ -1917,46 +1924,304 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("E2E latency p99.9", markdown)
         self.assertNotIn("Time when p99 was above", markdown)
 
-    def test_results_timeline_aligns_pods_to_peak_and_keeps_highest_count_visible(self) -> None:
+    def test_report_renders_saved_autoscaling_manifests_offline(self) -> None:
+        query = (
+            'avg_over_time((sum(rate(thread_stats_cpu_seconds_total'
+            '{namespace="fixture", group!="native-jit"}[30s])))[1m:15s])'
+        )
+        other_query = 'sum(fixture_records_total{job="records"})'
+        hpa = {
+            "kind": "HorizontalPodAutoscaler",
+            "spec": {"scaleTargetRef": {"name": "ckc-demo"}, "metrics": [{
+                "type": "Resource",
+                "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 81}},
+            }]},
+        }
+        scaled = {
+            "kind": "ScaledObject",
+            "spec": {"scaleTargetRef": {"name": "ckc-demo"}, "pollingInterval": 17, "triggers": [
+                {"type": "prometheus", "name": "total-effective-cpu", "metricType": "AverageValue",
+                 "metadata": {"query": query, "threshold": "0.3", "activationThreshold": "0",
+                              "ignoreNullValues": "false", "serverAddress": "http://secret-server:9090",
+                              "password": "secret-password"}},
+                {"type": "prometheus", "name": "records", "metricType": "Value",
+                 "metadata": {"query": other_query, "threshold": "99"}},
+                {"type": "kafka", "name": "lag", "metadata": {"bootstrapServers": "secret-broker"}},
+            ]},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            target_summary = summary["targets"][0]
+            run_dir = Path(target_summary["run_dir"])
+            definition = Path(target_summary.get("resolved_test_path") or summary["resolved_test_path"])
+            saved_config = Path(summary.get("result_dir") or definition.parent) / "config/prometheus.yml"
+            saved_config.parent.mkdir(parents=True, exist_ok=True)
+            saved_config.write_text(yaml.safe_dump({
+                "global": {"scrape_interval": "11s"},
+                "scrape_configs": [
+                    {"job_name": "ckc-demo", "scrape_interval": "9s"}, {"job_name": "records"},
+                ],
+            }))
+            adjacent = definition.with_name("project-deployment.yaml")
+            adjacent.write_text(yaml.safe_dump(hpa))
+            report_hpa = analyze_experiment("set", summary, root / "lab", "http://prometheus.invalid")
+            generated = run_dir / "generated"
+            generated.mkdir(exist_ok=True)
+            (generated / "project-deployment.yaml").write_text(yaml.safe_dump(scaled))
+            report_keda = analyze_experiment("set", summary, root / "lab", "http://prometheus.invalid")
+
+        saved = report_keda.to_dict()
+        restored = ExperimentReport.from_dict(saved)
+        keda_target = restored.targets[0]
+        keda_target.name = "KEDA"
+        keda_target.configuration["hpa"] = {
+            "enabled": True,
+            "hot_pod_cpu": {"strategy": "replica_demand", "source": "thread_stats_excluding_jit",
+                            "replace_cpu_trigger": True, "averaging_window": "60s"},
+        }
+        hpa_target = report_hpa.targets[0]
+        hpa_target.name = "HPA"
+        hpa_target.configuration["hpa"] = {"enabled": True, "targetCPUUtilizationPercentage": 75}
+        restored.targets.insert(0, hpa_target)
+        markdown = render_markdown(restored)
+        details = markdown.split("<summary>Autoscaling details</summary>", 1)[1].split("</details>", 1)[0]
+        hpa_details, keda_details = details.split("<strong>KEDA</strong>", 1)
+        for label in (
+            "Kubernetes Resource Metrics API (metrics.k8s.io)", "Metric source type: Resource",
+            "Resource: cpu", "Metric target type: Utilization", "Target CPU: 81% of request",
+        ):
+            self.assertIn(label, hpa_details)
+        self.assertNotIn("promql", hpa_details)
+        self.assertNotIn("Query unavailable", hpa_details)
+        for label in (
+            "Trigger name: total-effective-cpu", "Metric type: AverageValue",
+            "Prometheus threshold: 0.3 CPU (300m per pod)",
+            "Prometheus metrics: thread_stats_cpu_seconds_total", "Prometheus metrics: fixture_records_total",
+            "Built-in CPU trigger: Disabled", "Scrape interval: 9s (ckc-demo)", "Scrape interval: 11s (records)",
+            "CPU rate window: 30s", "Observation window: 1m (avg)",
+            "Prometheus query step: 15s", "KEDA polling interval: 17s",
+        ):
+            self.assertIn(label, keda_details)
+        self.assertIn(f"```promql\n{query}\n```", keda_details)
+        self.assertIn(f"```promql\n{other_query}\n```", keda_details)
+        self.assertEqual(2, keda_details.count("```promql"))
+        self.assertNotIn("CPU rate window: 60s", keda_details)
+        self.assertNotIn("Query unavailable", keda_details)
+        self.assertNotIn("secret-", markdown + repr(saved["targets"][0]["autoscaling_evidence"]))
+
+        legacy = restored.to_dict()
+        del legacy["targets"][1]["autoscaling_evidence"]
+        legacy_report = ExperimentReport.from_dict(legacy)
+        self.assertEqual(1, render_markdown(legacy_report).count("Query unavailable"))
+        legacy_report.targets[1].configuration.update(
+            deployment_mode="per_topic", workloads={"order": {"hpa": {"enabled": True, "kafka_lag": {"lag_threshold": 1000}}}},
+        )
+        lag_markdown = render_markdown(legacy_report)
+        self.assertIn("Kafka (consumer-lag, AverageValue)", lag_markdown)
+        self.assertNotIn("Query unavailable", lag_markdown)
+
+    def test_latency_excess_uses_strict_target_and_sparse_histogram_rank(self) -> None:
+        topic = "order.events.v1"
+        two = LatencyDistribution(2, {topic: Counter({2000: 1, 90000: 1})})
+        self.assertEqual(2000, two.upper_range_ms())
+        self.assertEqual([1000, 2000], shared_latency_boundaries([two]))
+        self.assertEqual({topic: [0, 1, 1]}, two.bins([1000, 2000], True))
+        only_large = LatencyDistribution(1, {topic: Counter({90000: 1})})
+        only_small = LatencyDistribution(1, {topic: Counter({800: 1})})
+        self.assertIsNone(only_large.upper_range_ms())
+        self.assertEqual([1000], shared_latency_boundaries([only_large, only_small]))
+        self.assertEqual([1000, 2000], shared_latency_boundaries([two, only_large, only_small]))
+        for limit, exceeded in ((1000, 1), (1001, 0)):
+            target = SimpleNamespace(name="fixture", topic_evidence={topic: {
+                "processed": 3,
+                "e2e_latency": {"limit_ms": limit, "assessed": 3, "exceeded": exceeded,
+                                "histogram_ms": {999: 1, 1000: 1, 1001: 1}},
+            }})
+            self.assertEqual(exceeded, target_latency_distribution(target, [topic]).above_sla)
+
+    def test_results_timeline_shares_pod_geometry_and_keeps_throughput_independent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             summary_path = self.fixture(root)
             summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
             report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
         first = report.targets[0]
-        first.test_definition.update(
-            load_duration_seconds=150,
-            load_profile="0 -> (1m, ramp) -> 100 -> (1m, steady) -> 100 -> (30s, cooldown) -> 0",
-        )
+        first.test_definition.update(load_duration_seconds=150, load_profile="100 -> (150s, peak) -> 100")
         first.audit_timeline = {
             "observed_until_second": 150,
-            "points": [
-                {"second": second, "published": 1000 if second < 120 else 100, "processed": 500}
-                for second in range(150)
-            ],
+            "points": [{"second": second, "published": 1000, "processed": 500} for second in range(150)],
         }
         second = deepcopy(first)
-        stale = deepcopy(first)
-        report.targets.extend([second, stale])
-        for target, pods in ((first, 4), (second, 8)):
+        second.audit_timeline["observed_until_second"] = 120
+        missing = deepcopy(first)
+        missing.time_series = {}
+        report.targets.extend([second, missing])
+        for target, values in ((first, (10, 12)), (second, (8, 10))):
             target.time_series = {"application_ready_replicas": [
-                {"at_seconds": 115, "value": pods},
-                {"at_seconds": 120, "value": pods * 2},
+                {"at_seconds": -5, "value": 500},
+                {"at_seconds": 115, "value": values[0]},
+                {"at_seconds": 120, "value": values[1]},
+                {"at_seconds": 155, "value": 500},
             ]}
-        stale.time_series = {"application_ready_replicas": [{"at_seconds": 110, "value": 4}]}
         ns = {"svg": "http://www.w3.org/2000/svg"}
-        svgs = list(results_timeline_svgs(report).values())
-        for pods, svg in zip((4, 8), svgs[:2], strict=True):
-            document = ET.fromstring(svg)
-            panel = document.find('svg:rect[@data-plot-background="true"]', ns)
-            published = document.find('svg:g[@data-series="published"]/svg:path', ns)
-            worker = document.find('svg:g[@data-series="worker-pods"]', ns)
-            published_y = published.get("d").split(",", 1)[1].split("h", 1)[0]
-            worker_start, worker_end = worker.find("svg:path", ns).get("d").split("V")
-            self.assertEqual(published_y, worker_start.split(",", 1)[1].split("h", 1)[0])
-            self.assertGreaterEqual(float(worker_end), float(panel.get("y")))
-            self.assertIn(f"{pods} pods before 120 s align with 1,000.00 msg/s", worker.findtext("svg:title", namespaces=ns))
-        self.assertNotIn("align with", svgs[2])
+
+        def documents():
+            return [ET.fromstring(svg) for svg in results_timeline_svgs(report).values()]
+
+        def axis(document):
+            return {
+                int(tick.text): float(tick.get("y")) - 4
+                for tick in document.findall('svg:g[@data-pod-axis]/svg:text[@class="axis-label"]', ns)
+            }
+
+        def pod_path(document):
+            return document.find('svg:g[@data-series="worker-pods"]/svg:path', ns)
+
+        def start_y(path):
+            return float(path.get("d").split(",", 1)[1].split("h", 1)[0])
+
+        def published(document):
+            return document.find('svg:g[@data-series="published"]/svg:path', ns).get("d")
+
+        original = documents()
+        ticks = axis(original[0])
+        self.assertEqual(list(range(0, 13, 2)), list(ticks))
+        self.assertEqual(ticks, axis(original[1]))
+        self.assertEqual(ticks, axis(original[2]))
+        self.assertAlmostEqual(ticks[10], start_y(pod_path(original[0])), places=2)
+        self.assertAlmostEqual(ticks[8], start_y(pod_path(original[1])), places=2)
+        self.assertGreater(ticks[8], ticks[10])
+        self.assertAlmostEqual(ticks[12], float(pod_path(original[0]).get("d").split("V")[-1]), places=2)
+        self.assertAlmostEqual(ticks[10], float(pod_path(original[1]).get("d").split("V")[-1]), places=2)
+        self.assertIsNone(pod_path(original[2]))
+        self.assertIn("Application pod history unavailable", "".join(original[2].itertext()))
+
+        first.time_series["application_ready_replicas"][2]["value"] = 83
+        changed = documents()
+        self.assertGreaterEqual(max(axis(changed[0])), 83)
+        self.assertEqual([published(doc) for doc in original], [published(doc) for doc in changed])
+
+        report.targets = [first]
+        first.time_series = {"application_ready_replicas": [{"at_seconds": 0, "value": 0}]}
+        (single,) = documents()
+        self.assertEqual([0, 1], list(axis(single)))
+        self.assertEqual(axis(single)[0], start_y(pod_path(single)))
+
+    def test_main_report_pod_samples_use_window_boundaries_and_shared_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+        ready = report.targets[0]
+        ready.configuration.update(hpa={"enabled": True})
+        ready.test_definition.update(load_duration_seconds=50)
+        ready.audit_timeline = {"observed_until_second": 25}
+        ready.time_series = {
+            "application_ready_replicas": [
+                {"at_seconds": -5, "value": 50}, {"at_seconds": 5, "value": 8},
+                {"at_seconds": 10, "value": 0}, {"at_seconds": 10, "value": 0},
+                {"at_seconds": 15, "value": None}, {"at_seconds": 20, "value": 4},
+                {"at_seconds": 25, "value": 5}, {"at_seconds": 30, "value": 100},
+            ],
+            "application_replicas": [{"at_seconds": 15, "value": 50}],
+        }
+        fixed = deepcopy(ready)
+        fixed.name = "fixed"
+        fixed.configuration.update(hpa={"enabled": False}, replicas=2)
+        fixed.time_series = {"application_replicas": [
+            {"at_seconds": 10, "value": 2}, {"at_seconds": 15, "value": 2},
+        ]}
+        missing = deepcopy(fixed)
+        missing.name = "missing"
+        missing.time_series = {}
+        report.targets.extend([fixed, missing])
+        window = {"name": "peak", "start_seconds": 10, "duration_seconds": 10}
+        report.test_definition["measurement_windows"] = [window]
+        for target in report.targets:
+            target.measurement_windows = [window]
+        markdown = render_markdown(report)
+        pod_rows = [line for line in markdown.splitlines() if "Application pods · min / avg / max" in line]
+        self.assertEqual(2, len(pod_rows))
+        self.assertRegex(pod_rows[0], r'>P</span></th><td>0 / 0.00 / 0</td>')
+        self.assertIn("<td>0 / 4.25 / 8</td>", pod_rows[1])
+        for row in pod_rows:
+            self.assertIn("2 / 2.00 / 2<br>Observed application containers · 60 s lookback", row)
+            self.assertIn("<td>—</td>", row)
+            self.assertNotIn("champion", row)
+        report.targets = [fixed]
+        self.assertNotIn("Application pods · min / avg / max", render_markdown(report))
+        (timeline,) = results_timeline_svgs(report).values()
+        self.assertIn("Observed application containers · 60 s lookback", timeline)
+
+    def test_main_report_shows_latency_measurements_independent_of_formal_verdicts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+        target = report.targets[0]
+        topic = "order.events.v1"
+        target.topic_evidence = {topic: {
+            "processed": 12,
+            "e2e_latency": {"limit_ms": 1000, "assessed": 10, "exceeded": 2, "p99": 1800},
+        }}
+        target.delivery["e2e_latency"] = {"assessed": 10, "exceeded": 2}
+        rule = LatencySlaResult(
+            "custom", "Private SLA title", [topic], 2000, 2.5, 12, 10, 2, 10, 0, 0.0, 1800, 0, "PASS",
+        )
+        duplicate = deepcopy(rule)
+        duplicate.id = "same-sample"
+        duplicate.max_ms, duplicate.within_sla, duplicate.exceeded = 1000, 8, 2
+        target.latency_sla = [rule, deepcopy(rule), duplicate]
+        rendered = render_markdown(report)
+        timelines = results_timeline_svgs(report)
+        self.assertEqual(1, rendered.count("Messages above E2E target · order.events.v1 · 2,000 ms"))
+        self.assertNotIn("Messages above E2E target · order.events.v1 · 1,000 ms", rendered)
+        self.assertIn("2 / 10 · 20.000%", rendered)
+        for status in ("PASS", "FAIL", "NOT_EVALUATED"):
+            report.evaluation_status = status
+            target.delivery_evaluation_status = target.latency_evaluation_status = target.evaluation_status = status
+            for criterion in target.criteria:
+                criterion.status = status
+            for result in target.latency_sla:
+                result.status = status
+            self.assertEqual(rendered, render_markdown(report))
+            self.assertEqual(timelines, results_timeline_svgs(report))
+            self.assertNotIn(status, rendered)
+        for label in ("Delivery contract", "E2E target criteria", "Private SLA title", "2.5%"):
+            self.assertNotIn(label, rendered)
+        target.latency_sla = [rule]
+        rule.max_ms, rule.exceeded = 1500, 1
+        updated = render_markdown(report)
+        self.assertIn("Messages above E2E target · order.events.v1 · 1,500 ms", updated)
+        self.assertIn("1 / 10 · 10.000%", updated)
+        target.latency_sla = []
+        self.assertNotIn("1,500 ms", render_markdown(report))
+
+    def test_report_keeps_collection_diagnostics_in_the_yaml_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+            target = report.targets[0]
+            target.thread_stats.update(snapshot_attempts=5, successful_snapshots=2, failed_snapshots=3)
+            target.audit_collection = {"enabled": True, "analysis_error": True}
+            target.time_series = {"application_ready_replicas": [{"at_seconds": 0, "value": 0}]}
+            write_report(root / "report", report)
+            output = root / "report"
+            markdown = (output / "report.md").read_text(encoding="utf-8")
+            self.assertNotIn("## Data completeness", markdown)
+            self.assertNotIn("Thread Stats completeness", markdown)
+            self.assertNotIn("Prometheus completeness", markdown)
+            saved = yaml.safe_load((output / "report-model.yaml").read_text(encoding="utf-8"))
+            archived = ExperimentReport.from_dict(saved).targets[0]
+            self.assertEqual(target.thread_stats, archived.thread_stats)
+            self.assertEqual(target.audit_collection, archived.audit_collection)
+            self.assertEqual(target.time_series, archived.time_series)
 
     def test_flow_reduces_small_variations_without_averaging_or_bridging_gaps(self) -> None:
         flow = {"processed": [(0, 100), (1, 101), (2, 100), (3, 80), (4, 100), (5, None), (6, 100)]}
@@ -2160,7 +2425,8 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertIn("<th scope=\"row\">Business logic</th><td>Non-blocking</td>", markdown)
             self.assertNotIn("Processing architecture", markdown)
             self.assertIn("<th scope=\"row\">Dedicated processing workers</th><td>8</td>", markdown)
-            self.assertIn("<th scope=\"row\">Processing mode</th><td>at-least-once-key-ordering</td>", markdown)
+            self.assertIn('<th scope="row">Processing mode</th><td>At least once</td>', markdown)
+            self.assertIn('<th scope="row">Ordering</th><td>By key</td>', markdown)
             self.assertNotIn("Control-plane network", markdown)
             self.assertTrue((report_dir / "raw" / "run-a-tcpdump-summary.json").is_file())
             self.assertTrue((report_dir / "raw" / "run-a-tcpdump-index.jsonl").is_file())
@@ -3015,7 +3281,23 @@ class ExperimentReportTest(unittest.TestCase):
                 markdown,
             )
             self.assertIn("E2E target ≤ 2,000 ms", markdown)
-            self.assertIn("Consumer contract: at-least-once delivery, per-key ordering", markdown)
+            self.assertNotIn("Consumer contract", markdown)
+            self.assertNotIn("Consumer contract", primary)
+            self.assertNotIn("delivery and ordering not guaranteed", primary)
+            configuration_text, results_text = primary.split("## Results", 1)
+            self.assertIn(">Ordering</th><td>By key</td>", configuration_text)
+            self.assertNotIn(">Ordering</th>", results_text)
+            self.assertNotIn(">Processing mode</th>", results_text)
+            with_contracts = ExperimentReport.from_dict(yaml.safe_load(
+                (outputs[0].parent / "report-model.yaml").read_text(encoding="utf-8")
+            ))
+            with_contracts.test_definition["topic_contracts"]["cauldron.events.v1"] = {"semantics": "freshness_first"}
+            fragment = render_markdown(with_contracts)
+            configuration_text, results_text = fragment.split("## Results", 1)
+            self.assertIn(">Processing mode</th><td>Freshness first</td>", configuration_text)
+            self.assertIn(">Ordering</th><td>By key</td>", configuration_text)
+            self.assertNotIn("Consumer contract", fragment)
+            self.assertNotIn(">Processing mode</th>", results_text)
             self.assertIn("Per-key ordering violations", markdown)
             self.assertIn("Lost messages", markdown)
             self.assertIn("Failed processing", markdown)
@@ -3291,12 +3573,12 @@ class ExperimentReportTest(unittest.TestCase):
         first.configuration["topics"][2]["processing_mode"] = "HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED"
         second.configuration["topics"][0]["processing_mode"] = "AT_LEAST_ONCE_UNORDERED"
         second.topic_evidence["cauldron.events.v1"].update(dropped=4, missing_terminal=177)
-        first.delivery.update(published=32_993_489, missing_terminal=0)
+        first.delivery.update(published=32_993_489, processed=10_000, missing_terminal=0)
         first.full_target_budget = {"application": {"requested_cpu": 1.5}}
         first.warmup["broker_enabled"] = False
         second.full_target_budget = {"application": {"requested_cpu": 1.0}, "broker": {"requested_cpu": 0.2}}
         second.warmup["broker_enabled"] = True
-        second.delivery.update(published=32_993_489, missing_terminal=177)
+        second.delivery.update(published=32_993_489, processed=0, missing_terminal=177)
         first.topic_evidence["cauldron.events.v1"]["dropped"] = 6_237
         second.topic_evidence["cauldron.events.v1"]["dropped"] = 75
         report.environment_topologies = []
@@ -3307,7 +3589,7 @@ class ExperimentReportTest(unittest.TestCase):
         second.network_counters = {"status": "unavailable", "producer": {"total_bytes": 0}}
         highlights = render_markdown(report).split("### Highlights", 1)[1].split("## Results timeline", 1)[0]
         rows = highlights.splitlines()
-        self.assertIn("Delivery contract</th><td>NOT_EVALUATED</td><td>NOT_EVALUATED</td>", highlights)
+        self.assertNotIn("Delivery contract", highlights)
         self.assertTrue(next(row for row in rows if "order.events.v1</strong> · per-key" in row).endswith(
             '<td><span class="no-issues">0</span></td><td>—</td></tr>',
         ))
@@ -3319,8 +3601,17 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("6,237 · 0.019%", drops)
         self.assertIn('<span class="champion">75 · &lt;0.001%', drops)
         self.assertIn("83.16× lower", drops)
-        delivery_rows = ("Published messages", "Lost messages", "Duplicate successful processing", "Processing failures")
+        delivery_rows = (
+            "Published messages", "Successfully processed", "Lost messages",
+            "Duplicate successful processing", "Processing failures",
+        )
         self.assertEqual(sorted(delivery_rows, key=highlights.index), list(delivery_rows))
+        self.assertRegex(highlights, r'Successfully processed<span[^>]+>A</span></th><td>10,000</td><td>0</td>')
+        del second.delivery["processed"]
+        self.assertRegex(
+            render_markdown(report),
+            r'Successfully processed<span[^>]+>A</span></th><td>10,000</td><td>—</td>',
+        )
         self.assertIn('Warmup Kafka · reserved CPU (configured)</th><td>—</td><td>0.2000 vCPU·h</td>', highlights)
         self.assertIn('<span class="champion">1.2000 vCPU·h', highlights)
         self.assertIn("3 brokers · 6 cores available", highlights)

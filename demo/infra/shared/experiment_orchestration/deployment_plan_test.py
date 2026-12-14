@@ -1146,7 +1146,10 @@ class DeploymentPlanTest(unittest.TestCase):
             with self.subTest(target=name):
                 definition = yaml.safe_load(target.definition_path.read_text(encoding="utf-8"))
                 self.assertEqual(
-                    [{"name": "steady-state", "start_seconds": 1800, "duration_seconds": 300}],
+                    [{
+                        "name": "peak-plateau-final-5m", "start_seconds": 1800, "duration_seconds": 300,
+                        "description": "Final five minutes of the peak load plateau. Replica counts may still change.",
+                    }],
                     definition["load_test"]["measurement_windows"],
                 )
                 self.assertEqual(load_profile, plan["workload"]["load"]["load_profile"])

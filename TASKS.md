@@ -646,6 +646,7 @@
 | [INFRA-427](#infra-427) | Remove warm-up suffixes from results timeline target headings. | DONE |
 | [INFRA-428](#infra-428) | Rename the local Thread Stats autoscaling experiment to reflect its 8,000 TPS peak. | DONE |
 | [INFRA-429](#infra-429) | Upgrade Grafana and scope dashboard filters to sections. | DONE |
+| [INFRA-430](#infra-430) | Make experiment report charts and delivery measurements comparable. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8102,3 +8103,15 @@ Name the event-metrics section Topic Processing and add a time-aware, multi-sele
 Retain Classic bundle support. Verify filter isolation, log links, and annotations with a copy of experiment `20261213T205205Z`.
 Upgrade only Grafana on optilab, preserving its database, and verify Kafka exporter metrics and the workload log labels.
 Passed 61 evidence bundle, 108 AWS, and 302 internal-lab tests. A new smoke run is pending.
+
+<a id="infra-430"></a>
+### INFRA-430 - Make experiment reports comparable
+
+_Date: 2026-12-14_
+
+Share replica chart scales and report pod counts across measurement windows.
+Present delivery and latency counts with calculation methods. Keep collection diagnostics in the saved model and evidence bundle.
+Rename the local 8,000 TPS measurement window to describe its position on the peak plateau.
+Keep processing mode and ordering in application configuration and show autoscaling sources and queries from saved deployment manifests.
+Passed 307 internal-lab, 108 AWS, 100 orchestration, 61 evidence bundle, and 11 shared report tests.
+Verified the archived `20261213T205205Z` measurements. The approved window name is `peak-plateau-final-5m`.
