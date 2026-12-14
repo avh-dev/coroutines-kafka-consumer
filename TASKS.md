@@ -649,6 +649,7 @@
 | [INFRA-430](#infra-430) | Make experiment report charts and delivery measurements comparable. | DONE |
 | [INFRA-431](#infra-431) | Add a local KEDA control experiment with a 60-second CPU rate window. | DONE |
 | [INFRA-432](#infra-432) | Raise the local KEDA control experiment to 9,000 TPS and rename it. | DONE |
+| [INFRA-433](#infra-433) | Add a local 9,000 TPS KEDA experiment with a linear ramp. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8137,3 +8138,13 @@ Set the peak load to 9,000 TPS for both KEDA targets.
 Rename the experiment and its catalog file to `ckc-thread-stats-autoscaling-9k-keda-rate-60s-local`.
 Keep the 35-minute load profile, final five-minute measurement window, and 60-second CPU rate window.
 Passed 100 shared orchestration tests and an internal-lab launch dry run. Verified that both generated targets use 9,000 TPS.
+
+<a id="infra-433"></a>
+### INFRA-433 - Add a local 9,000 TPS KEDA linear ramp experiment
+
+_Date: 2026-12-14_
+
+Add a separate experiment for the full container CPU and JIT-filtered Thread Stats KEDA targets.
+Ramp linearly from zero to 9,000 TPS over 25 minutes, hold the peak for ten minutes, and then stop load generation.
+Measure minutes 30–35 and reuse the 60-second CPU rate window and scaling policies from INFRA-432.
+Passed 100 shared orchestration tests and an internal-lab launch dry run. Verified the generated profile and measurement window in both targets.
