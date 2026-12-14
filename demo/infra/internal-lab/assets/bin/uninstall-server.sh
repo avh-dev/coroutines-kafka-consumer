@@ -50,7 +50,7 @@ if command -v docker >/dev/null 2>&1; then
     apache/kafka:4.3.1 \
     redis:7.4-alpine \
     grafana/loki:3.3.2 \
-    grafana/grafana:11.6.0 \
+    grafana/grafana:13.4.0 \
     danielqsj/kafka-exporter:v1.8.0 \
     ncabatoff/process-exporter:0.8.7 >/dev/null 2>&1 || true
 fi

@@ -1474,7 +1474,7 @@ context = {
             "runner": [
                 {"name": "VictoriaMetrics", "version": "1.102.1", "role": "metrics store"},
                 {"name": "Loki", "version": "3.3.2", "role": "log store"},
-                {"name": "Grafana", "version": "11.6.0", "role": "dashboards"},
+                {"name": "Grafana", "version": "13.4.0", "role": "dashboards"},
                 {"name": "Fluent Bit", "version": "4.2.3", "role": "audit stream"},
                 {"name": "CloudWatch exporter", "version": "0.16.0", "role": "managed service metrics"},
                 {"name": "vmagent", "version": "1.102.1", "role": "CloudWatch metrics relay"},

@@ -8,8 +8,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from dashboard import grid_item
 
-DATASOURCE = {"type": "prometheus", "uid": "prometheus"}
+
 COMMON_COLORS = {"jit": "purple", "gc": "red", "other": "gray"}
 APP_COLORS = dict(zip(
     ("business", "kafka", "redis-client", "http-client", "audit"),
@@ -32,7 +33,6 @@ ERRORS = "thread_stats_sampling_errors_total"
 
 @dataclass(frozen=True)
 class Source:
-    row_id: int
     title: str
     prefix: str
     job: str
@@ -49,16 +49,20 @@ class Source:
 
 
 SOURCES = (
-    Source(94, "Thread Stats", "", "ckc-demo", "pod", "$pod", "${pod_grouping}", 200,
+    Source("Thread Stats", "", "ckc-demo", "pod", "$pod", "${pod_grouping}", 200,
            {0: 89, 1: 104, 2: 90, 3: 102, 4: 117, 5: 118, 6: 119, 7: 120, 8: 91, 9: 103, 10: 92}),
-    Source(95, "Host Services: Kafka Thread Stats", "Kafka ", "ckc-kafka-thread-stats",
+    Source("Host Services: Kafka Thread Stats", "Kafka ", "ckc-kafka-thread-stats",
            "broker_id", "$kafka_thread_stats_broker", "${kafka_thread_stats_grouping}", 230,
            {0: 96, 2: 97, 8: 98, 10: 99, 20: 101}),
-    Source(260, "Warmup Kafka Thread Stats", "Warmup Kafka ", "ckc-warmup-kafka-thread-stats",
+    Source("Warmup Kafka Thread Stats", "Warmup Kafka ", "ckc-warmup-kafka-thread-stats",
            "pod", "$warmup_thread_stats_pod", "${pod_grouping}", 261,
            {0: 180, 8: 181, 10: 182}),
 )
 
+THREAD_CATEGORIES = (
+    "JIT compiler and GC threads have separate categories. Other includes service executors "
+    "and remaining native JVM threads."
+)
 CPU_NOTE = "CPU utilization over the Thread Stats observation interval, as a percentage of one core."
 ALLOC_NOTE = "Allocation rate for measured Java threads. Native thread allocations are unavailable."
 COUNT_NOTE = "Only measured threads are counted. The JVM does not report individual virtual threads."
@@ -152,7 +156,7 @@ def legend_expression(expression: str, instance: str, *, group: bool) -> str:
     return f'label_join({expression}, "series_legend", "", "series_legend", "instance_legend")'
 
 
-def make_panels(source: Source, y: int) -> list[dict]:
+def make_panels(source: Source) -> list[dict]:
     colors = {**(APP_COLORS if source.job == "ckc-demo" else BROKER_COLORS), **COMMON_COLORS}
     overrides = [
         {"matcher": {"id": "byRegexp", "options": rf"/^(?:[0-9]+\. )?{category}(?:$| \/ | \()/"},
@@ -163,112 +167,96 @@ def make_panels(source: Source, y: int) -> list[dict]:
     for index, ((title, unit, description), expression) in enumerate(zip(PANEL_SPECS, expressions(source), strict=True)):
         stacked = index in STACKED_PANELS
         errors = index == 20
-        panel = {
-            "datasource": DATASOURCE,
-            "fieldConfig": {
-                "defaults": {
-                    "color": {"mode": "palette-classic"},
-                    "custom": {
-                        "drawStyle": "line", "lineInterpolation": "smooth" if stacked and index < 12 else "linear",
-                        "lineWidth": 1, "fillOpacity": 45 if stacked else 10,
-                        "spanNulls": False, "insertNulls": False,
-                        "showPoints": "always" if index == 17 else "never",
-                        "pointSize": 3, "stacking": {"mode": "normal" if stacked else "none", "group": "A"},
-                    },
-                    "min": 0, "unit": unit,
-                },
-                "overrides": [] if errors else copy.deepcopy(overrides),
-            },
-            "gridPos": {"h": 8, "w": 24 if errors else 12, "x": index % 2 * 12, "y": y + 1 + index // 2 * 8},
-            "id": source.ids.get(index, source.first_id + index),
-            "options": {
-                "legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": True},
-                "tooltip": {"mode": "multi", "sort": "none" if stacked else "desc"},
-            },
-            "description": description,
-            "title": source.prefix + title,
-            "type": "timeseries",
-            "targets": [{
-                "datasource": DATASOURCE, "editorMode": "code", "range": True, "refId": "A",
+        query = {
+            "kind": "DataQuery", "group": "prometheus", "version": "v0",
+            "datasource": {"name": "prometheus"},
+            "spec": {
+                "editorMode": "code", "range": True,
                 "expr": expression if errors else legend_expression(expression, source.instance, group=index in GROUP_PANELS),
                 "legendFormat": "{{" + source.instance + "}}" if errors else "{{series_legend}}",
-            }],
+            },
+        }
+        panel = {
+            "kind": "Panel",
+            "spec": {
+                "id": source.ids.get(index, source.first_id + index),
+                "title": source.prefix + title,
+                "description": f"{description} {THREAD_CATEGORIES}" if index == 0 else description,
+                "links": [],
+                "data": {"kind": "QueryGroup", "spec": {
+                    "queries": [{"kind": "PanelQuery", "spec": {"query": query, "refId": "A", "hidden": False}}],
+                    "transformations": [], "queryOptions": {},
+                }},
+                "vizConfig": {"kind": "VizConfig", "group": "timeseries", "version": "", "spec": {
+                    "options": {
+                        "legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": True},
+                        "tooltip": {"mode": "multi", "sort": "none" if stacked else "desc"},
+                    },
+                    "fieldConfig": {
+                        "defaults": {
+                            "color": {"mode": "palette-classic"},
+                            "custom": {
+                                "drawStyle": "line",
+                                "lineInterpolation": "smooth" if stacked and index < 12 else "linear",
+                                "lineWidth": 1, "fillOpacity": 45 if stacked else 10,
+                                "spanNulls": False, "insertNulls": False,
+                                "showPoints": "always" if index == 17 else "never",
+                                "pointSize": 3, "stacking": {"mode": "normal" if stacked else "none", "group": "A"},
+                            },
+                            "min": 0, "unit": unit,
+                        },
+                        "overrides": [] if errors else copy.deepcopy(overrides),
+                    },
+                }},
+            },
         }
         panels.append(panel)
     return panels
-
-
-def custom_variable(name: str, label: str, choices: tuple[tuple[str, str], ...], selected: str, description: str) -> dict:
-    options = [{"text": text, "value": value, "selected": value == selected} for text, value in choices]
-    return {
-        "name": name, "label": label, "description": description, "type": "custom",
-        "query": ",".join(f"{text} : {value}" for text, value in choices),
-        "options": options, "current": next(option for option in options if option["selected"]),
-        "multi": False, "includeAll": False, "hide": 0, "skipUrlSync": False,
-    }
 
 
 def instance_query(job: str, label: str) -> str:
     return f'group by ({label}) (present_over_time({COUNT}{{job="{job}"}}[$__range]))'
 
 
-def instance_variable(name: str, label: str, source: Source) -> dict:
-    query = f"query_result({instance_query(source.job, source.instance)})"
-    return {
-        "name": name, "label": label, "description": f"Select {label.lower()} for the Thread Stats panels.",
-        "type": "query", "datasource": DATASOURCE, "definition": query,
-        "query": {"query": query, "refId": "PrometheusVariableQueryEditor-VariableQuery"},
-        "regex": f'/{source.instance}="([^"]+)"/', "includeAll": True, "allValue": ".*",
-        "multi": True, "current": {"text": "All", "value": "$__all", "selected": True},
-        "options": [], "refresh": 2, "sort": 1, "hide": 0, "skipUrlSync": False,
-    }
+def _update_variable_query(variables: list[dict], name: str, expression: str) -> None:
+    variable = next(variable["spec"] for variable in variables if variable["spec"]["name"] == name)
+    variable["definition"] = f"query_result({expression})"
+    variable["query"]["spec"]["query"] = variable["definition"]
 
 
 def generate(dashboard: dict) -> dict:
     dashboard = copy.deepcopy(dashboard)
-    rows = dashboard["panels"]
-    warmup = next(panel for panel in rows if panel["id"] == 171)
-    warmup["panels"] = [panel for panel in warmup["panels"] if panel["id"] not in (180, 181, 182)]
-    warmup_stats = next((panel for panel in rows if panel["id"] == 260), None)
-    if warmup_stats is None:
-        y = warmup["gridPos"]["y"] + 1
-        for panel in rows:
-            if panel["gridPos"]["y"] >= y:
-                panel["gridPos"]["y"] += 1
-                for child in panel.get("panels", []):
-                    child["gridPos"]["y"] += 1
-        warmup_stats = {"collapsed": True, "gridPos": {"h": 1, "w": 24, "x": 0, "y": y},
-                        "id": 260, "title": SOURCES[2].title, "type": "row"}
-        rows.insert(rows.index(warmup) + 1, warmup_stats)
-
+    spec = dashboard["spec"]
+    tabs = {tab["spec"]["title"]: tab["spec"] for tab in spec["layout"]["spec"]["tabs"]}
+    application = tabs["Application"]
+    rows = {
+        row["spec"]["title"]: row["spec"]
+        for tab in tabs.values()
+        for row in tab["layout"]["spec"].get("rows", [])
+        if "title" in row["spec"]
+    }
+    elements = spec["elements"]
     for source in SOURCES:
-        row = next(panel for panel in rows if panel["id"] == source.row_id)
-        row["description"] = (
-            "JIT compiler and GC threads have separate categories. Other includes service executors "
-            "and remaining native JVM threads."
-        )
-        row["panels"] = make_panels(source, row["gridPos"]["y"])
+        row = rows[source.title]
+        layout = row["layout"]["spec"]
+        for item in layout["items"]:
+            elements.pop(item["spec"]["element"]["name"])
+        layout["items"] = []
+        for index, panel in enumerate(make_panels(source)):
+            name = f"panel-{panel['spec']['id']}"
+            elements[name] = panel
+            layout["items"].append(grid_item(
+                name, x=index % 2 * 12, y=index // 2 * 8, width=24 if index == 20 else 12, height=8,
+            ))
 
-    variables = dashboard["templating"]["list"]
-    pod = next(variable for variable in variables if variable["name"] == "pod")
     application_pods = (
         'group by (pod) (max_over_time(container_cpu_usage_seconds_total{namespace="ckc-perf", '
         'container="demo"}[$__range]))'
     )
-    pod["definition"] = f'query_result({application_pods} or {instance_query("ckc-demo", "pod")})'
-    pod["query"]["query"] = pod["definition"]
-    extra_variables = [
-        custom_variable("cpu_concentration_threshold", "CPU concentration threshold",
-                        (("50%", "0.5"), ("90%", "0.9"), ("99%", "0.99")), "0.9",
-                        "Share of interval CPU used to count contributing threads within a JVM."),
-        instance_variable("warmup_thread_stats_pod", "Warm-up Kafka pods", SOURCES[2]),
-        instance_variable("kafka_thread_stats_broker", "Kafka brokers", SOURCES[1]),
-        custom_variable("kafka_thread_stats_grouping", "Kafka broker grouping",
-                        (("Combined", "__name__"), ("By broker", "broker_id")), "__name__",
-                        "Choose combined metrics or retain the broker ID. CPU concentration is always per broker."),
-    ]
-    names = {variable["name"] for variable in extra_variables}
-    dashboard["templating"]["list"] = [variable for variable in variables if variable["name"] not in names] + extra_variables
+    _update_variable_query(application["variables"], "pod", f'{application_pods} or {instance_query("ckc-demo", "pod")}')
+    for source, variable_name in zip(SOURCES[1:], ("kafka_thread_stats_broker", "warmup_thread_stats_pod"), strict=True):
+        _update_variable_query(rows[source.title]["variables"], variable_name, instance_query(source.job, source.instance))
+    spec["elements"] = dict(sorted(elements.items()))
     return dashboard
 
 
@@ -277,4 +265,4 @@ if __name__ == "__main__":
     parser.add_argument("dashboard", type=Path)
     args = parser.parse_args()
     dashboard = generate(json.loads(args.dashboard.read_text()))
-    args.dashboard.write_text(json.dumps(dashboard, indent=2) + "\n")
+    args.dashboard.write_text(json.dumps(dashboard, indent=2, ensure_ascii=False) + "\n")

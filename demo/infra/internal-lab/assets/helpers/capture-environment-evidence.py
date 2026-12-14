@@ -377,7 +377,7 @@ def main() -> int:
             "docker": [
                 {"name": "Fluent Bit", "version": "4.2.3", "role": "audit transport"},
                 {"name": "Loki", "version": "3.3.2", "role": "log storage"},
-                {"name": "Grafana", "version": "11.6.0", "role": "visualization"},
+                {"name": "Grafana", "version": "13.4.0", "role": "visualization"},
                 {"name": "Kafka exporter", "version": "1.8.0", "role": "broker metrics"},
                 {"name": "process-exporter", "version": "0.8.7", "role": "host-process metrics"},
             ],

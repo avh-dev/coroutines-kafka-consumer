@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dashboard import (
+    LAYOUT_SECTIONS,
     _latest_kafka_mode,
     environment_dashboard_options,
     load_json,
@@ -24,10 +25,46 @@ from presentation import experiment_panel
 from thread_stats_dashboard import PANEL_SPECS, SOURCES, STACKED_PANELS, generate
 
 
+def dashboard_sections(layout):
+    """Visit section specifications in display order, including nested rows."""
+    key = LAYOUT_SECTIONS.get(layout["kind"])
+    if key:
+        for section in layout["spec"][key]:
+            spec = section["spec"]
+            yield section["kind"], spec
+            yield from dashboard_sections(spec["layout"])
+
+
+def layout_panels(resource):
+    """Read panel queries, visualization options, and grid positions by section."""
+    spec = resource["spec"]
+    for _, row in dashboard_sections(spec["layout"]):
+        if row["layout"]["kind"] != "GridLayout":
+            continue
+        panels = []
+        for item in row["layout"]["spec"]["items"]:
+            placement = item["spec"]
+            panel = spec["elements"][placement["element"]["name"]]["spec"]
+            viz = panel["vizConfig"]
+            targets = [
+                {**query["spec"]["query"]["spec"], "refId": query["spec"]["refId"]}
+                for query in panel["data"]["spec"]["queries"]
+            ]
+            panels.append({
+                **panel, **viz["spec"], "type": viz["group"], "targets": targets,
+                "gridPos": {"x": placement["x"], "y": placement["y"], "w": placement["width"], "h": placement["height"]},
+            })
+        yield {"title": row.get("title", ""), "type": "row", "panels": panels}
+
+
+def read_dashboard(path):
+    return {"panels": list(layout_panels(load_json(path)))}
+
+
 class DashboardTest(unittest.TestCase):
     def test_dashboard_contains_network_panels(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         rows = {panel.get("title"): panel for panel in dashboard["panels"]}
         consumer = rows["Consumer Network"]
         producer = rows["Producer Network"]
@@ -71,8 +108,8 @@ class DashboardTest(unittest.TestCase):
 
     def test_total_message_throughput_always_overlays_application_pods(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
-        panel = next(panel for panel in dashboard["panels"] if panel.get("title") == "Total Message Throughput")
+        dashboard = read_dashboard(dashboard_path)
+        panel = dashboard["panels"][0]["panels"][0]
 
         targets = {target["refId"]: target for target in panel["targets"]}
         self.assertIn("demo_ckc_record_process_duration_seconds_count", targets["A"]["expr"])
@@ -102,7 +139,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_dashboard_contains_native_parallel_consumer_metrics(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         rows = [panel for panel in dashboard["panels"] if panel.get("title") == "Confluent Parallel Consumer"]
 
         self.assertEqual(1, len(rows))
@@ -116,30 +153,28 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(any("pc_inflight_records" in expression for expression in expressions))
         self.assertTrue(any("pc_offsets_encoding_usage_total" in expression for expression in expressions))
 
-    def test_overview_and_collapsed_row_positions(self) -> None:
+    def test_overview_panels_are_directly_in_the_tab(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         panels = dashboard["panels"]
         by_title = {panel["title"]: panel for panel in panels}
         self.assertNotIn("Profile Timeline", by_title)
         self.assertNotIn("Kafka Consumer Client Runtime", by_title)
-        self.assertEqual(["Run Overview", "Total Message Throughput", "End-to-End Latency P99"],
-                         [panel["title"] for panel in panels[:3]])
-        latency_targets = panels[2]["targets"]
+        self.assertEqual("Overview", panels[0]["title"])
+        self.assertEqual(["Total Message Throughput", "End-to-End Latency P99"],
+                         [panel["title"] for panel in panels[0]["panels"]])
+        latency_targets = panels[0]["panels"][1]["targets"]
         self.assertEqual(3, len(latency_targets))
         for target, topic in zip(latency_targets, ("order", "batch", "cauldron"), strict=True):
             self.assertIn(f'consumer_id=~"{topic}[-_]events"', target["expr"])
             self.assertIn("histogram_quantile(0.99, sum by (le)", target["expr"])
             self.assertNotIn("pod", target["expr"])
-        rows = [panel for panel in panels if panel["type"] == "row"]
-        row_positions = [row["gridPos"]["y"] for row in rows]
-        self.assertEqual(sorted(set(row_positions)), row_positions)
-        for row in rows[1:]:
-            self.assertEqual(row["gridPos"]["y"] + 1, min(p["gridPos"]["y"] for p in row["panels"]))
+        for row in panels:
+            self.assertEqual(0, min(p["gridPos"]["y"] for p in row["panels"]))
 
     def test_cauldron_metrics_combine_warmup_and_main_topics(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         row = next(panel for panel in dashboard["panels"] if panel["title"] == "Cauldron Events")
         for panel in row["panels"]:
             for target in panel["targets"]:
@@ -149,7 +184,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_dashboard_keeps_record_drops_out_of_ckc_runtime(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         rows = {panel.get("title"): panel for panel in dashboard["panels"]}
 
         cauldron_panels = rows["Cauldron Events"]["panels"]
@@ -170,7 +205,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_consumer_panels_explain_metrics_and_duration_filter(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         documented_rows = {
             "Order Events",
             "Batch Events",
@@ -189,23 +224,21 @@ class DashboardTest(unittest.TestCase):
             panel
             for row in dashboard["panels"]
             for panel in row.get("panels", [])
-            if "Processing Duration" in panel.get("title", "")
-            or "End-to-End Latency" in panel.get("title", "")
+            if ("Processing Duration" in panel["title"] or "End-to-End Latency" in panel["title"])
+            and row["title"] != "Overview"
         ]
         self.assertEqual(6, len(duration_panels))
         self.assertTrue(all("Duration statistic" in panel["description"] for panel in duration_panels))
 
-        duration_filter = next(
-            variable
-            for variable in dashboard["templating"]["list"]
-            if variable.get("name") == "duration_percentile"
-        )
+        spec = load_json(dashboard_path)["spec"]
+        events = next(row for _, row in dashboard_sections(spec["layout"]) if row.get("title") == "Topic Processing")
+        duration_filter = events["variables"][0]["spec"]
         self.assertEqual("Duration statistic", duration_filter["label"])
         self.assertIn("p99", duration_filter["description"])
 
     def test_all_metric_panels_have_usage_descriptions(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
 
         def metric_panels(items: list[dict]) -> list[dict]:
             return [
@@ -220,21 +253,46 @@ class DashboardTest(unittest.TestCase):
 
     def test_dashboard_controls_are_scoped_and_explained(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
-        variables = dashboard["templating"]["list"]
+        dashboard = read_dashboard(dashboard_path)
+        spec = load_json(dashboard_path)["spec"]
+        self.assertEqual([], spec["variables"])
+        tabs = spec["layout"]["spec"]["tabs"]
+        self.assertEqual(["Overview", "Application", "Infrastructure"], [tab["spec"]["title"] for tab in tabs])
+        sections = {section["title"]: section for _, section in dashboard_sections(spec["layout"])}
+        expected_controls = {
+            "Application": ["pod", "pod_grouping"],
+            "Topic Processing": ["duration_percentile"],
+            "Order Events": ["event_type_grouping"],
+            "Batch Events": ["event_type_grouping"],
+            "HTTP Downstream Calls": ["duration_percentile"],
+            "Redis Calls": ["duration_percentile"],
+            "Thread Stats": ["cpu_concentration_threshold"],
+            "Warmup Kafka Thread Stats": ["warmup_thread_stats_pod", "pod_grouping", "cpu_concentration_threshold"],
+            "Kubernetes Nodes": ["node"],
+            "Host Services: Kafka Thread Stats": [
+                "kafka_thread_stats_broker", "kafka_thread_stats_grouping", "cpu_concentration_threshold",
+            ],
+        }
+        self.assertEqual(expected_controls, {
+            title: [variable["spec"]["name"] for variable in section["variables"]]
+            for title, section in sections.items() if section.get("variables")
+        })
 
-        self.assertEqual(
-            ["pod", "pod_grouping", "duration_percentile", "event_type_grouping",
-             "cpu_concentration_threshold", "warmup_thread_stats_pod",
-             "kafka_thread_stats_broker", "kafka_thread_stats_grouping"],
-            [variable["name"] for variable in variables],
-        )
-        self.assertEqual(
-            ["Application pods", "Pod grouping", "Duration statistic", "Event types",
-             "CPU concentration threshold", "Warm-up Kafka pods", "Kafka brokers", "Kafka broker grouping"],
-            [variable["label"] for variable in variables],
-        )
-        self.assertTrue(all(variable.get("description") for variable in variables))
+        def assert_scope(layout, available):
+            key = LAYOUT_SECTIONS.get(layout["kind"])
+            if key:
+                for section in layout["spec"][key]:
+                    entry = section["spec"]
+                    variables = [variable["spec"] for variable in entry.get("variables", [])]
+                    self.assertTrue(all(v["label"] and v["description"] for v in variables))
+                    assert_scope(entry["layout"], available | {v["name"] for v in variables})
+                return
+            for item in layout["spec"]["items"]:
+                element = spec["elements"][item["spec"]["element"]["name"]]
+                names = set(re.findall(r"\$\{?([a-zA-Z]\w*)", json.dumps(element)))
+                self.assertLessEqual(names, available, element["spec"]["title"])
+
+        assert_scope(spec["layout"], set())
 
         def targets_with_pod_legend(panels: list[dict]) -> list[dict]:
             targets: list[dict] = []
@@ -258,7 +316,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_application_resources_show_total_and_average_per_pod(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         row = next(panel for panel in dashboard["panels"] if panel.get("title") == "Application Resources")
         panels = {panel["title"]: panel for panel in row["panels"]}
 
@@ -305,36 +363,54 @@ class DashboardTest(unittest.TestCase):
 
     def test_internal_lab_dashboard_contains_node_and_per_core_utilization(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         row = next(panel for panel in dashboard["panels"] if panel.get("title") == "Kubernetes Nodes")
         panels = {panel["title"]: panel for panel in row["panels"]}
 
         cpu = panels["Node CPU Utilization"]
         self.assertIn(
-            'container_cpu_usage_seconds_total{job="kubernetes-cadvisor", id="/", cpu="total"}',
+            'container_cpu_usage_seconds_total{job="kubernetes-cadvisor", id="/", cpu="total", node=~"$node"}',
             cpu["targets"][0]["expr"],
         )
-        self.assertIn('machine_cpu_cores{job="kubernetes-cadvisor"}', cpu["targets"][0]["expr"])
+        self.assertIn('machine_cpu_cores{job="kubernetes-cadvisor", node=~"$node"}', cpu["targets"][0]["expr"])
         self.assertIn('/ on (node) machine_cpu_cores', cpu["targets"][0]["expr"])
         memory = panels["Node Memory Utilization"]
-        self.assertIn('container_memory_working_set_bytes{job="kubernetes-cadvisor", id="/"}', memory["targets"][0]["expr"])
-        self.assertIn('machine_memory_bytes{job="kubernetes-cadvisor"}', memory["targets"][0]["expr"])
+        self.assertIn('container_memory_working_set_bytes{job="kubernetes-cadvisor", id="/", node=~"$node"}', memory["targets"][0]["expr"])
+        self.assertIn('machine_memory_bytes{job="kubernetes-cadvisor", node=~"$node"}', memory["targets"][0]["expr"])
 
         per_core = panels["Node CPU Utilization by Core"]
-        self.assertIn('node_cpu_seconds_total{job="ckc-node-exporter", mode="idle"}', per_core["targets"][0]["expr"])
+        self.assertIn('node_cpu_seconds_total{job="ckc-node-exporter", mode="idle", node=~"$node"}', per_core["targets"][0]["expr"])
         self.assertEqual("{{node}} cpu{{cpu}}", per_core["targets"][0]["legendFormat"])
         softirq = panels["Node SoftIRQ CPU by Core"]
         self.assertIn('mode="softirq"', softirq["targets"][0]["expr"])
         softnet_expressions = " ".join(target["expr"] for target in panels["Node Softnet Pressure by Core"]["targets"])
         self.assertIn("node_softnet_dropped_total", softnet_expressions)
         self.assertIn("node_softnet_times_squeezed_total", softnet_expressions)
+        for panel in panels.values():
+            for target in panel["targets"]:
+                selectors = re.findall(r'\{[^}]+}', target["expr"])
+                self.assertTrue(selectors, panel["title"])
+                self.assertTrue(all('node=~"$node"' in selector for selector in selectors), panel["title"])
+
+        sections = dashboard_sections(load_json(dashboard_path)["spec"]["layout"])
+        node_row = next(section for _, section in sections if section["title"] == "Kubernetes Nodes")
+        node, = node_row["variables"]
+        variable = node["spec"]
+        self.assertTrue(variable["multi"])
+        self.assertTrue(variable["includeAll"])
+        self.assertEqual("$__all", variable["current"]["value"])
+        self.assertEqual("onTimeRangeChanged", variable["refresh"])
+        query = variable["query"]["spec"]["query"]
+        self.assertIn('present_over_time(machine_cpu_cores{job="kubernetes-cadvisor"', query)
+        self.assertIn('present_over_time(node_cpu_seconds_total{job="ckc-node-exporter"', query)
+        self.assertEqual(2, query.count("[$__range]"))
 
         options = environment_dashboard_options("aws", "msk")
         self.assertIn("Kubernetes Nodes", options["excluded_row_titles"])
 
     def test_application_replica_count_tolerates_short_cadvisor_scrape_gaps(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         row = next(panel for panel in dashboard["panels"] if panel.get("title") == "Application Resources")
         panel = next(
             panel for panel in row["panels"]
@@ -347,7 +423,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_aws_dependency_capacity_panels_cover_msk_and_elasticache(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         row = next(panel for panel in dashboard["panels"] if panel.get("title") == "AWS Managed Dependencies")
         panels = {panel["title"]: panel for panel in row["panels"]}
 
@@ -394,7 +470,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_redis_panels_do_not_depend_on_event_type_control(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         row = next(panel for panel in dashboard["panels"] if panel.get("title") == "Redis Calls")
         panels = {panel["title"]: panel for panel in row["panels"]}
 
@@ -409,7 +485,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_workload_resource_panels_separate_application_load_and_stubs(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         row = next(panel for panel in dashboard["panels"] if panel.get("title") == "Application Resources")
         panels = {panel["title"]: panel for panel in row["panels"]}
 
@@ -425,7 +501,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_dashboard_smooths_cadvisor_rates_before_aggregation(self) -> None:
         source = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(source.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(source)
         panels = {panel["title"]: panel for row in dashboard["panels"] for panel in row.get("panels", [])}
         smoothed_rate = re.compile(
             r"avg_over_time\(\(irate\((?P<counter>container_\w+_total\{[^}]+\})\[1m\]\)"
@@ -457,7 +533,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_dashboard_aggregates_offset_trackers_and_exposes_commit_metadata(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         runtime = next(panel for panel in dashboard["panels"] if panel.get("title") == "CKC Runtime")
         panels = {panel["title"]: panel for panel in runtime["panels"]}
 
@@ -500,7 +576,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_dashboard_panel_ids_are_unique(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         panel_ids: list[int] = []
 
         def collect(items: list[dict]) -> None:
@@ -514,7 +590,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_metric_panels_keep_half_width_when_the_other_half_is_empty(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
 
         def collect(items: list[dict]) -> list[dict]:
             return [
@@ -531,7 +607,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_parallel_consumer_state_and_partition_progress_are_readable(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         row = next(panel for panel in dashboard["panels"] if panel.get("title") == "Confluent Parallel Consumer")
         panels = {panel["title"]: panel for panel in row["panels"]}
 
@@ -549,7 +625,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_application_context_switch_panel_uses_thread_stats_and_pod_filter(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         panels: list[dict] = []
 
         def collect(items: list[dict]) -> None:
@@ -571,7 +647,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_thread_stats_category_panels_use_explicit_category_labels(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         panels: list[dict] = []
 
         def collect(items: list[dict]) -> None:
@@ -602,16 +678,17 @@ class DashboardTest(unittest.TestCase):
 
     def test_thread_stats_row_explains_jit_and_other_categories(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
-        row = next(panel for panel in dashboard["panels"] if panel.get("id") == 94)
+        dashboard = read_dashboard(dashboard_path)
+        row = next(panel for panel in dashboard["panels"] if panel["title"] == "Thread Stats")
+        panel = row["panels"][0]
 
-        self.assertIn("JIT compiler and GC threads have separate categories", row["description"])
-        self.assertIn("Other includes service executors", row["description"])
-        self.assertIn("remaining native JVM threads", row["description"])
+        self.assertIn("JIT compiler and GC threads have separate categories", panel["description"])
+        self.assertIn("Other includes service executors", panel["description"])
+        self.assertIn("remaining native JVM threads", panel["description"])
 
     def test_thread_stats_context_switch_panels_are_split_smooth_and_stacked(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         panels: dict[int, dict] = {}
 
         def collect(items: list[dict]) -> None:
@@ -641,7 +718,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_thread_stats_detail_panels_preserve_category_and_group(self) -> None:
         dashboard_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
-        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        dashboard = read_dashboard(dashboard_path)
         targets: list[dict] = []
 
         def collect(items: list[dict]) -> None:
@@ -669,14 +746,15 @@ class DashboardTest(unittest.TestCase):
         source_path = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
         dashboard = load_json(source_path)
         self.assertEqual(dashboard, generate(dashboard))
-        all_panels = [child for panel in dashboard["panels"] for child in (panel, *panel.get("panels", []))]
+        rows = {row["title"]: row["panels"] for row in layout_panels(dashboard)}
+        all_panels = [panel for panels in rows.values() for panel in panels]
         self.assertEqual(len(all_panels), len({panel["id"] for panel in all_panels}))
         self.assertEqual(len(all_panels), len({panel["title"] for panel in all_panels}))
         for source in SOURCES:
-            row = next(panel for panel in dashboard["panels"] if panel["id"] == source.row_id)
-            self.assertEqual(21, len(row["panels"]))
+            panels = rows[source.title]
+            self.assertEqual(21, len(panels))
             occupied = set()
-            for index, (panel, (title, unit, _)) in enumerate(zip(row["panels"], PANEL_SPECS, strict=True)):
+            for index, (panel, (title, unit, _)) in enumerate(zip(panels, PANEL_SPECS, strict=True)):
                 self.assertEqual(source.prefix + title, panel["title"])
                 defaults = panel["fieldConfig"]["defaults"]
                 self.assertEqual(unit, defaults["unit"])
@@ -701,7 +779,7 @@ class DashboardTest(unittest.TestCase):
                 if 16 <= index <= 19:
                     self.assertIn(f'state="{("runnable", "blocked", "waiting", "timed_waiting")[index - 16]}"', expression)
                 if index != 20:
-                    self.assertEqual(row["panels"][0]["fieldConfig"]["overrides"], panel["fieldConfig"]["overrides"])
+                    self.assertEqual(panels[0]["fieldConfig"]["overrides"], panel["fieldConfig"]["overrides"])
                 grid = panel["gridPos"]
                 cells = {(x, y) for x in range(grid["x"], grid["x"] + grid["w"])
                          for y in range(grid["y"], grid["y"] + grid["h"])}
@@ -714,21 +792,23 @@ class DashboardTest(unittest.TestCase):
             once = load_json(target)
             materialize_environment_dashboard(target, target, environment="aws", kafka_mode="msk")
             self.assertEqual(once, load_json(target))
-            self.assertFalse(any(panel["id"] == 95 for panel in once["panels"]))
-            self.assertTrue({94, 260} <= {panel["id"] for panel in once["panels"]})
-            variables = {variable["name"]: variable for variable in once["templating"]["list"]}
-            self.assertNotIn("kafka_thread_stats_broker", variables)
-            self.assertIn('namespace="ckc-app"', variables["pod"]["definition"])
-            threshold = variables["cpu_concentration_threshold"]
-            self.assertEqual("0.9", threshold["current"]["value"])
-            self.assertEqual({"0.5", "0.9", "0.99"}, {choice["value"] for choice in threshold["options"]})
+            aws_rows = {row["title"]: row["panels"] for row in layout_panels(once)}
+            self.assertNotIn("Host Services: Kafka Thread Stats", aws_rows)
+            self.assertTrue({"Thread Stats", "Warmup Kafka Thread Stats"} <= aws_rows.keys())
+            sections = {section["title"]: section for _, section in dashboard_sections(once["spec"]["layout"])}
+            pod = sections["Application"]["variables"][0]["spec"]
+            self.assertIn('namespace="ckc-app"', pod["definition"])
+            for title in ("Thread Stats", "Warmup Kafka Thread Stats"):
+                threshold = next(v["spec"] for v in sections[title]["variables"]
+                                 if v["spec"]["name"] == "cpu_concentration_threshold")
+                self.assertEqual("0.9", threshold["current"]["value"])
+                self.assertEqual({"0.5", "0.9", "0.99"}, {option["value"] for option in threshold["options"]})
             alloy = (source_path.parents[3] / "aws/runner-assets/bin/create-lab.sh").read_text()
-            aws_rows = {row["id"]: row for row in once["panels"]}
-            for row_id, scrape_job in ((94, "ckc_demo"), (260, "warmup_kafka_thread_stats")):
+            for title, scrape_job in (("Thread Stats", "ckc_demo"), ("Warmup Kafka Thread Stats", "warmup_kafka_thread_stats")):
                 scrape = re.search(rf'prometheus\.scrape "{scrape_job}" \{{([^}}]+)}}', alloy)
                 interval = re.search(r'scrape_interval\s*=\s*"([^"]+)"', scrape[1])[1]
                 self.assertEqual("15s", interval)
-                panels = aws_rows[row_id]["panels"]
+                panels = aws_rows[title]
                 for index in (14, 15):
                     expression = panels[index]["targets"][0]["expr"]
                     self.assertRegex(
@@ -819,7 +899,7 @@ class DashboardTest(unittest.TestCase):
                 restored = root / f"{environment}-{kafka_mode}-restore.json"
                 patch_dashboard(source, restored, title="Experiment", panel_html="", start=None, end=None, **options)
                 for path in (target, restored):
-                    dashboard = json.loads(path.read_text(encoding="utf-8"))
+                    dashboard = read_dashboard(path)
                     rows = {panel["title"]: panel for panel in dashboard["panels"]}
                     panels = {panel["title"]: panel for panel in rows["Application Resources"]["panels"]}
                     query = panels["Application CPU"]["targets"][0]["expr"]
@@ -851,9 +931,9 @@ class DashboardTest(unittest.TestCase):
             materialize_environment_dashboard(source, result / "live.json", environment="aws", kafka_mode="msk")
             (result / "config").mkdir()
             (result / "config/ckc-overview.json").write_bytes(source.read_bytes())
-            saved = load_json(result / "live.json")
+            saved = read_dashboard(result / "live.json")
             prepare(result, repo_root, "aws")
-            dashboard = load_json(result / "config/ckc-experiment.json")
+            dashboard = read_dashboard(result / "config/ckc-experiment.json")
             archived = {panel["title"]: panel for panel in saved["panels"]}
             restored = {panel["title"]: panel for panel in dashboard["panels"]}
             self.assertIn("AWS Managed Dependencies", restored)

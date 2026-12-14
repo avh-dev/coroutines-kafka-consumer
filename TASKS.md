@@ -645,6 +645,7 @@
 | [INFRA-426](#infra-426) | Add a full-CPU KEDA control and measure the end of the load plateau. | DONE |
 | [INFRA-427](#infra-427) | Remove warm-up suffixes from results timeline target headings. | DONE |
 | [INFRA-428](#infra-428) | Rename the local Thread Stats autoscaling experiment to reflect its 8,000 TPS peak. | DONE |
+| [INFRA-429](#infra-429) | Upgrade Grafana and scope dashboard filters to sections. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8088,3 +8089,16 @@ _Date: 2026-12-13_
 Use `ckc-thread-stats-autoscaling-8k-local` as the experiment name and YAML filename to match the configured 8,000 TPS peak.
 Point the deployment-plan test at the renamed experiment.
 Passed 100 shared orchestration tests and an internal-lab launch dry run with the new name.
+
+<a id="infra-429"></a>
+### INFRA-429 - Upgrade Grafana and scope dashboard filters to sections
+
+_Date: 2026-12-14_
+
+Upgrade Grafana to 13.4.0 in internal-lab, AWS, local development, and evidence restore.
+Use one shared V2 dashboard with Overview, Application, and Infrastructure tabs and section-scoped controls.
+Place summary panels directly in Overview. Restored experiments show their metadata panel above the summary charts.
+Name the event-metrics section Topic Processing and add a time-aware, multi-select node filter to Kubernetes Nodes.
+Retain Classic bundle support. Verify filter isolation, log links, and annotations with a copy of experiment `20261213T205205Z`.
+Upgrade only Grafana on optilab, preserving its database, and verify Kafka exporter metrics and the workload log labels.
+Passed 61 evidence bundle, 108 AWS, and 302 internal-lab tests. A new smoke run is pending.
