@@ -1576,10 +1576,10 @@ class ExperimentReportTest(unittest.TestCase):
             peer.configuration["hpa"]["scaleDownStabilizationWindowSeconds"] = 60
             comparison.targets.append(peer)
             comparison_text = render_markdown(comparison)
-            summary_row = next(line for line in comparison_text.splitlines() if ">Autoscaling configuration<" in line)
-            self.assertIn("Signal: Kubernetes CPU<br>Scale-down stabilization: 120s", summary_row)
-            self.assertIn("Signal: Kubernetes CPU<br>Scale-down stabilization: 60s", summary_row)
-            self.assertNotIn("Kubernetes default", summary_row)
+            stabilization_row = next(line for line in comparison_text.splitlines()
+                                     if ">Scale-down stabilization<" in line)
+            self.assertIn("<td>120s</td><td>60s</td>", stabilization_row)
+            self.assertIn('<td colspan="2">Kubernetes default</td>', comparison_text)
 
             for target in comparison.targets:
                 target.configuration["hpa"]["enabled"] = False
@@ -2004,14 +2004,22 @@ class ExperimentReportTest(unittest.TestCase):
         other_query = 'sum(fixture_records_total{job="records"})'
         hpa = {
             "kind": "HorizontalPodAutoscaler",
-            "spec": {"scaleTargetRef": {"name": "ckc-demo"}, "metrics": [{
-                "type": "Resource",
-                "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 81}},
+            "spec": {"scaleTargetRef": {"name": "ckc-demo"}, "minReplicas": 1, "maxReplicas": 12,
+                     "behavior": {"scaleDown": {"stabilizationWindowSeconds": 120}}, "metrics": [{
+                "type": "ContainerResource",
+                "containerResource": {"name": "cpu", "container": "demo",
+                                      "target": {"type": "Utilization", "averageUtilization": 81}},
             }]},
         }
         scaled = {
             "kind": "ScaledObject",
-            "spec": {"scaleTargetRef": {"name": "ckc-demo"}, "pollingInterval": 17, "triggers": [
+            "spec": {"scaleTargetRef": {"name": "ckc-demo"}, "pollingInterval": 17,
+                     "advanced": {"horizontalPodAutoscalerConfig": {"behavior": {
+                         "scaleUp": {"policies": [{"type": "Pods", "value": 2, "periodSeconds": 60}],
+                                     "tolerance": "0.1"},
+                         "scaleDown": {"policies": [{"type": "Pods", "value": 1, "periodSeconds": 60}],
+                                       "stabilizationWindowSeconds": 120},
+                     }}}, "triggers": [
                 {"type": "cpu", "metricType": "Utilization", "metadata": {"value": "77"}},
                 {"type": "prometheus", "name": "total-effective-cpu", "metricType": "AverageValue",
                  "metadata": {"query": query, "threshold": "0.3", "activationThreshold": "0",
@@ -2055,23 +2063,33 @@ class ExperimentReportTest(unittest.TestCase):
         keda_target.configuration["resources"] = {"requests": {"cpu": "500m"}}
         keda_target.configuration["hpa"] = {
             "enabled": True,
-            "hot_pod_cpu": {"strategy": "replica_demand", "source": "thread_stats_excluding_jit",
+            "scaling_policy": "kubernetes_default",
+            "hot_pod_cpu": {"strategy": "replica_demand", "source": "container_cpu",
                             "averaging_window": "60s"},
         }
         hpa_target = report_hpa.targets[0]
         hpa_target.name = "HPA"
         hpa_target.configuration["dispatcher_threads"] = 1
-        hpa_target.configuration["hpa"] = {"enabled": True, "targetCPUUtilizationPercentage": 75}
+        hpa_target.configuration["hpa"] = {
+            "enabled": True, "targetCPUUtilizationPercentage": 75, "maxReplicas": 4,
+            "scaleDownStabilizationWindowSeconds": 60,
+        }
         restored.targets.insert(0, hpa_target)
         restored.environment["environment"] = "internal-lab"
         markdown = render_markdown(restored)
-        summary_row = next(line for line in markdown.splitlines() if ">Autoscaling configuration<" in line)
-        self.assertIn("Target CPU: 81% of request", summary_row)
-        self.assertIn("Target CPU: 77% of request", summary_row)
-        self.assertIn("Prometheus target CPU: 60% of request", summary_row)
-        self.assertIn("Target lag: 300 messages", summary_row)
-        self.assertNotIn("Target CPU: 75% of request", summary_row)
-        self.assertNotIn("Target CPU: 70% of request", summary_row)
+        for label, expected in {
+            "Target CPU": "<td>81% of request</td><td>77% of request</td>",
+            "CPU signal": "<td>Kubernetes container CPU</td><td>Kubernetes CPU + Thread Stats CPU, excluding JIT</td>",
+            "Prometheus target CPU": "<td>—</td><td>60% of request</td>",
+            "Target lag": "<td>—</td><td>300 messages</td>",
+            "Scale-up policy": "<td>Kubernetes default</td><td>2 pods / 60s</td>",
+            "Scale-down policy": "<td>Kubernetes default</td><td>1 pod / 60s</td>",
+            "Scale-down stabilization": '<td colspan="2">120s</td>',
+        }.items():
+            summary_row = next(line for line in markdown.splitlines() if f">{label}<" in line)
+            self.assertIn(expected, summary_row)
+        pods = next(line for line in markdown.splitlines() if ">Pods<" in line)
+        self.assertIn("<td>1–12</td>", pods)
         execution_row = next(line for line in markdown.splitlines() if ">Consumer execution model<" in line)
         self.assertIn("Coroutine dispatcher — 1 fixed platform thread</td>", execution_row)
         self.assertIn("Coroutine dispatcher — 2 fixed platform threads</td>", execution_row)
@@ -2079,8 +2097,10 @@ class ExperimentReportTest(unittest.TestCase):
         hpa_details, keda_details = details.split("<strong>KEDA</strong>", 1)
         for label in (
             "Autoscaler: Kubernetes HPA", "HPA configuration: Direct",
-            "Metric source type: Resource<br>Metrics API: metrics.k8s.io<br>Metric provider: Metrics Server",
-            "Resource: cpu", "Metric target type: Utilization", "Target CPU: 81% of request",
+            "Metric source type: ContainerResource<br>Metrics API: metrics.k8s.io<br>Metric provider: Metrics Server",
+            "Source: Kubernetes Resource Metrics API", "Resource: cpu<br>Container: demo",
+            "Metric target type: Utilization", "Target utilization: 81% of request",
+            "Scale-up policy: Kubernetes default", "Scale-down policy: Kubernetes default",
         ):
             self.assertIn(label, hpa_details)
         self.assertNotIn("promql", hpa_details)
@@ -2091,6 +2111,8 @@ class ExperimentReportTest(unittest.TestCase):
         for label in (
             "Autoscaler: Kubernetes HPA", "HPA configuration: KEDA ScaledObject",
             "Target CPU: 77% of request", "Target lag: 300 messages",
+            "Signal: Kubernetes CPU + Thread Stats CPU, excluding JIT",
+            "Scale-up policy: 2 pods / 60s", "Scale-down policy: 1 pod / 60s", "Scale-up tolerance: 10%",
             "Prometheus target CPU: 60% of request",
             "Resource: cpu<br>Metric target type: Utilization",
             "Trigger name: total-effective-cpu<br>Metric target type: AverageValue",
@@ -2123,10 +2145,26 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("Scrape interval: 11s (records)", old_markdown)
         self.assertIn(f"```promql\n{query}\n```", old_markdown)
 
+        standard = deepcopy(restored)
+        standard.targets[1].autoscaling_evidence["ckc-demo"]["behavior"] = {"scaleDown": {
+            "stabilizationWindowSeconds": 120,
+        }}
+        third = deepcopy(standard.targets[1])
+        third.name = "KEDA.no-jit"
+        standard.targets.append(third)
+        standard_markdown = render_markdown(standard)
+        for label in ("Scale-up policy", "Scale-down policy"):
+            self.assertIn(f'>{label}</th><td colspan="3">Kubernetes default</td>', standard_markdown)
+        self.assertIn('>Scale-down stabilization</th><td colspan="3">120s</td>', standard_markdown)
+        self.assertNotIn("2 pods / 60s", standard_markdown)
+        self.assertNotIn("1 pod / 60s", standard_markdown)
+
         legacy = restored.to_dict()
         del legacy["targets"][1]["autoscaling_evidence"]
         legacy_report = ExperimentReport.from_dict(legacy)
-        self.assertEqual(1, render_markdown(legacy_report).count("Query unavailable"))
+        legacy_markdown = render_markdown(legacy_report)
+        self.assertEqual(1, legacy_markdown.count("Query unavailable"))
+        self.assertIn("Signal: Kubernetes CPU + Container CPU", legacy_markdown)
         legacy_report.targets[1].configuration.update(
             deployment_mode="per_topic", workloads={"order": {"hpa": {"enabled": True, "kafka_lag": {"lag_threshold": 1000}}}},
         )

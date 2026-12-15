@@ -1061,7 +1061,6 @@ class DeploymentPlanTest(unittest.TestCase):
                             "observation_window": "1m",
                             "query_step": "15s",
                             "aggregation": "average",
-                            "scale_up": {"max_pods": 2, "period_seconds": 60},
                         },
                     },
                 },
@@ -1101,6 +1100,79 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual({"type": "Pods", "value": 2, "periodSeconds": 60}, behavior["scaleUp"]["policies"][0])
         self.assertEqual("0", behavior["scaleUp"]["tolerance"])
         self.assertEqual(300, behavior["scaleDown"]["stabilizationWindowSeconds"])
+
+    def test_linear_thread_stats_targets_use_kubernetes_scaling_policies(self) -> None:
+        source = REPO_ROOT / "demo/infra/experiments/ckc-thread-stats-autoscaling-8k-keda-rate-60s-linear-local.yaml"
+        resolved = resolve_experiment_definition(source, environment="internal-lab")
+        targets = materialize_experiment(resolved, output_dir=Path(self.temp.name), repo_dir=REPO_ROOT)
+        self.assertEqual(["HPA", "KEDA.full-cpu", "KEDA.no-jit"], [item.target.name for item in targets])
+        metrics_url = "http://ckc-prometheus.ckc-perf.svc.cluster.local:9090"
+        expected_behavior = {"scaleDown": {"stabilizationWindowSeconds": 120}}
+        expected_queries = {
+            "KEDA.full-cpu": (
+                'avg_over_time((sum(sum by (pod) (rate(container_cpu_usage_seconds_total'
+                '{namespace="ckc-perf", container="demo", pod=~"ckc-demo-.+"}[60s]))))[1m:15s])'
+            ),
+            "KEDA.no-jit": (
+                'avg_over_time((sum (rate(thread_stats_cpu_seconds_total'
+                '{namespace="ckc-perf", pod=~"ckc-demo-.+", group!="native-jit"}[60s])))[1m:15s])'
+            ),
+        }
+        for item, snapshot in zip(targets, resolved.snapshot["targets"]):
+            name = item.target.name
+            with self.subTest(target=name):
+                plan = yaml.safe_load(item.deployment_plan_path.read_text())
+                app = plan["application"]
+                self.assertEqual(snapshot["application"]["hpa"], app["configuration"]["hpa"])
+                for effective_hpa in (app["generated_values"]["hpa"], app["planner"]["application"]["hpa"]):
+                    self.assertEqual("kubernetes_default", effective_hpa["scalingPolicy"])
+                    self.assertEqual(75, effective_hpa["targetCPUUtilizationPercentage"])
+                    self.assertEqual(120, effective_hpa["scaleDownStabilizationWindowSeconds"])
+
+                bindings = DeploymentBindings(
+                    run_id="linear-thread-stats", application_image="demo:latest", stubs_image="stubs:latest",
+                    load_test_image="load:latest", kafka_bootstrap="kafka:9092", redis_host="redis", audit_host="audit",
+                    application_namespace="ckc-perf", autoscaling_metrics_url=metrics_url if name != "HPA" else None,
+                )
+                manifests = render_project_manifests(plan, bindings)
+                deployment = next(doc for doc in manifests if doc["kind"] == "Deployment"
+                                  and doc["metadata"]["name"] == "ckc-demo")
+                self.assertEqual(1, deployment["spec"]["replicas"])
+                demo = next(container for container in deployment["spec"]["template"]["spec"]["containers"]
+                            if container["name"] == "demo")
+                self.assertEqual("400m", demo["resources"]["requests"]["cpu"])
+                (scaler,) = [doc for doc in manifests if doc["kind"] in {"HorizontalPodAutoscaler", "ScaledObject"}]
+                spec = scaler["spec"]
+                if name == "HPA":
+                    self.assertEqual("HorizontalPodAutoscaler", scaler["kind"])
+                    self.assertEqual((1, 12), (spec["minReplicas"], spec["maxReplicas"]))
+                    self.assertEqual(expected_behavior, spec["behavior"])
+                    metric = {"type": "ContainerResource", "container": "demo"}
+                    self.assertEqual(metric, app["generated_values"]["hpa"]["cpuMetric"])
+                    self.assertEqual(metric, app["planner"]["application"]["hpa"]["cpuMetric"])
+                    self.assertEqual([{"type": "ContainerResource", "containerResource": {
+                        "name": "cpu", "container": "demo",
+                        "target": {"type": "Utilization", "averageUtilization": 75},
+                    }}], spec["metrics"])
+
+                    app["configuration"]["hpa"]["cpu_metric"] = {"type": "ContainerResource"}
+                    with self.assertRaisesRegex(ValueError, "requires a container name"):
+                        render_project_manifests(plan, bindings)
+                else:
+                    self.assertEqual("ScaledObject", scaler["kind"])
+                    self.assertEqual((1, 12), (spec["minReplicaCount"], spec["maxReplicaCount"]))
+                    self.assertEqual(15, spec["pollingInterval"])
+                    self.assertEqual(expected_behavior, spec["advanced"]["horizontalPodAutoscalerConfig"]["behavior"])
+                    (trigger,) = spec["triggers"]
+                    self.assertEqual(("prometheus", "AverageValue", "0.3"), (
+                        trigger["type"], trigger["metricType"], trigger["metadata"]["threshold"],
+                    ))
+                    self.assertEqual(expected_queries[name], trigger["metadata"]["query"])
+
+                    hot_pod = app["configuration"]["hpa"]["hot_pod_cpu"]
+                    hot_pod["scale_up"] = {"max_pods": 2}
+                    with self.assertRaisesRegex(ValueError, "kubernetes_default conflicts"):
+                        render_project_manifests(plan, bindings)
 
     def test_materializes_local_thread_stats_autoscaling_comparison(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/ckc-thread-stats-autoscaling-8k-local.yaml"
