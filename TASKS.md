@@ -650,6 +650,7 @@
 | [INFRA-431](#infra-431) | Add a local KEDA control experiment with a 60-second CPU rate window. | DONE |
 | [INFRA-432](#infra-432) | Raise the local KEDA control experiment to 9,000 TPS and rename it. | DONE |
 | [INFRA-433](#infra-433) | Add a local 9,000 TPS KEDA experiment with a linear ramp. | DONE |
+| [INFRA-434](#infra-434) | Set the linear autoscaling comparison to 8,000 TPS and restore the HPA baseline. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8148,3 +8149,13 @@ Add a separate experiment for the full container CPU and JIT-filtered Thread Sta
 Ramp linearly from zero to 9,000 TPS over 25 minutes, hold the peak for ten minutes, and then stop load generation.
 Measure minutes 30–35 and reuse the 60-second CPU rate window and scaling policies from INFRA-432.
 Passed 100 shared orchestration tests and an internal-lab launch dry run. Verified the generated profile and measurement window in both targets.
+
+<a id="infra-434"></a>
+### INFRA-434 - Compare HPA and KEDA with a linear 8,000 TPS ramp
+
+_Date: 2026-12-15_
+
+Lower the linear experiment peak to 8,000 TPS and update its catalog name.
+Run the standard CPU HPA baseline first, followed by full-CPU and JIT-filtered KEDA with their existing 60-second rate windows and scaling policies.
+Keep the 25-minute ramp, ten-minute plateau, and measurement window at minutes 30–35.
+Passed 100 shared orchestration tests and an internal-lab launch dry run. Verified all three generated autoscalers and the load profile for each target.

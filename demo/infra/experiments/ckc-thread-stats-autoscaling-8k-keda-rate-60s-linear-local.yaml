@@ -1,11 +1,11 @@
 schema_version: 2
-name: ckc-thread-stats-autoscaling-9k-keda-rate-60s-linear-local
+name: ckc-thread-stats-autoscaling-8k-keda-rate-60s-linear-local
 description: >-
-  Compare KEDA with full container CPU and KEDA with Thread Stats CPU excluding
-  native JIT compilation. Both targets use a 60-second CPU rate window and the
-  original scaling policies. Ramp linearly from zero to 9,000 TPS over 25 minutes
-  and end the load after the ten-minute peak plateau. Measure the final five
-  minutes of the plateau.
+  Compare standard CPU HPA, KEDA with full container CPU, and KEDA with Thread
+  Stats CPU excluding native JIT compilation. Both KEDA targets use a 60-second
+  CPU rate window and the original scaling policies. Ramp linearly from zero to
+  8,000 TPS over 25 minutes and end the load after the ten-minute peak plateau.
+  Measure the final five minutes of the plateau.
 workload:
   stubs:
     error_rate_percent: 0
@@ -22,7 +22,7 @@ workload:
     shards: 1
     workers: 100
     dispatcher_threads: 2
-    base_tps: 9000
+    base_tps: 8000
     producer_capacity_tps: {order: 10000, batch: 10000, telemetry: 10000}
     load_profile: 0 -> (25m, linear-ramp-up) -> 100 -> (10m, steady) -> 100
     cauldron_count: 10000
@@ -60,35 +60,22 @@ workload:
     batch: {kafka_topic: batch.events.v1, traffic_percent: 40, max_e2e_latency_ms: 1000}
     telemetry: {kafka_topic: cauldron.events.v1, traffic_percent: 20, max_e2e_latency_ms: 1000}
 targets:
-- &keda_target
-  name: KEDA.full-cpu
+- &ckc_target
+  name: HPA
   implementation: ckc
-  application: &keda_application
+  application: &small_ckc_application
     placement: worker
     replicas: 1
     resources:
       requests: {cpu: 400m, memory: 512Mi}
       limits: {memory: 1280Mi}
     java_options: -Xms256m -Xmx768m -Xss256k -XX:+UseSerialGC
-    hpa: &keda_hpa
+    hpa: &cpu_hpa
       enabled: true
       min_replicas: 1
       max_replicas: 12
       target_cpu_utilization_percentage: 75
       scale_down_stabilization_window_seconds: 120
-      hot_pod_cpu: &keda_cpu
-        enabled: true
-        source: container_cpu
-        strategy: replica_demand
-        replace_cpu_trigger: true
-        target_utilization_percentage: 75
-        averaging_window: 60s
-        observation_window: 1m
-        query_step: 15s
-        aggregation: average
-        polling_interval_seconds: 15
-        scale_up: {max_pods: 2, period_seconds: 60, tolerance: 0.1}
-        scale_down: {max_pods: 1, period_seconds: 60, stabilization_window_seconds: 120}
   runtime:
     env:
       DEMO_CONSUMER_PROCESSING_ENABLED: true
@@ -111,7 +98,26 @@ targets:
       order: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
       batch: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: AT_LEAST_ONCE_KEY_ORDERING}
       telemetry: {partitions: 12, workers: 500, queue_capacity: 4096, processing_mode: FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY}
-- <<: *keda_target
+- <<: *ckc_target
+  name: KEDA.full-cpu
+  application: &keda_application
+    <<: *small_ckc_application
+    hpa: &keda_hpa
+      <<: *cpu_hpa
+      hot_pod_cpu: &keda_cpu
+        enabled: true
+        source: container_cpu
+        strategy: replica_demand
+        replace_cpu_trigger: true
+        target_utilization_percentage: 75
+        averaging_window: 60s
+        observation_window: 1m
+        query_step: 15s
+        aggregation: average
+        polling_interval_seconds: 15
+        scale_up: {max_pods: 2, period_seconds: 60, tolerance: 0.1}
+        scale_down: {max_pods: 1, period_seconds: 60, stabilization_window_seconds: 120}
+- <<: *ckc_target
   name: KEDA.no-jit
   application:
     <<: *keda_application
