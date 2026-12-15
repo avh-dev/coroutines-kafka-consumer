@@ -652,6 +652,7 @@
 | [INFRA-433](#infra-433) | Add a local 9,000 TPS KEDA experiment with a linear ramp. | DONE |
 | [INFRA-434](#infra-434) | Set the linear autoscaling comparison to 8,000 TPS and restore the HPA baseline. | DONE |
 | [INFRA-435](#infra-435) | Show delay beyond the topic E2E target in histograms and measurement tables. | DONE |
+| [INFRA-436](#infra-436) | Clarify HPA and KEDA roles in experiment reports. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8171,3 +8172,16 @@ Remove the histogram's redundant count caption, lower the horizontal axis title 
 Show the delay as a small gray "above target" note below the absolute latency and its baseline comparison. Remove the repeated E2E target row.
 Update the methodology to explain the pooled histogram and the per-topic values in the tables.
 Passed 309 internal-lab, 108 AWS, and 11 shared report tests. Verified matching maxima, identical report model data, and Chromium rendering with and without CSS on `20261215T071227Z`. Measured a 20 px gap below the maximum label in all three histograms.
+
+<a id="infra-436"></a>
+### INFRA-436 - Clarify HPA and KEDA roles in experiment reports
+
+_Date: 2026-12-15_
+
+Identify Kubernetes HPA as the autoscaler and show which configurations use a KEDA ScaledObject.
+Describe the metrics API, provider, and target type for each resource or external metric.
+Update the linear 8,000 TPS experiment goal and rebuild the latest report.
+Rebuilt the working and final reports and the evidence archive for `20261215T071227Z` from the saved model.
+Passed 309 internal-lab, 108 AWS, and 11 shared report tests. Confirmed both metrics APIs are available on optilab.
+Use saved manifest targets in both report sections, omit unavailable scrape intervals, and clarify the experiment goal and singular dispatcher label.
+Rebuilt the local report and evidence archive again and verified five SVGs and both PromQL blocks in Chromium.

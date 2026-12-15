@@ -483,73 +483,74 @@ def settings_paragraph(settings: dict[str, Any]) -> str:
     ) + "</p>"
 
 
-def render_autoscaling_details(target: TargetReport, autoscaler: Autoscaler) -> list[str]:
-    deployment = f"ckc-demo-{autoscaler.workload}" if autoscaler.workload else "ckc-demo"
-    evidence = target.autoscaling_evidence.get(deployment) or {}
-    kind = evidence.get("kind") or autoscaler.kind
+def render_autoscaling_details(autoscaler: Autoscaler, *, metrics_server: bool) -> list[str]:
+    evidence = autoscaler.evidence
+    is_keda = autoscaler.configuration_kind == "KEDA"
     settings = {
-        "Autoscaler": kind,
+        "Autoscaler": "Kubernetes HPA",
+        "HPA configuration": "KEDA ScaledObject" if is_keda else "Direct",
         "Pods": autoscaler.pods,
         **autoscaler.targets,
         "Signal": autoscaler.signal,
         **autoscaler.settings,
     }
-    if kind == "HPA":
-        metrics = evidence.get("resource_metrics", [])
-        if not evidence:
-            metrics = [{"type": "Resource", "resource": "cpu", "target_type": "Utilization"}]
-        for metric in metrics:
-            if metric.get("resource") == "cpu" and metric.get("utilization") is not None:
-                settings["Target CPU"] = f"{metric['utilization']}% of request"
-        return [
-            settings_paragraph(settings),
-            *(
-                settings_paragraph({
-                    "Source": "Kubernetes Resource Metrics API (metrics.k8s.io)",
-                    "Metric source type": metric.get("type"),
-                    "Resource": metric.get("resource"),
-                    "Metric target type": metric.get("target_type"),
-                    "Target utilization": f"{utilization}% of request"
-                    if metric.get("resource") != "cpu" and (utilization := metric.get("utilization")) is not None else None,
-                })
-                for metric in metrics
-            ),
-        ]
+    resource_metrics = autoscaler.resource_metrics
+    prometheus_triggers = evidence.get("prometheus_triggers") or []
+    kafka_triggers = evidence.get("kafka_triggers") or []
+    if prometheus_triggers:
+        for key in (
+            "Prometheus threshold", "CPU rate window", "Observation window",
+            "Prometheus query step", "Activation threshold", "Ignore missing metric values",
+        ):
+            settings.pop(key, None)
+        settings["Built-in CPU trigger"] = "Enabled" if resource_metrics else "Disabled"
+    if kafka_triggers:
+        settings.pop("Activation lag", None)
+        settings.pop("Offset reset policy", None)
+    if is_keda:
+        settings.pop("Trigger", None)
 
-    triggers = evidence.get("prometheus_triggers") or []
-    if not triggers:
-        lines = [settings_paragraph(settings)]
-        if autoscaler.prometheus_metric and not evidence:
-            lines.append(settings_paragraph({
-                "Source": "Prometheus",
-                "Prometheus metrics": autoscaler.prometheus_metric,
-                "Scrape interval": "Unknown",
-            }))
-            lines.append("<p>Query unavailable</p>")
-        return lines
-
-    for key in (
-        "Trigger", "Prometheus threshold", "CPU rate window", "Observation window",
-        "Prometheus query step", "KEDA polling interval", "Activation threshold", "Ignore missing metric values",
-    ):
-        settings.pop(key, None)
-    settings["Built-in CPU trigger"] = "Enabled" if evidence.get("built_in_cpu") else "Disabled"
-    if (polling := evidence.get("polling_interval")) is not None:
-        settings["KEDA polling interval"] = f"{polling}s"
     lines = [settings_paragraph(settings)]
-    for trigger in triggers:
+    for metric in resource_metrics:
+        lines.append(settings_paragraph({
+            "Metric source type": metric.get("type"),
+            "Metrics API": "metrics.k8s.io",
+            "Metric provider": "Metrics Server" if metrics_server else None,
+            "Resource": metric.get("resource"),
+            "Metric target type": metric.get("target_type"),
+            "Target utilization": f"{utilization}% of request"
+            if metric.get("resource") != "cpu" and (utilization := metric.get("utilization")) is not None else None,
+        }))
+
+    external_metric = autoscaler.external_metric if is_keda else None
+    if not prometheus_triggers and external_metric and external_metric["source"] == "Prometheus" and not evidence:
+        prometheus_triggers = [external_metric]
+    if "kafka_triggers" not in evidence and external_metric and external_metric["source"] == "Kafka":
+        kafka_triggers = [external_metric]
+
+    external_settings = {
+        "Metric source type": "External",
+        "Metrics API": "external.metrics.k8s.io",
+        "Metric provider": "KEDA",
+    }
+    for trigger in prometheus_triggers:
         threshold = trigger.get("threshold")
         if trigger.get("name") == "total-effective-cpu" and (cores := cpu_cores(str(threshold))) is not None:
             threshold = f"{threshold} CPU ({cores * 1000:g}m per pod)"
         ignore_null = trigger.get("ignore_null_values")
+        query_settings = dict(trigger.get("settings") or {})
+        if query_settings.get("Scrape interval") == "Unknown":
+            del query_settings["Scrape interval"]
         lines.append(settings_paragraph({
+            **external_settings,
             "Source": "Prometheus",
             "Trigger name": trigger.get("name") or "Unnamed",
-            "Metric type": trigger.get("metric_type"),
+            "Metric target type": trigger.get("metric_type"),
             "Prometheus threshold": threshold,
             "Activation threshold": trigger.get("activation_threshold"),
             "Ignore missing metric values": {"true": "Yes", "false": "No"}.get(str(ignore_null).lower()),
-            **(trigger.get("settings") or {"Scrape interval": "Unknown"}),
+            "Prometheus metrics": autoscaler.prometheus_metric if not evidence else None,
+            **query_settings,
         }))
         query = trigger.get("query")
         if query:
@@ -557,6 +558,18 @@ def render_autoscaling_details(target: TargetReport, autoscaler: Autoscaler) -> 
             lines.extend(["", f"{fence}promql", query.rstrip("\n"), fence, ""])
         else:
             lines.append("<p>Query unavailable</p>")
+    for trigger in kafka_triggers:
+        threshold = trigger.get("threshold")
+        activation = trigger.get("activation_threshold")
+        lines.append(settings_paragraph({
+            **external_settings,
+            "Source": "Kafka",
+            "Trigger name": trigger.get("name") or "Unnamed",
+            "Metric target type": trigger.get("metric_type"),
+            "Lag threshold": f"{threshold} messages" if threshold is not None else None,
+            "Activation lag": f"{activation} messages" if activation is not None else None,
+            "Offset reset policy": trigger.get("offset_reset_policy"),
+        }))
     return lines
 
 
@@ -1330,7 +1343,9 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         if "VIRTUAL" in dispatcher:
             return "Coroutine dispatcher — virtual threads (1 carrier platform thread)"
         if threads:
-            return f"Coroutine dispatcher — {number(threads, 0)} fixed platform threads"
+            count = number(threads, 0)
+            unit = "thread" if count == "1" else "threads"
+            return f"Coroutine dispatcher — {count} fixed platform {unit}"
         return "Coroutine dispatcher"
 
     ckc_profiles = {"ckc", "ckc-sync", "ckc-spring-boot"}
@@ -1362,7 +1377,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         for group in target_autoscalers:
             summaries = []
             for autoscaler in group:
-                heading = f"{autoscaler.kind} · {autoscaler.pods} pods"
+                heading = f"{autoscaler.configuration_label} · {autoscaler.pods} pods"
                 settings = [
                     heading,
                     *(f"{label}: {value}" for label, value in autoscaler.targets.items()),
@@ -1644,7 +1659,9 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             for autoscaler in group:
                 if autoscaler.workload:
                     lines.append(f"<p><strong>{escaped(autoscaler.workload)}</strong></p>")
-                lines.extend(render_autoscaling_details(target, autoscaler))
+                lines.extend(render_autoscaling_details(
+                    autoscaler, metrics_server=is_internal_lab or environment_label in {"INTERNAL-LAB", "AWS"},
+                ))
         lines.extend(["</details>", ""])
 
     lines.extend([
