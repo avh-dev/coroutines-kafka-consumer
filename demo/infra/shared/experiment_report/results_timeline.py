@@ -6,7 +6,9 @@ from collections.abc import Callable, Iterable
 from itertools import pairwise
 from typing import Any
 
-from .latency_distribution import LatencyDistribution, shared_latency_boundaries, target_latency_distribution
+from .latency_distribution import (
+    LatencyDistribution, format_delay_beyond_target, shared_latency_boundaries, target_latency_distribution,
+)
 from .model import ExperimentReport, TargetReport
 from .prometheus import POD_SERIES_SOURCES, application_pod_samples, report_time_series_step
 from .svg import esc, estimated_text_width, horizontal_tick_seconds, nice_step, svg_document, wrap_svg_label
@@ -28,12 +30,12 @@ REPLICAS = "#9a4a14"
 E2E_TARGET = "#b91c1c"
 PANEL_FONT_SIZE = 22
 LABEL_FONT_SIZE = 15
+HISTOGRAM_MAX_FONT_SIZE = 13
 SECTION_GAP = 16
 PANEL_PADDING = 24
 HEADER_BASELINE = 36
 HEADER_TO_CONTENT = 52
 CHAOS = "#a21caf"
-ABOVE_SLA = "#b91c1c"
 CHAOS_COLORS = {
     "Applied": CHAOS, "Recovered": "#047857", "Failed": "#b91c1c",
     "Unconfirmed": "#64748b",
@@ -352,8 +354,9 @@ def render_target_timeline(
     legend_row_heights = [max(map(len, row)) * 20 + 4 for row in legend_rows]
     distribution_plot_top = distribution_legend_y + sum(legend_row_heights) + 24
     distribution_plot_bottom = distribution_plot_top + 176
+    distribution_axis_title_y = distribution_plot_bottom + 84
     if has_violations:
-        distribution_bottom = distribution_plot_bottom + 89
+        distribution_bottom = distribution_axis_title_y + 20
     elif has_distribution:
         distribution_bottom = metric_value_y + 65
     else:
@@ -490,13 +493,14 @@ def render_target_timeline(
         f".panel-title{{font-size:{PANEL_FONT_SIZE}px;font-weight:600;fill:{TEXT_PRIMARY}}}"
         f".topic-title,.legend-title{{font-size:16px;font-weight:600;fill:{TEXT_PRIMARY}}}"
         f".legend-label,.axis-label{{font-size:{LABEL_FONT_SIZE}px;font-weight:400;fill:{TEXT_SECONDARY}}}"
+        f".histogram-max{{font-size:{HISTOGRAM_MAX_FONT_SIZE}px;font-weight:400;fill:{PANEL_BORDER}}}"
         '.throughput-key,.panel-title[textLength]{font-family:"Noto Sans",Arial,sans-serif}'
-        ".axis-label,.metric-value,.bar-count{font-variant-numeric:tabular-nums}"
+        ".axis-label,.histogram-max,.metric-value,.bar-count{font-variant-numeric:tabular-nums}"
         ".source-audit,.source-prometheus{font-size:11px;font-weight:700}"
         ".source-audit{fill:#1d4ed8}.source-prometheus{fill:#c2410c}"
         ".badge-audit{fill:#eff6ff;stroke:#93c5fd}.badge-prometheus{fill:#fff7ed;stroke:#fdba74}"
         ".metric-value{font-size:21px;font-weight:600}"
-        f".target-within{{fill:{PROCESSED}}}.target-above{{fill:{ABOVE_SLA}}}"
+        f".target-within{{fill:{PROCESSED}}}.target-above{{fill:{E2E_TARGET}}}"
         f".bar-count{{font-size:{count_font_size:.1f}px;font-weight:500;fill:{TEXT_PRIMARY}}}"
         "</style>",
         panel("throughput", flow_panel_top, flow_panel_bottom),
@@ -677,7 +681,7 @@ def render_target_timeline(
             ))
     body.extend([
         panel("latency-distribution", distribution_top, distribution_bottom),
-        heading(distribution_top, "E2E target exceedance distribution", audit_title_advance=382.12),
+        heading(distribution_top, "Delayed messages distribution", audit_title_advance=338.32),
     ])
     if not has_distribution:
         message = "Latency distribution unavailable"
@@ -721,7 +725,6 @@ def render_target_timeline(
                 for line_index, text in enumerate(lines):
                     body.append(label(legend_x + 20, legend_y + 20 * line_index, text, "legend-label"))
             legend_y += row_height
-        body.append(label(left - 10, chart_top - 16, "messages", "axis-label", "end"))
         body.append(plot_background(chart_top, chart_height, timeline=False))
         for index in range(math.floor(scale / step) + 1):
             value = index * step
@@ -751,16 +754,11 @@ def render_target_timeline(
             body.append(label(px, py - 7, f"{count:,}" if count else "", "bar-count", "middle"))
             body.append(label(px, chart_bottom + 24, interval, anchor="middle"))
             if index == last_nonzero:
-                excess_seconds = distribution.max_excess_ms / 1000
-                decimals = 1 if excess_seconds >= 1 else 2 if excess_seconds >= 0.1 else 3
-                rounded = f"{excess_seconds:.{decimals}f}".rstrip("0").rstrip(".")
-                if excess_seconds < 0.001:
-                    rounded = "<0.001"
-                maximum = f"(max {rounded} s)"
-                half_width = estimated_text_width(maximum, LABEL_FONT_SIZE) / 2
+                maximum = f"(max {format_delay_beyond_target(distribution.max_excess_ms)})"
+                half_width = estimated_text_width(maximum, HISTOGRAM_MAX_FONT_SIZE) / 2
                 max_x = min(width - content_left - half_width, max(content_left + half_width, px))
-                body.append(label(max_x, chart_bottom + 47, maximum, anchor="middle"))
+                body.append(label(max_x, chart_bottom + 47, maximum, "histogram-max", "middle"))
             body.append("</g>")
-        body.append(label((left + right) / 2, chart_bottom + 69, "Latency above E2E target · s", anchor="middle"))
+        body.append(label((left + right) / 2, distribution_axis_title_y, "Delay beyond E2E target · s", anchor="middle"))
 
     return svg_document(width, height, body, "Experiment results timeline")
