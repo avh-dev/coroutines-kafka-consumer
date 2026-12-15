@@ -589,6 +589,19 @@ def validate_target_workload(value: Any, context: str) -> dict[str, Any]:
     return copy.deepcopy(workload)
 
 
+def uses_kubernetes_scaling_policy(values: Mapping[str, Any]) -> bool:
+    policy = values.get("scaling_policy", values.get("scalingPolicy"))
+    if policy is None:
+        return False
+    if policy != "kubernetes_default":
+        raise ValueError(f"Unknown HPA scaling_policy: {policy!r}")
+    hot_pod = values.get("hot_pod_cpu") or values.get("hotPodCpu") or {}
+    for settings in (values, hot_pod):
+        if any(settings.get(key) for key in ("scale_up", "scaleUp", "scale_down", "scaleDown")):
+            raise ValueError("HPA scaling_policy kubernetes_default conflicts with custom scale_up or scale_down")
+    return True
+
+
 def validate_target_configuration(value: Mapping[str, Any], context: str, *, defaults: bool = False) -> None:
     allowed = {"application", "placement", "runtime", "observability"}
     if not defaults:
@@ -608,7 +621,9 @@ def validate_target_configuration(value: Mapping[str, Any], context: str, *, def
             raise ValueError(f"{context}.application contains unknown fields: {', '.join(unknown_application)}")
         for key in ("resources", "hpa"):
             if key in application:
-                require_mapping(application[key], f"{context}.application.{key}")
+                settings = require_mapping(application[key], f"{context}.application.{key}")
+                if key == "hpa":
+                    uses_kubernetes_scaling_policy(settings)
         if "replicas" in application and (
             not isinstance(application["replicas"], int)
             or isinstance(application["replicas"], bool)
@@ -647,7 +662,9 @@ def validate_target_configuration(value: Mapping[str, Any], context: str, *, def
                     )
                 for key in ("resources", "hpa"):
                     if key in workload:
-                        require_mapping(workload[key], f"{context}.application.workloads.{workload_name}.{key}")
+                        settings = require_mapping(workload[key], f"{context}.application.workloads.{workload_name}.{key}")
+                        if key == "hpa":
+                            uses_kubernetes_scaling_policy(settings)
                 if "group_id" in workload and not str(workload["group_id"]).strip():
                     raise ValueError(
                         f"{context}.application.workloads.{workload_name}.group_id must not be empty"

@@ -242,6 +242,8 @@ def target_namespace(
         "hpa_max_replicas": hpa.get("max_replicas"),
         "hpa_target_cpu_utilization_percentage": hpa.get("target_cpu_utilization_percentage"),
         "hpa_scale_down_stabilization_window_seconds": hpa.get("scale_down_stabilization_window_seconds"),
+        "hpa_scaling_policy": hpa.get("scaling_policy"),
+        "hpa_cpu_metric": hpa.get("cpu_metric"),
         "topic_capacity_replicas": topic_capacity_replicas,
         "list_profiles": False,
         "profile_dispatchers": False,
@@ -779,6 +781,8 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]] |
         "maxReplicas": args.hpa_max_replicas,
         "targetCPUUtilizationPercentage": args.hpa_target_cpu_utilization_percentage,
         "scaleDownStabilizationWindowSeconds": args.hpa_scale_down_stabilization_window_seconds,
+        "scalingPolicy": getattr(args, "hpa_scaling_policy", None),
+        "cpuMetric": getattr(args, "hpa_cpu_metric", None),
     }
     hpa_values = {key: value for key, value in hpa_values.items() if value is not None}
     if hpa_values:

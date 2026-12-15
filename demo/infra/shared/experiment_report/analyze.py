@@ -1336,7 +1336,7 @@ def analyze_experiment(
         )
         resolved_application = resolved_targets.get(report_target_name, {}).get("application") or configured_application
         configured_hpa = resolved_application.get("hpa") or {}
-        if configured_hpa.get("hot_pod_cpu"):
+        if configured_hpa:
             target_configuration["hpa"] = {
                 **target_configuration["hpa"],
                 **configured_hpa,

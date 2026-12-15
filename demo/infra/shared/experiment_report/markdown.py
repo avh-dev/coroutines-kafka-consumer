@@ -516,10 +516,12 @@ def render_autoscaling_details(autoscaler: Autoscaler, *, metrics_server: bool) 
             "Metric source type": metric.get("type"),
             "Metrics API": "metrics.k8s.io",
             "Metric provider": "Metrics Server" if metrics_server else None,
+            "Source": "Kubernetes Resource Metrics API",
             "Resource": metric.get("resource"),
+            "Container": metric.get("container"),
             "Metric target type": metric.get("target_type"),
             "Target utilization": f"{utilization}% of request"
-            if metric.get("resource") != "cpu" and (utilization := metric.get("utilization")) is not None else None,
+            if (utilization := metric.get("utilization")) is not None else None,
         }))
 
     external_metric = autoscaler.external_metric if is_keda else None
@@ -1372,7 +1374,19 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     row("Consumer execution model", [execution_model(target) for target in targets])
     target_autoscalers = [autoscalers(target) for target in targets]
     all_autoscalers = [autoscaler for group in target_autoscalers for autoscaler in group]
-    if all_autoscalers:
+    if len(targets) > 1 and all(len(group) == 1 and not group[0].workload for group in target_autoscalers):
+        scalers = [group[0] for group in target_autoscalers]
+        row("Autoscaler", ["Kubernetes HPA"] * len(scalers))
+        row("HPA configuration", [
+            "KEDA ScaledObject" if scaler.configuration_kind == "KEDA" else "Direct" for scaler in scalers
+        ])
+        row("Pods", [escaped(scaler.pods) for scaler in scalers])
+        for label in dict.fromkeys(label for scaler in scalers for label in scaler.targets):
+            row(label, [escaped(scaler.targets.get(label)) for scaler in scalers])
+        row("CPU signal", [escaped(scaler.signal) for scaler in scalers])
+        for label in ("Scale-up policy", "Scale-down policy", "Scale-down stabilization"):
+            row(label, [escaped(scaler.settings.get(label)) for scaler in scalers])
+    elif all_autoscalers:
         cells = []
         for group in target_autoscalers:
             summaries = []

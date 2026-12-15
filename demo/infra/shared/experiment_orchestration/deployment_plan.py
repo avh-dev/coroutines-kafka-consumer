@@ -10,7 +10,7 @@ from typing import Any, Mapping
 
 import yaml
 
-from .contract import WARMUP_KAFKA_CONTROL_TOPIC
+from .contract import WARMUP_KAFKA_CONTROL_TOPIC, uses_kubernetes_scaling_policy
 from .definition import ResolvedExperiment, ResolvedTarget
 
 
@@ -351,31 +351,58 @@ def _environment_entries(environment: Mapping[str, Any]) -> list[dict[str, str]]
     return [{"name": key, "value": text(value)} for key, value in sorted(environment.items())]
 
 
+def _hpa_value(values: Mapping[str, Any], snake_name: str, camel_name: str, default: Any) -> Any:
+    return values.get(snake_name, values.get(camel_name, default))
+
+
+def _default_hpa_behavior(values: Mapping[str, Any]) -> dict[str, Any]:
+    window = _hpa_value(
+        values, "scale_down_stabilization_window_seconds", "scaleDownStabilizationWindowSeconds", 300
+    )
+    return {"scaleDown": {"stabilizationWindowSeconds": int(window)}}
+
+
 def _hpa(name: str, namespace: str, values: Mapping[str, Any]) -> dict[str, Any] | None:
     if not values.get("enabled"):
         return None
+    uses_kubernetes_scaling_policy(values)
+    cpu_metric = _hpa_value(values, "cpu_metric", "cpuMetric", None)
+    if cpu_metric is None:
+        cpu_metric = {}
+    if not isinstance(cpu_metric, Mapping):
+        raise ValueError("HPA cpu_metric must be an object")
+    metric_type = cpu_metric.get("type", "Resource")
+    resource = {
+        "name": "cpu",
+        "target": {
+            "type": "Utilization",
+            "averageUtilization": int(_hpa_value(
+                values, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70
+            )),
+        },
+    }
+    if metric_type == "ContainerResource":
+        container = cpu_metric.get("container")
+        if not isinstance(container, str) or not container.strip():
+            raise ValueError("HPA ContainerResource cpu_metric requires a container name")
+        resource["container"] = container
+        metric_key = "containerResource"
+    elif metric_type == "Resource":
+        metric_key = "resource"
+    else:
+        raise ValueError(f"Unknown HPA cpu_metric type: {metric_type!r}")
     return {
         "apiVersion": "autoscaling/v2",
         "kind": "HorizontalPodAutoscaler",
         "metadata": _metadata(name, namespace, {"ckc.dev/component": "application"}),
         "spec": {
-            "behavior": {"scaleDown": {"stabilizationWindowSeconds": int(values.get("scaleDownStabilizationWindowSeconds", 300))}},
+            "behavior": _default_hpa_behavior(values),
             "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
-            "minReplicas": int(values.get("minReplicas", 1)),
-            "maxReplicas": int(values.get("maxReplicas", 1)),
-            "metrics": [{
-                "type": "Resource",
-                "resource": {
-                    "name": "cpu",
-                    "target": {"type": "Utilization", "averageUtilization": int(values.get("targetCPUUtilizationPercentage", 70))},
-                },
-            }],
+            "minReplicas": int(_hpa_value(values, "min_replicas", "minReplicas", 1)),
+            "maxReplicas": int(_hpa_value(values, "max_replicas", "maxReplicas", 1)),
+            "metrics": [{"type": metric_type, metric_key: resource}],
         },
     }
-
-
-def _hpa_value(values: Mapping[str, Any], snake_name: str, camel_name: str, default: Any) -> Any:
-    return values.get(snake_name, values.get(camel_name, default))
 
 
 def _cpu_cores(value: Any) -> float:
@@ -473,27 +500,11 @@ def _combined_autoscaler(
         normalized_signal = f"(100 * {cpu_signal} / {cpu_request:g})"
         query = f"max({window_function}(({normalized_signal})[{observation_window}:{query_step}]))"
         metric_threshold = f"{threshold:g}"
-    scale_down_seconds = int(_hpa_value(
-        values, "scale_down_stabilization_window_seconds", "scaleDownStabilizationWindowSeconds", 300
-    ))
-    scale_up = hot_pod.get("scale_up") or hot_pod.get("scaleUp") or {}
-    scale_down = hot_pod.get("scale_down") or hot_pod.get("scaleDown") or {}
-    if scale_down:
-        scale_down_seconds = int(_hpa_value(
-            scale_down,
-            "stabilization_window_seconds",
-            "stabilizationWindowSeconds",
-            scale_down_seconds,
-        ))
-    scale_down_behavior: dict[str, Any] = {"stabilizationWindowSeconds": scale_down_seconds}
-    if scale_down:
-        scale_down_behavior["policies"] = [{
-            "type": "Pods",
-            "value": int(_hpa_value(scale_down, "max_pods", "maxPods", 1)),
-            "periodSeconds": int(_hpa_value(scale_down, "period_seconds", "periodSeconds", 60)),
-        }]
-    behavior = {
-        "scaleUp": {
+    behavior = _default_hpa_behavior(values)
+    if not uses_kubernetes_scaling_policy(values):
+        scale_up = hot_pod.get("scale_up") or hot_pod.get("scaleUp") or {}
+        scale_down = hot_pod.get("scale_down") or hot_pod.get("scaleDown") or {}
+        behavior["scaleUp"] = {
             # KEDA's CRD models tolerance as an integer/string union; keep
             # fractional tolerances as a string so the manifest is accepted.
             "tolerance": str(_hpa_value(scale_up, "tolerance", "tolerance", 0)),
@@ -505,9 +516,19 @@ def _combined_autoscaler(
                 "value": int(_hpa_value(scale_up, "max_pods", "maxPods", 2)),
                 "periodSeconds": int(_hpa_value(scale_up, "period_seconds", "periodSeconds", 60)),
             }],
-        },
-        "scaleDown": scale_down_behavior,
-    }
+        }
+        if scale_down:
+            behavior["scaleDown"] = {
+                "stabilizationWindowSeconds": int(_hpa_value(
+                    scale_down, "stabilization_window_seconds", "stabilizationWindowSeconds",
+                    behavior["scaleDown"]["stabilizationWindowSeconds"],
+                )),
+                "policies": [{
+                    "type": "Pods",
+                    "value": int(_hpa_value(scale_down, "max_pods", "maxPods", 1)),
+                    "periodSeconds": int(_hpa_value(scale_down, "period_seconds", "periodSeconds", 60)),
+                }],
+            }
     triggers: list[dict[str, Any]] = []
     if not bool(_hpa_value(hot_pod, "replace_cpu_trigger", "replaceCpuTrigger", False)):
         triggers.append({
@@ -557,30 +578,8 @@ def _scaled_object(
     if not values.get("enabled"):
         return None
     kafka_lag = values.get("kafka_lag") or values.get("kafkaLag") or {}
-    if not kafka_lag:
-        return _hpa(name, namespace, {
-            "enabled": True,
-            "minReplicas": _hpa_value(values, "min_replicas", "minReplicas", 1),
-            "maxReplicas": _hpa_value(values, "max_replicas", "maxReplicas", 1),
-            "targetCPUUtilizationPercentage": _hpa_value(
-                values, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70
-            ),
-            "scaleDownStabilizationWindowSeconds": _hpa_value(
-                values, "scale_down_stabilization_window_seconds", "scaleDownStabilizationWindowSeconds", 300
-            ),
-        })
-    if not kafka_lag.get("enabled", True):
-        return _hpa(name, namespace, {
-            "enabled": True,
-            "minReplicas": _hpa_value(values, "min_replicas", "minReplicas", 1),
-            "maxReplicas": _hpa_value(values, "max_replicas", "maxReplicas", 1),
-            "targetCPUUtilizationPercentage": _hpa_value(
-                values, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70
-            ),
-            "scaleDownStabilizationWindowSeconds": _hpa_value(
-                values, "scale_down_stabilization_window_seconds", "scaleDownStabilizationWindowSeconds", 300
-            ),
-        })
+    if not kafka_lag or not kafka_lag.get("enabled", True):
+        return _hpa(name, namespace, values)
     if not kafka_bootstrap:
         raise ValueError("KEDA Kafka lag autoscaling requires Kafka bootstrap servers")
     lag_threshold = int(_hpa_value(kafka_lag, "lag_threshold", "lagThreshold", 1000))
@@ -596,33 +595,36 @@ def _scaled_object(
     ))
     if offset_reset_policy not in {"earliest", "latest"}:
         raise ValueError("KEDA Kafka offsetResetPolicy must be earliest or latest")
-    scale_up = values.get("scale_up") or values.get("scaleUp") or {}
-    scale_down = values.get("scale_down") or values.get("scaleDown") or {}
-    behavior = {
-        "scaleUp": {
-            "stabilizationWindowSeconds": int(
-                _hpa_value(scale_up, "stabilization_window_seconds", "stabilizationWindowSeconds", 30)
-            ),
-            "policies": [{
-                "type": "Pods",
-                "value": int(_hpa_value(scale_up, "max_pods", "maxPods", 2)),
-                "periodSeconds": int(_hpa_value(scale_up, "period_seconds", "periodSeconds", 60)),
-            }],
-        },
-        "scaleDown": {
-            "stabilizationWindowSeconds": int(_hpa_value(
-                scale_down,
-                "stabilization_window_seconds",
-                "stabilizationWindowSeconds",
-                _hpa_value(values, "scale_down_stabilization_window_seconds", "scaleDownStabilizationWindowSeconds", 600),
-            )),
-            "policies": [{
-                "type": "Pods",
-                "value": int(_hpa_value(scale_down, "max_pods", "maxPods", 1)),
-                "periodSeconds": int(_hpa_value(scale_down, "period_seconds", "periodSeconds", 300)),
-            }],
-        },
-    }
+    if uses_kubernetes_scaling_policy(values):
+        behavior = _default_hpa_behavior(values)
+    else:
+        scale_up = values.get("scale_up") or values.get("scaleUp") or {}
+        scale_down = values.get("scale_down") or values.get("scaleDown") or {}
+        behavior = {
+            "scaleUp": {
+                "stabilizationWindowSeconds": int(
+                    _hpa_value(scale_up, "stabilization_window_seconds", "stabilizationWindowSeconds", 30)
+                ),
+                "policies": [{
+                    "type": "Pods",
+                    "value": int(_hpa_value(scale_up, "max_pods", "maxPods", 2)),
+                    "periodSeconds": int(_hpa_value(scale_up, "period_seconds", "periodSeconds", 60)),
+                }],
+            },
+            "scaleDown": {
+                "stabilizationWindowSeconds": int(_hpa_value(
+                    scale_down,
+                    "stabilization_window_seconds",
+                    "stabilizationWindowSeconds",
+                    _hpa_value(values, "scale_down_stabilization_window_seconds", "scaleDownStabilizationWindowSeconds", 600),
+                )),
+                "policies": [{
+                    "type": "Pods",
+                    "value": int(_hpa_value(scale_down, "max_pods", "maxPods", 1)),
+                    "periodSeconds": int(_hpa_value(scale_down, "period_seconds", "periodSeconds", 300)),
+                }],
+            },
+        }
     return {
         "apiVersion": "keda.sh/v1alpha1",
         "kind": "ScaledObject",

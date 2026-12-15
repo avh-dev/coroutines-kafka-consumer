@@ -107,6 +107,22 @@ def promql_settings(query: str, scrape_config: dict[str, Any]) -> dict[str, str]
     return settings
 
 
+def prometheus_cpu_signal(triggers: list[dict[str, Any]]) -> str | None:
+    signal = None
+    for trigger in triggers:
+        query = trigger.get("query")
+        if not query:
+            continue
+        metrics = promql_settings(query, {}).get("Prometheus metrics", "").split(", ")
+        if "thread_stats_cpu_seconds_total" in metrics:
+            if re.search(r'\bgroup\s*!=\s*"native-jit"', query):
+                return "Thread Stats CPU, excluding JIT"
+            return "Thread Stats CPU"
+        if "container_cpu_usage_seconds_total" in metrics:
+            signal = "Container CPU"
+    return signal
+
+
 def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Keep only the autoscaling fields needed to render the saved deployment offline."""
     if not manifest.is_file():
@@ -131,9 +147,16 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
                     "type": metric_type,
                     "resource": resource.get("name"),
                     "target_type": target.get("type"),
+                    **({"container": resource.get("container")} if metric_type == "ContainerResource" else {}),
                     "utilization": target.get("averageUtilization"),
                 })
-            result[deployment] = {"kind": "HPA", "resource_metrics": metrics}
+            result[deployment] = {
+                "kind": "HPA",
+                "resource_metrics": metrics,
+                "behavior": spec.get("behavior") or {},
+                "min_replicas": spec.get("minReplicas"),
+                "max_replicas": spec.get("maxReplicas"),
+            }
         else:
             triggers = spec.get("triggers") or []
             prometheus = []
@@ -149,6 +172,8 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
                         "resource": "cpu",
                         "target_type": metric_type,
                     }
+                    if metadata.get("containerName"):
+                        cpu["container"] = metadata["containerName"]
                     if metric_type == "Utilization":
                         cpu["utilization"] = metadata.get("value")
                     continue
@@ -176,6 +201,9 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
                 })
             result[deployment] = {
                 "kind": "KEDA",
+                "behavior": ((spec.get("advanced") or {}).get("horizontalPodAutoscalerConfig") or {}).get("behavior") or {},
+                "min_replicas": spec.get("minReplicaCount"),
+                "max_replicas": spec.get("maxReplicaCount"),
                 "polling_interval": spec.get("pollingInterval"),
                 "built_in_cpu": cpu is not None,
                 "cpu_trigger": cpu,
@@ -217,10 +245,10 @@ def autoscalers(target: TargetReport) -> list[Autoscaler]:
     result = []
     for name, workload in workloads.items():
         hpa = (workload or {}).get("hpa") or {}
-        if hpa.get("enabled"):
-            requests = (workload.get("resources") or {}).get("requests") or {}
-            deployment = f"ckc-demo-{name}" if name else "ckc-demo"
-            evidence = target.autoscaling_evidence.get(deployment) or {}
+        deployment = f"ckc-demo-{name}" if name else "ckc-demo"
+        evidence = target.autoscaling_evidence.get(deployment) or {}
+        if evidence or hpa.get("enabled"):
+            requests = ((workload or {}).get("resources") or {}).get("requests") or {}
             result.append(describe_autoscaler(name, hpa, cpu_cores(requests.get("cpu")), evidence))
     return result
 
@@ -233,20 +261,31 @@ def describe_autoscaler(
     cpu = cpu if cpu.get("enabled", True) else {}
     lag = lag if lag.get("enabled", True) else {}
     # Deployment planning uses Kafka lag for per-topic workloads and Prometheus for a shared deployment.
-    cpu = cpu if not name else {}
-    lag = lag if name else {}
-    kind = "KEDA" if cpu or lag else "HPA"
+    cpu = cpu if not name and evidence.get("kind") != "HPA" else {}
+    lag = lag if name and evidence.get("kind") != "HPA" else {}
+    kind = evidence.get("kind") or ("KEDA" if cpu or lag else "HPA")
     settings: dict[str, str] = {}
 
     def add(label: str, setting: Any, suffix: str = "") -> None:
         if setting is not None:
             settings[label] = f"{setting}{suffix}"
 
-    minimum = value(hpa, "min_replicas", "minReplicas")
-    maximum = value(hpa, "max_replicas", "maxReplicas")
+    minimum = evidence.get("min_replicas")
+    maximum = evidence.get("max_replicas")
+    if minimum is None:
+        minimum = value(hpa, "min_replicas", "minReplicas")
+    if maximum is None:
+        maximum = value(hpa, "max_replicas", "maxReplicas")
     pods = f"{minimum}–{maximum}" if minimum is not None and maximum is not None else "—"
     cpu_target = value(hpa, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70)
-    resource_metric = {"type": "Resource", "resource": "cpu", "target_type": "Utilization"}
+    cpu_metric = value(hpa, "cpu_metric", "cpuMetric") or {}
+    resource_metric = {
+        "type": cpu_metric.get("type", "Resource"),
+        "resource": "cpu",
+        "target_type": "Utilization",
+        "utilization": cpu_target,
+        "container": cpu_metric.get("container"),
+    }
     external_metric = None
     targets = {"Target CPU": f"{cpu_target}% of request"}
     signal = "Kubernetes CPU"
@@ -297,42 +336,73 @@ def describe_autoscaler(
         add("Offset reset policy", value(lag, "offset_reset_policy", "offsetResetPolicy", "latest"))
         external_metric = {"source": "Kafka", "name": "consumer-lag", "metric_type": "AverageValue"}
 
-    for label, snake, camel in (("Scale-up", "scale_up", "scaleUp"), ("Scale-down", "scale_down", "scaleDown")):
-        policy = value(cpu or hpa, snake, camel) or {}
-        if kind == "KEDA":
-            if cpu:
-                down_window = 300 if scale_down_window is None else scale_down_window
-                defaults = (2, 60, 0) if snake == "scale_up" else (1, 60, down_window)
-            else:
-                down_window = 600 if scale_down_window is None else scale_down_window
-                defaults = (2, 60, 30) if snake == "scale_up" else (1, 300, down_window)
-            pods_limit = value(policy, "max_pods", "maxPods", defaults[0])
-            period = value(policy, "period_seconds", "periodSeconds", defaults[1])
-            if not cpu or snake == "scale_up" or policy:
-                add(f"{label} limit", f"{pods_limit} {'pod' if pods_limit == 1 else 'pods'} per {period}s")
-            else:
-                add(f"{label} limit", "Kubernetes default")
-            stabilization = value(policy, "stabilization_window_seconds", "stabilizationWindowSeconds", defaults[2])
-            if cpu and snake == "scale_up":
-                add("Scale-up tolerance", f"{100 * float(policy.get('tolerance', 0)):g}%")
+    kubernetes_default = value(hpa, "scaling_policy", "scalingPolicy") == "kubernetes_default"
+    behavior = evidence.get("behavior")
+    for label, snake, camel, default_window in (
+        ("Scale-up", "scale_up", "scaleUp", 0), ("Scale-down", "scale_down", "scaleDown", 300),
+    ):
+        policy_label = "Kubernetes default"
+        tolerance = None
+        if behavior is not None:
+            rules = behavior.get(camel) or {}
+            stabilization = rules.get("stabilizationWindowSeconds", default_window)
+            policies = rules.get("policies") or []
+            selection = rules.get("selectPolicy", "Max")
+            if selection == "Disabled":
+                policy_label = "Disabled"
+            elif policies:
+                limits = []
+                for policy in policies:
+                    amount = policy["value"]
+                    unit = "%" if policy["type"] == "Percent" else (" pod" if amount == 1 else " pods")
+                    limits.append(f"{amount}{unit} / {policy['periodSeconds']}s")
+                policy_label = ", ".join(limits)
+                if len(limits) > 1:
+                    policy_label += f" ({selection})"
+            tolerance = rules.get("tolerance")
         else:
-            add(f"{label} policy", "Kubernetes default")
-            down_window = 300 if scale_down_window is None else scale_down_window
-            stabilization = down_window if snake == "scale_down" else None
+            stabilization = default_window if snake == "scale_up" or scale_down_window is None else scale_down_window
+            if kind == "KEDA" and not kubernetes_default:
+                policy = value(cpu or hpa, snake, camel) or {}
+                if cpu:
+                    defaults = (2, 60, 0) if snake == "scale_up" else (1, 60, stabilization)
+                else:
+                    down_window = 600 if scale_down_window is None else scale_down_window
+                    defaults = (2, 60, 30) if snake == "scale_up" else (1, 300, down_window)
+                if not cpu or snake == "scale_up" or policy:
+                    pods_limit = value(policy, "max_pods", "maxPods", defaults[0])
+                    period = value(policy, "period_seconds", "periodSeconds", defaults[1])
+                    unit = "pod" if pods_limit == 1 else "pods"
+                    policy_label = f"{pods_limit} {unit} / {period}s"
+                stabilization = value(policy, "stabilization_window_seconds", "stabilizationWindowSeconds", defaults[2])
+                if cpu and snake == "scale_up":
+                    tolerance = policy.get("tolerance", 0)
+        add(f"{label} policy", policy_label)
         add(f"{label} stabilization", stabilization, "s")
+        fraction = cpu_cores(str(tolerance)) if tolerance is not None else None
+        add(f"{label} tolerance", f"{100 * fraction:g}%" if fraction is not None else "Kubernetes default")
 
     autoscaler = Autoscaler(
         name, kind, pods, targets, signal, settings, prometheus_metric, resource_metric, external_metric, evidence,
     )
     resource_metrics = autoscaler.resource_metrics
+    if autoscaler.configuration_kind == "HPA":
+        autoscaler.signal = (
+            "Kubernetes container CPU"
+            if any(metric.get("type") == "ContainerResource" for metric in resource_metrics)
+            else "Kubernetes CPU"
+        )
     for metric in resource_metrics:
         if metric.get("resource") == "cpu" and (utilization := metric.get("utilization")) is not None:
             targets["Target CPU"] = f"{utilization}% of request"
-    for trigger in evidence.get("prometheus_triggers") or []:
+    prometheus_triggers = evidence.get("prometheus_triggers") or []
+    has_resource_cpu = any(metric.get("resource") == "cpu" for metric in resource_metrics)
+    if cpu_signal := prometheus_cpu_signal(prometheus_triggers):
+        autoscaler.signal = f"Kubernetes CPU + {cpu_signal}" if has_resource_cpu else cpu_signal
+    for trigger in prometheus_triggers:
         threshold = trigger.get("threshold")
         if trigger.get("name") == "total-effective-cpu" and cpu_request_cores:
             if (cores := cpu_cores(str(threshold))) is not None:
-                has_resource_cpu = any(metric.get("resource") == "cpu" for metric in resource_metrics)
                 label = "Prometheus target CPU" if has_resource_cpu else "Target CPU"
                 targets[label] = f"{100 * cores / cpu_request_cores:g}% of request"
         elif trigger.get("name") == "hot-pod-cpu" and threshold is not None:

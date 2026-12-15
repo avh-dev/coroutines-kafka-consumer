@@ -1,13 +1,17 @@
 schema_version: 2
 name: ckc-thread-stats-autoscaling-8k-keda-rate-60s-linear-local
 description: >-
-  Compare three Kubernetes HPA configurations: standard CPU resource metrics,
-  KEDA-provided container CPU metrics, and KEDA-provided Thread Stats CPU metrics
-  excluding native JIT compilation. Both KEDA configurations use identical
-  scaling policies, a 60-second CPU rate window and a one-minute averaging
-  window. Ramp linearly from zero to
-  8,000 TPS over 25 minutes and end the load after the ten-minute peak plateau.
-  Measure the final five minutes of the plateau.
+  Compare three Kubernetes HPA configurations using different CPU signals:
+  native Kubernetes container CPU metrics, KEDA-provided container CPU metrics,
+  and KEDA-provided Thread Stats CPU metrics excluding native JIT compilation.
+
+  All three configurations use the same replica limits, target CPU utilization,
+  standard Kubernetes scaling rate policies and a 120-second scale-down
+  stabilization window. Both KEDA configurations use a 60-second CPU rate window
+  and a one-minute averaging window.
+
+  Ramp linearly from zero to 8,000 TPS over 25 minutes and end the load after
+  the ten-minute peak plateau. Measure the final five minutes of the plateau.
 workload:
   stubs:
     error_rate_percent: 0
@@ -72,12 +76,17 @@ targets:
       requests: {cpu: 400m, memory: 512Mi}
       limits: {memory: 1280Mi}
     java_options: -Xms256m -Xmx768m -Xss256k -XX:+UseSerialGC
-    hpa: &cpu_hpa
-      enabled: true
-      min_replicas: 1
-      max_replicas: 12
-      target_cpu_utilization_percentage: 75
-      scale_down_stabilization_window_seconds: 120
+    hpa:
+      <<: &cpu_hpa
+        enabled: true
+        min_replicas: 1
+        max_replicas: 12
+        target_cpu_utilization_percentage: &target_cpu_utilization 75
+        scale_down_stabilization_window_seconds: 120
+        scaling_policy: kubernetes_default
+      cpu_metric:
+        type: ContainerResource
+        container: demo
   runtime:
     env:
       DEMO_CONSUMER_PROCESSING_ENABLED: true
@@ -111,14 +120,12 @@ targets:
         source: container_cpu
         strategy: replica_demand
         replace_cpu_trigger: true
-        target_utilization_percentage: 75
+        target_utilization_percentage: *target_cpu_utilization
         averaging_window: 60s
         observation_window: 1m
         query_step: 15s
         aggregation: average
         polling_interval_seconds: 15
-        scale_up: {max_pods: 2, period_seconds: 60, tolerance: 0.1}
-        scale_down: {max_pods: 1, period_seconds: 60, stabilization_window_seconds: 120}
 - <<: *ckc_target
   name: KEDA.no-jit
   application:
