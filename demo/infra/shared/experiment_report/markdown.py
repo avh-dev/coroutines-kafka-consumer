@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from .autoscaling import Autoscaler, autoscalers, differing_settings
+from .latency_distribution import format_delay_beyond_target
 from .model import ExperimentReport, TargetReport
 from .prometheus import POD_SERIES_SOURCES, application_pod_samples
 from .results_timeline import THROUGHPUT_WINDOW_SECONDS, drain_description, timeline_filename
@@ -80,19 +81,21 @@ def report_methodology() -> list[str]:
         "The percentage uses successful completions with a measured latency and an applicable target. "
         "The timeline sums these messages across topics by completion second. The red area is the part of the processed rate that finished above target.",
         "",
-        "For each target, the report pools positive latency excesses across all topics over the full run. Each successful completion above its topic limit contributes one observation equal to the measured E2E latency minus that limit. The largest per-target P99.9 excess guides the choice of shared histogram intervals. "
-        "For N ≥ 2 excesses, the one-based rank is min(N − 1, ceil(0.999 × N)). A target with one excess does not supply a percentile. If no target has two or more excesses, the smallest available positive excess guides the intervals.",
+        "The Delayed messages distribution pools delays beyond target across topics for each full run. Each successful completion above its topic's E2E target contributes its measured latency minus that threshold. The largest P99.9 delay beyond target across the compared runs guides the shared histogram intervals. "
+        "For N ≥ 2 delayed messages, the one-based rank is min(N − 1, ceil(0.999 × N)). Runs with at least two delayed messages contribute a percentile. If every run has fewer than two delayed messages, the smallest available delay beyond target guides the intervals.",
         "",
         "Compared targets share interval boundaries and a count axis. Each regular interval includes its upper endpoint. "
         "The report chooses the smallest interval from 1, 2, 5, 10, 30 and 60 seconds that gives at most ten columns "
         "including the final open-ended interval. For longer ranges, the tail follows nine 60-second intervals. "
-        "The maximum is shown beside each target's last occupied interval. Timeline smoothing affects only the charts. Full-run counts and percentiles use the underlying audit measurements.",
+        "The maximum delay beyond target is shown beside each run's last occupied interval. Timeline smoothing affects only the charts. Full-run counts and percentiles use the underlying audit measurements.",
         "",
         "Application pod counts use Prometheus Ready samples with a 30 s lookback, or observed application containers with a 60 s lookback when the Ready series is absent. "
         "A measurement window includes its start and excludes its end. Full run spans zero through the last observed chart second, including that endpoint. "
         "The average is the arithmetic mean of available samples. Zero is a valid observation, and gaps are left unfilled.",
         "",
         "Measurement-window E2E latency follows publication cohorts, including valid completions after the window. Cohort membership uses the publication audit timestamp. Prometheus rates and resource samples cover the corresponding time interval. Reserved CPU integrates configured requests for the application and dedicated Warmup Kafka across the full target, including preparation.",
+        "",
+        "In Measurement windows and Full run, the comparison multiplier uses the absolute E2E latency. The separate 'above target' line shows the delay beyond that topic's target. The report compares latency with the topic threshold before rounding. The histogram and tables show delays in seconds with millisecond precision below one second and up to two decimal places from one second onward.",
         "",
         "Temporal freshness groups keys by their longest gap between consecutive successful completions in the publication cohort. The thresholds are shared across targets in the same window.",
         "",
@@ -1151,7 +1154,7 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         'table.comparison tr.section th{background:#dbeafe;color:#172554;text-align:left;font-size:1.05em;padding:9px 8px}'
         'table.comparison tr.subsection th{background:#eaeef2;color:#24292f;text-align:left;padding:7px 8px;font-weight:650}'
         'table.comparison tr.nested-subsection th{background:#f6f8fa;color:#424a53;text-align:left;padding:6px 8px 6px 18px;font-weight:600;font-size:.94em}'
-        'table.comparison .delta{font-size:.82em;color:#57606a;font-weight:400}'
+        'table.comparison .delta,table.comparison .delay-beyond-target{font-size:.82em;color:#57606a;font-weight:400}'
         'table.comparison .no-issues,table.comparison .champion{color:#15803d;font-weight:600}'
         'table.comparison .champion .delta{color:#3f6212}'
         'table.comparison .freshness-zero-tail{color:#15803d;font-weight:600}'
@@ -2009,15 +2012,17 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                     for value, contract in zip(values, contracts, strict=True)
                 ]), "audit")
             ordering_violation_rows(topic, values, window=window)
+            distributions = [value.get("e2e_latency") or {} for value in values]
             for percentile in ("p50", "p95", "p99", "p999", "max"):
-                row(f"E2E latency {'p99.9' if percentile == 'p999' else percentile}", compared([
-                    (value.get("e2e_latency") or {}).get(percentile) for value in values
-                ], 0, " ms"), "audit")
+                latencies = [distribution.get(percentile) for distribution in distributions]
+                cells = compared(latencies, 0, " ms")
+                for index, (latency, distribution) in enumerate(zip(latencies, distributions, strict=True)):
+                    limit = distribution.get("limit_ms")
+                    if latency is not None and limit is not None and latency > limit:
+                        delay = escaped(format_delay_beyond_target(latency - limit))
+                        cells[index] += f'<br><span class="delay-beyond-target">{delay} above target</span>'
+                row(f"E2E latency {'p99.9' if percentile == 'p999' else percentile}", cells, "audit")
             if any(topic_latency_limits(item, [topic]) for item in evidence):
-                row("E2E target", [
-                    f"{limit:,g} ms" if (limit := (value.get("e2e_latency") or {}).get("limit_ms")) is not None else "—"
-                    for value in values
-                ], "audit")
                 row("Messages above E2E target", topic_slow_message_comparison(values), "audit")
             if any((value.get("dropped") or 0) > 0 for value in values):
                 render_temporal_freshness_rows(values)

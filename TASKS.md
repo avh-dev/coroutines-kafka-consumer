@@ -651,6 +651,7 @@
 | [INFRA-432](#infra-432) | Raise the local KEDA control experiment to 9,000 TPS and rename it. | DONE |
 | [INFRA-433](#infra-433) | Add a local 9,000 TPS KEDA experiment with a linear ramp. | DONE |
 | [INFRA-434](#infra-434) | Set the linear autoscaling comparison to 8,000 TPS and restore the HPA baseline. | DONE |
+| [INFRA-435](#infra-435) | Show delay beyond the topic E2E target in histograms and measurement tables. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8159,3 +8160,14 @@ Lower the linear experiment peak to 8,000 TPS and update its catalog name.
 Run the standard CPU HPA baseline first, followed by full-CPU and JIT-filtered KEDA with their existing 60-second rate windows and scaling policies.
 Keep the 25-minute ramp, ten-minute plateau, and measurement window at minutes 30–35.
 Passed 100 shared orchestration tests and an internal-lab launch dry run. Verified all three generated autoscalers and the load profile for each target.
+
+<a id="infra-435"></a>
+### INFRA-435 - Show delay beyond the E2E target
+
+_Date: 2026-12-15_
+
+Label the histogram Delayed messages distribution and use the same signed seconds format for its maximum and all topic latency rows in Measurement windows and Full run.
+Remove the histogram's redundant count caption, lower the horizontal axis title by 15 px, and use smaller, lighter text for the maximum.
+Show the delay as a small gray "above target" note below the absolute latency and its baseline comparison. Remove the repeated E2E target row.
+Update the methodology to explain the pooled histogram and the per-topic values in the tables.
+Passed 309 internal-lab, 108 AWS, and 11 shared report tests. Verified matching maxima, identical report model data, and Chromium rendering with and without CSS on `20261215T071227Z`. Measured a 20 px gap below the maximum label in all three histograms.

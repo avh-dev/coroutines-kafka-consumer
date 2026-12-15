@@ -9,6 +9,14 @@ from dataclasses import dataclass
 from .model import TargetReport
 
 
+def format_delay_beyond_target(delay_ms: float) -> str:
+    if delay_ms < 1:
+        return "< +0.001 s"
+    decimals = 3 if delay_ms < 1_000 else 2
+    seconds = f"{delay_ms / 1_000:+.{decimals}f}".rstrip("0").rstrip(".")
+    return f"{seconds} s"
+
+
 @dataclass
 class LatencyDistribution:
     assessed: int

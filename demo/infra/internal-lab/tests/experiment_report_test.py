@@ -33,6 +33,7 @@ from experiment_report.analyze import (  # noqa: E402
 from experiment_report.generate import generate_experiment_reports, write_report  # noqa: E402
 from experiment_report.latency_distribution import (  # noqa: E402
     LatencyDistribution,
+    format_delay_beyond_target,
     shared_latency_boundaries,
     target_latency_distribution,
 )
@@ -1845,7 +1846,7 @@ class ExperimentReportTest(unittest.TestCase):
         second, compliant, missing = deepcopy(first), deepcopy(first), deepcopy(first)
         report.targets.extend((second, compliant, missing))
         for target, histograms, violations in (
-            (first, ({2_000: 80, 3_000: 300, 3_001: 20}, {3_000: 10, 4_000: 10, 7_000: 79, 10_000_000: 1}), 410),
+            (first, ({2_000: 80, 3_000: 300, 3_001: 20}, {3_000: 10, 4_000: 10, 7_000: 79, 10_000_014: 1}), 410),
             (second, ({2_000: 50, 5_000: 39, 8_000: 10, 500_000: 1}, {3_000: 400}), 50),
             (compliant, ({2_000: 400}, {3_000: 100}), 0),
         ):
@@ -1864,7 +1865,7 @@ class ExperimentReportTest(unittest.TestCase):
                     "timeline": {"window_seconds": 60, "threshold_ms": limit, "points": [{"second": 30, "p99_ms": 3_000}]},
                     "e2e_latency": {
                         "histogram_ms": histogram, "limit_ms": limit, "assessed": sum(histogram.values()),
-                        "count": sum(histogram.values()), "p999": 3_001,
+                        "count": sum(histogram.values()), "p999": 3_001, "max": max(histogram),
                         "exceeded": sum(count for latency, count in histogram.items() if latency > limit),
                     },
                 }
@@ -1887,7 +1888,8 @@ class ExperimentReportTest(unittest.TestCase):
             return sum(float(segment.get("height")) for segment in group.findall("svg:rect", namespace))
 
         self.assertAlmostEqual(310 / 39, bar_height(groups[0][0]) / bar_height(groups[1][2]), places=3)
-        self.assertIn("(max 9997 s)", "".join(groups[0][-1].itertext()))
+        self.assertIn("(max +9997.01 s)", "".join(groups[0][-1].itertext()))
+        self.assertIn("(max +498 s)", "".join(groups[1][-1].itertext()))
         for target, bins in zip((first, second), groups[:2], strict=True):
             self.assertEqual(target.delivery["e2e_latency"]["exceeded"], sum(int(group.get("data-count")) for group in bins))
         self.assertEqual([], groups[2])
@@ -1895,20 +1897,36 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertIn("No messages above target", "".join(documents[2].itertext()))
         self.assertIn("Latency distribution unavailable", "".join(documents[3].itertext()))
         document = documents[0]
+        labels_in_chart = [text.text for text in document.findall(".//svg:text", namespace)]
+        for caption in ("Delayed messages distribution", "Delay beyond E2E target · s",
+                        "Within E2E target", "Above E2E target"):
+            self.assertIn(caption, labels_in_chart)
+        self.assertNotIn("messages", labels_in_chart)
         plot = document.find('svg:rect[@data-distribution-plot="true"]', namespace)
         self.assertEqual(176, float(plot.get("height")))
+        panel_selector = 'svg:rect[@data-panel="latency-distribution"]'
+        panel = document.find(panel_selector, namespace)
+        self.assertEqual(panel.attrib, documents[1].find(panel_selector, namespace).attrib)
+        self.assertEqual(plot.attrib, documents[1].find('svg:rect[@data-distribution-plot="true"]', namespace).attrib)
+        axis_title = next(text for text in document.findall("svg:text", namespace)
+                          if text.text == "Delay beyond E2E target · s")
+        label_y = float(axis_title.get("y"))
+        chart_bottom = float(plot.get("y")) + float(plot.get("height"))
+        self.assertEqual(84, label_y - chart_bottom)
+        self.assertEqual(20, float(panel.get("y")) + float(panel.get("height")) - label_y)
+        maximum = groups[0][-1].find('svg:text[@class="histogram-max"]', namespace)
+        self.assertEqual("(max +9997.01 s)", maximum.text)
+        self.assertEqual(47, float(maximum.get("y")) - chart_bottom)
         metric = next(text for text in document.findall("svg:text", namespace)
                       if "target-within" in text.get("class", ""))
         legend = [text for text in document.findall('svg:text[@class="legend-label"]', namespace)
                   if text.text == "order.events.v1"][0]
-        messages = next(text for text in document.findall("svg:text", namespace) if text.text == "messages")
-        metric_y, legend_y, messages_y, plot_y = (float(element.get("y")) for element in (metric, legend, messages, plot))
+        metric_y, legend_y, plot_y = (float(element.get("y")) for element in (metric, legend, plot))
         divider, = [line for line in document.findall("svg:line", namespace)
                     if metric_y < float(line.get("y1")) == float(line.get("y2")) < legend_y]
         self.assertGreaterEqual(float(divider.get("y1")) - metric_y, 27)
         self.assertGreaterEqual(legend_y - float(divider.get("y1")), 34)
-        self.assertGreaterEqual(messages_y - legend_y, 30)
-        self.assertGreaterEqual(plot_y - messages_y, 16)
+        self.assertGreaterEqual(plot_y - legend_y, 46)
         areas = documents[0].findall('svg:path[@data-area]', namespace)
         self.assertEqual(["processed", "above_sla"], [area.get("data-area") for area in areas])
         green_path, red_path = (area.get("d") for area in areas)
@@ -1919,10 +1937,63 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertLess(float(green_path.split("V")[1].split("L")[0]), float(red_path.split("V")[1].split("L")[0]))
         self.assertIn("60 s window", "".join(documents[0].itertext()))
         markdown = render_markdown(report)
+        full_run = markdown.split("### Full run", 1)[1]
+        self.assertIn('10,000,014 ms<br><span class="delta">baseline</span>'
+                      '<br><span class="delay-beyond-target">+9997.01 s above target</span>', full_run)
         self.assertIn("410 / 500 · 82.000%", markdown)
         self.assertIn("50 / 500 · 10.000%", markdown)
         self.assertIn("E2E latency p99.9", markdown)
         self.assertNotIn("Time when p99 was above", markdown)
+
+    def test_measurement_tables_show_delay_beyond_each_topic_target(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            summary_path = self.fixture(root)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))["experiments"][0]
+            report = analyze_experiment("set-a", summary, root / "lab", "http://prometheus.invalid")
+        baseline = report.targets[0]
+        treatment, no_limit = deepcopy(baseline), deepcopy(baseline)
+        treatment.name, no_limit.name = "treatment", "no limit"
+        report.targets = [baseline, treatment, no_limit]
+        topic = "order.events.v1"
+        window = {"name": "Steady state", "start_seconds": 20, "duration_seconds": 30}
+        for target, limit, metrics in (
+            (baseline, 1_000, (1_005, 1_120, 2_200, 5_960, 28_814)),
+            (treatment, 500, (499, 500, 500.1, 620, 5_460)),
+            (no_limit, None, (2_000, 2_000, 2_000, 2_000, 7_000)),
+        ):
+            latency = dict(zip(("p50", "p95", "p99", "p999", "max"), metrics, strict=True))
+            evidence = {topic: {"published": 1, "e2e_latency": {**latency, "limit_ms": limit}}}
+            target.topic_evidence = evidence
+            target.measurement_windows = [{**window, "topic_evidence": evidence}]
+
+        markdown = render_markdown(report)
+        window_table, full_run_table = markdown.split("### Steady state window", 1)[1].split("### Full run", 1)
+        for table in (window_table, full_run_table):
+            for percentile, expected in zip(
+                ("p50", "p95", "p99", "p99.9", "max"),
+                ("+0.005 s", "+0.12 s", "+1.2 s", "+4.96 s", "+27.81 s"),
+                strict=True,
+            ):
+                row = next(line for line in table.splitlines() if f">E2E latency {percentile}<" in line)
+                self.assertIn('<span class="delta">baseline</span>'
+                              f'<br><span class="delay-beyond-target">{expected} above target</span>', row)
+                if percentile in {"p50", "p95"}:
+                    self.assertEqual(1, row.count('class="delay-beyond-target"'))
+                else:
+                    self.assertEqual(2, row.count('class="delay-beyond-target"'))
+            self.assertIn('<span class="champion">5,460 ms<br><span class="delta">5.28× lower</span></span>'
+                          '<br><span class="delay-beyond-target">+4.96 s above target</span>', table)
+            self.assertIn('<span class="champion">500 ms<br><span class="delta">4.40× lower</span></span>'
+                          '<br><span class="delay-beyond-target">&lt; +0.001 s above target</span>', table)
+            self.assertNotIn('<th scope="row">E2E target', table)
+
+    def test_delay_beyond_target_format_preserves_small_values(self) -> None:
+        for milliseconds, display in ((0.1, "< +0.001 s"), (5, "+0.005 s"), (125, "+0.125 s"),
+                                      (120, "+0.12 s"), (1_000, "+1 s"), (1_200, "+1.2 s"),
+                                      (4_960, "+4.96 s"), (27_814, "+27.81 s")):
+            with self.subTest(milliseconds=milliseconds):
+                self.assertEqual(display, format_delay_beyond_target(milliseconds))
 
     def test_report_renders_saved_autoscaling_manifests_offline(self) -> None:
         query = (
@@ -3258,7 +3329,10 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual(33554432, order_configuration["producer"]["buffer_memory"])
             markdown = outputs[0].read_text(encoding="utf-8")
             self.assertIn("steady-state window · 20–50 s", markdown)
-            window = markdown.split("## Measurement windows", 1)[1].split("### Full run", 1)[0]
+            window, full_run = markdown.split("## Measurement windows", 1)[1].split("### Full run", 1)
+            for section in (window, full_run):
+                self.assertNotIn('<th scope="row">E2E target', section)
+                self.assertIn('<th scope="row">Messages above E2E target', section)
             self.assertIn('<span class="topic-name">order.events.v1</span>', window)
             self.assertIn(">E2E latency p99<span", window)
             self.assertRegex(window, r'Messages above E2E target<span[^>]+>A</span></th><td><span class="no-issues">0</span>')
