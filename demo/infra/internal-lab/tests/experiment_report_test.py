@@ -1555,11 +1555,12 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertEqual([image], report.to_dict()["targets"][0]["provenance"]["images"])
             report_text = render_markdown(report)
             self.assertIn(
-                "KEDA · 1–12 pods<br>Target CPU: 75% of request<br>Signal: Thread Stats CPU, excluding JIT",
+                "HPA + KEDA · 1–12 pods<br>Target CPU: 75% of request<br>Signal: Thread Stats CPU, excluding JIT",
                 report_text,
             )
             self.assertIn("<summary>Autoscaling details</summary>", report_text)
-            self.assertIn("Trigger: Prometheus (total-effective-cpu, AverageValue)", report_text)
+            self.assertIn("Source: Prometheus<br>Trigger name: total-effective-cpu<br>Metric target type: AverageValue",
+                          report_text)
             self.assertIn("Query unavailable", report_text)
             comparison = deepcopy(report)
             hpa_target = comparison.targets[0]
@@ -2011,13 +2012,16 @@ class ExperimentReportTest(unittest.TestCase):
         scaled = {
             "kind": "ScaledObject",
             "spec": {"scaleTargetRef": {"name": "ckc-demo"}, "pollingInterval": 17, "triggers": [
+                {"type": "cpu", "metricType": "Utilization", "metadata": {"value": "77"}},
                 {"type": "prometheus", "name": "total-effective-cpu", "metricType": "AverageValue",
                  "metadata": {"query": query, "threshold": "0.3", "activationThreshold": "0",
                               "ignoreNullValues": "false", "serverAddress": "http://secret-server:9090",
                               "password": "secret-password"}},
                 {"type": "prometheus", "name": "records", "metricType": "Value",
                  "metadata": {"query": other_query, "threshold": "99"}},
-                {"type": "kafka", "name": "lag", "metadata": {"bootstrapServers": "secret-broker"}},
+                {"type": "kafka", "name": "lag", "metricType": "AverageValue",
+                 "metadata": {"lagThreshold": "300", "activationLagThreshold": "5", "offsetResetPolicy": "earliest",
+                              "bootstrapServers": "secret-broker"}},
             ]},
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -2047,40 +2051,77 @@ class ExperimentReportTest(unittest.TestCase):
         restored = ExperimentReport.from_dict(saved)
         keda_target = restored.targets[0]
         keda_target.name = "KEDA"
+        keda_target.configuration["dispatcher_threads"] = 2
+        keda_target.configuration["resources"] = {"requests": {"cpu": "500m"}}
         keda_target.configuration["hpa"] = {
             "enabled": True,
             "hot_pod_cpu": {"strategy": "replica_demand", "source": "thread_stats_excluding_jit",
-                            "replace_cpu_trigger": True, "averaging_window": "60s"},
+                            "averaging_window": "60s"},
         }
         hpa_target = report_hpa.targets[0]
         hpa_target.name = "HPA"
+        hpa_target.configuration["dispatcher_threads"] = 1
         hpa_target.configuration["hpa"] = {"enabled": True, "targetCPUUtilizationPercentage": 75}
         restored.targets.insert(0, hpa_target)
+        restored.environment["environment"] = "internal-lab"
         markdown = render_markdown(restored)
+        summary_row = next(line for line in markdown.splitlines() if ">Autoscaling configuration<" in line)
+        self.assertIn("Target CPU: 81% of request", summary_row)
+        self.assertIn("Target CPU: 77% of request", summary_row)
+        self.assertIn("Prometheus target CPU: 60% of request", summary_row)
+        self.assertIn("Target lag: 300 messages", summary_row)
+        self.assertNotIn("Target CPU: 75% of request", summary_row)
+        self.assertNotIn("Target CPU: 70% of request", summary_row)
+        execution_row = next(line for line in markdown.splitlines() if ">Consumer execution model<" in line)
+        self.assertIn("Coroutine dispatcher — 1 fixed platform thread</td>", execution_row)
+        self.assertIn("Coroutine dispatcher — 2 fixed platform threads</td>", execution_row)
         details = markdown.split("<summary>Autoscaling details</summary>", 1)[1].split("</details>", 1)[0]
         hpa_details, keda_details = details.split("<strong>KEDA</strong>", 1)
         for label in (
-            "Kubernetes Resource Metrics API (metrics.k8s.io)", "Metric source type: Resource",
+            "Autoscaler: Kubernetes HPA", "HPA configuration: Direct",
+            "Metric source type: Resource<br>Metrics API: metrics.k8s.io<br>Metric provider: Metrics Server",
             "Resource: cpu", "Metric target type: Utilization", "Target CPU: 81% of request",
         ):
             self.assertIn(label, hpa_details)
         self.assertNotIn("promql", hpa_details)
         self.assertNotIn("Query unavailable", hpa_details)
+        self.assertNotIn("Metric provider: Metrics Server", render_markdown(
+            ExperimentReport.from_dict({**restored.to_dict(), "environment": {}}),
+        ))
         for label in (
-            "Trigger name: total-effective-cpu", "Metric type: AverageValue",
+            "Autoscaler: Kubernetes HPA", "HPA configuration: KEDA ScaledObject",
+            "Target CPU: 77% of request", "Target lag: 300 messages",
+            "Prometheus target CPU: 60% of request",
+            "Resource: cpu<br>Metric target type: Utilization",
+            "Trigger name: total-effective-cpu<br>Metric target type: AverageValue",
+            "Trigger name: records<br>Metric target type: Value",
             "Prometheus threshold: 0.3 CPU (300m per pod)",
             "Prometheus metrics: thread_stats_cpu_seconds_total", "Prometheus metrics: fixture_records_total",
-            "Built-in CPU trigger: Disabled", "Scrape interval: 9s (ckc-demo)", "Scrape interval: 11s (records)",
+            "Built-in CPU trigger: Enabled", "Scrape interval: 9s (ckc-demo)", "Scrape interval: 11s (records)",
             "CPU rate window: 30s", "Observation window: 1m (avg)",
             "Prometheus query step: 15s", "KEDA polling interval: 17s",
+            "Source: Kafka<br>Trigger name: lag<br>Metric target type: AverageValue"
+            "<br>Lag threshold: 300 messages<br>Activation lag: 5 messages<br>Offset reset policy: earliest",
         ):
             self.assertIn(label, keda_details)
+        self.assertEqual(1, keda_details.count("Metric source type: Resource<br>Metrics API: metrics.k8s.io"))
+        self.assertEqual(3, keda_details.count(
+            "Metric source type: External<br>Metrics API: external.metrics.k8s.io<br>Metric provider: KEDA",
+        ))
         self.assertIn(f"```promql\n{query}\n```", keda_details)
         self.assertIn(f"```promql\n{other_query}\n```", keda_details)
         self.assertEqual(2, keda_details.count("```promql"))
         self.assertNotIn("CPU rate window: 60s", keda_details)
         self.assertNotIn("Query unavailable", keda_details)
         self.assertNotIn("secret-", markdown + repr(saved["targets"][0]["autoscaling_evidence"]))
+
+        no_scrape_interval = deepcopy(restored)
+        old_settings = no_scrape_interval.targets[1].autoscaling_evidence["ckc-demo"]["prometheus_triggers"][0]["settings"]
+        old_settings["Scrape interval"] = "Unknown"
+        old_markdown = render_markdown(no_scrape_interval)
+        self.assertNotIn("Scrape interval: Unknown", old_markdown)
+        self.assertIn("Scrape interval: 11s (records)", old_markdown)
+        self.assertIn(f"```promql\n{query}\n```", old_markdown)
 
         legacy = restored.to_dict()
         del legacy["targets"][1]["autoscaling_evidence"]
@@ -2090,7 +2131,7 @@ class ExperimentReportTest(unittest.TestCase):
             deployment_mode="per_topic", workloads={"order": {"hpa": {"enabled": True, "kafka_lag": {"lag_threshold": 1000}}}},
         )
         lag_markdown = render_markdown(legacy_report)
-        self.assertIn("Kafka (consumer-lag, AverageValue)", lag_markdown)
+        self.assertIn("Source: Kafka<br>Trigger name: consumer-lag<br>Metric target type: AverageValue", lag_markdown)
         self.assertNotIn("Query unavailable", lag_markdown)
 
     def test_latency_excess_uses_strict_target_and_sparse_histogram_rank(self) -> None:

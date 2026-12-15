@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,30 @@ class Autoscaler:
     signal: str
     settings: dict[str, str]
     prometheus_metric: str | None = None
+    resource_metric: dict[str, Any] | None = None
+    external_metric: dict[str, Any] | None = None
+    evidence: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def configuration_kind(self) -> str:
+        return self.evidence.get("kind") or self.kind
+
+    @property
+    def configuration_label(self) -> str:
+        return "HPA + KEDA" if self.configuration_kind == "KEDA" else "HPA"
+
+    @property
+    def resource_metrics(self) -> list[dict[str, Any]]:
+        if not self.evidence:
+            return [self.resource_metric] if self.resource_metric else []
+        if self.configuration_kind == "HPA":
+            return self.evidence.get("resource_metrics", [])
+        if "cpu_trigger" in self.evidence:
+            cpu_trigger = self.evidence["cpu_trigger"]
+            return [cpu_trigger] if cpu_trigger else []
+        if self.evidence.get("built_in_cpu"):
+            return [{"type": "Resource", "resource": "cpu", "target_type": "Utilization"}]
+        return []
 
 
 # These scrape jobs provide the CPU series used by the deployment planner.
@@ -62,10 +86,8 @@ def promql_settings(query: str, scrape_config: dict[str, Any]) -> dict[str, str]
         job: jobs.get(job, {}).get("scrape_interval", default_interval) if job in jobs else None
         for job in sorted(expected_jobs)
     }
-    settings["Scrape interval"] = (
-        " · ".join(f"{interval} ({job})" for job, interval in intervals.items())
-        if intervals and all(intervals.values()) else "Unknown"
-    )
+    if intervals and all(intervals.values()):
+        settings["Scrape interval"] = " · ".join(f"{interval} ({job})" for job, interval in intervals.items())
 
     rate_windows = dict.fromkeys(re.findall(
         rf"\brate\s*\(\s*[^()]+?\[\s*({PROMQL_DURATION})\s*\]\s*\)", expression,
@@ -115,15 +137,37 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
         else:
             triggers = spec.get("triggers") or []
             prometheus = []
+            kafka = []
+            cpu = None
             for trigger in triggers:
-                if trigger.get("type") != "prometheus":
-                    continue
+                trigger_type = trigger.get("type")
+                metric_type = trigger.get("metricType")
                 metadata = trigger.get("metadata") or {}
+                if trigger_type == "cpu":
+                    cpu = {
+                        "type": "ContainerResource" if metadata.get("containerName") else "Resource",
+                        "resource": "cpu",
+                        "target_type": metric_type,
+                    }
+                    if metric_type == "Utilization":
+                        cpu["utilization"] = metadata.get("value")
+                    continue
+                if trigger_type == "kafka":
+                    kafka.append({
+                        "name": trigger.get("name"),
+                        "metric_type": metric_type or "AverageValue",
+                        "threshold": metadata.get("lagThreshold"),
+                        "activation_threshold": metadata.get("activationLagThreshold"),
+                        "offset_reset_policy": metadata.get("offsetResetPolicy"),
+                    })
+                    continue
+                if trigger_type != "prometheus":
+                    continue
                 query = metadata.get("query")
                 query = query if isinstance(query, str) and query.strip() else None
                 prometheus.append({
                     "name": trigger.get("name"),
-                    "metric_type": trigger.get("metricType"),
+                    "metric_type": metric_type or "AverageValue",
                     "threshold": metadata.get("threshold"),
                     "activation_threshold": metadata.get("activationThreshold"),
                     "ignore_null_values": metadata.get("ignoreNullValues"),
@@ -133,8 +177,10 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
             result[deployment] = {
                 "kind": "KEDA",
                 "polling_interval": spec.get("pollingInterval"),
-                "built_in_cpu": any(trigger.get("type") == "cpu" for trigger in triggers),
+                "built_in_cpu": cpu is not None,
+                "cpu_trigger": cpu,
                 "prometheus_triggers": prometheus,
+                "kafka_triggers": kafka,
             }
     return result
 
@@ -173,11 +219,15 @@ def autoscalers(target: TargetReport) -> list[Autoscaler]:
         hpa = (workload or {}).get("hpa") or {}
         if hpa.get("enabled"):
             requests = (workload.get("resources") or {}).get("requests") or {}
-            result.append(describe_autoscaler(name, hpa, cpu_cores(requests.get("cpu"))))
+            deployment = f"ckc-demo-{name}" if name else "ckc-demo"
+            evidence = target.autoscaling_evidence.get(deployment) or {}
+            result.append(describe_autoscaler(name, hpa, cpu_cores(requests.get("cpu")), evidence))
     return result
 
 
-def describe_autoscaler(name: str, hpa: dict[str, Any], cpu_request_cores: float | None) -> Autoscaler:
+def describe_autoscaler(
+    name: str, hpa: dict[str, Any], cpu_request_cores: float | None, evidence: dict[str, Any],
+) -> Autoscaler:
     cpu = value(hpa, "hot_pod_cpu", "hotPodCpu") or {}
     lag = value(hpa, "kafka_lag", "kafkaLag") or {}
     cpu = cpu if cpu.get("enabled", True) else {}
@@ -196,6 +246,8 @@ def describe_autoscaler(name: str, hpa: dict[str, Any], cpu_request_cores: float
     maximum = value(hpa, "max_replicas", "maxReplicas")
     pods = f"{minimum}–{maximum}" if minimum is not None and maximum is not None else "—"
     cpu_target = value(hpa, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70)
+    resource_metric = {"type": "Resource", "resource": "cpu", "target_type": "Utilization"}
+    external_metric = None
     targets = {"Target CPU": f"{cpu_target}% of request"}
     signal = "Kubernetes CPU"
     prometheus_metric = None
@@ -209,8 +261,14 @@ def describe_autoscaler(name: str, hpa: dict[str, Any], cpu_request_cores: float
         prometheus_metric = "thread_stats_cpu_seconds_total" if thread_stats else "container_cpu_usage_seconds_total"
         if replace:
             targets.clear()
+            resource_metric = None
         else:
             signal = f"Kubernetes CPU + {signal}"
+        external_metric = {
+            "source": "Prometheus",
+            "name": "total-effective-cpu" if replica_demand else "hot-pod-cpu",
+            "metric_type": "AverageValue" if replica_demand else "Value",
+        }
         if replica_demand:
             utilization = value(cpu, "target_utilization_percentage", "targetUtilizationPercentage", 75)
             targets["Target CPU" if replace else "Prometheus target CPU"] = f"{utilization}% of request"
@@ -237,6 +295,7 @@ def describe_autoscaler(name: str, hpa: dict[str, Any], cpu_request_cores: float
         add("Trigger", "Kafka (consumer-lag, AverageValue)")
         add("Activation lag", value(lag, "activation_lag_threshold", "activationLagThreshold", 0), " messages")
         add("Offset reset policy", value(lag, "offset_reset_policy", "offsetResetPolicy", "latest"))
+        external_metric = {"source": "Kafka", "name": "consumer-lag", "metric_type": "AverageValue"}
 
     for label, snake, camel in (("Scale-up", "scale_up", "scaleUp"), ("Scale-down", "scale_down", "scaleDown")):
         policy = value(cpu or hpa, snake, camel) or {}
@@ -262,7 +321,27 @@ def describe_autoscaler(name: str, hpa: dict[str, Any], cpu_request_cores: float
             stabilization = down_window if snake == "scale_down" else None
         add(f"{label} stabilization", stabilization, "s")
 
-    return Autoscaler(name, kind, pods, targets, signal, settings, prometheus_metric)
+    autoscaler = Autoscaler(
+        name, kind, pods, targets, signal, settings, prometheus_metric, resource_metric, external_metric, evidence,
+    )
+    resource_metrics = autoscaler.resource_metrics
+    for metric in resource_metrics:
+        if metric.get("resource") == "cpu" and (utilization := metric.get("utilization")) is not None:
+            targets["Target CPU"] = f"{utilization}% of request"
+    for trigger in evidence.get("prometheus_triggers") or []:
+        threshold = trigger.get("threshold")
+        if trigger.get("name") == "total-effective-cpu" and cpu_request_cores:
+            if (cores := cpu_cores(str(threshold))) is not None:
+                has_resource_cpu = any(metric.get("resource") == "cpu" for metric in resource_metrics)
+                label = "Prometheus target CPU" if has_resource_cpu else "Target CPU"
+                targets[label] = f"{100 * cores / cpu_request_cores:g}% of request"
+        elif trigger.get("name") == "hot-pod-cpu" and threshold is not None:
+            targets["Hot-pod threshold"] = f"{threshold}% of request"
+    kafka_triggers = evidence.get("kafka_triggers") or []
+    if len(kafka_triggers) == 1 and (threshold := kafka_triggers[0].get("threshold")) is not None:
+        targets["Target lag"] = f"{threshold} messages"
+    add("KEDA polling interval", evidence.get("polling_interval"), "s")
+    return autoscaler
 
 
 def differing_settings(autoscaler: Autoscaler, peers: list[Autoscaler]) -> dict[str, str]:

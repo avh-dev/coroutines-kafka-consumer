@@ -1,9 +1,11 @@
 schema_version: 2
 name: ckc-thread-stats-autoscaling-8k-keda-rate-60s-linear-local
 description: >-
-  Compare standard CPU HPA, KEDA with full container CPU, and KEDA with Thread
-  Stats CPU excluding native JIT compilation. Both KEDA targets use a 60-second
-  CPU rate window and the original scaling policies. Ramp linearly from zero to
+  Compare three Kubernetes HPA configurations: standard CPU resource metrics,
+  KEDA-provided container CPU metrics, and KEDA-provided Thread Stats CPU metrics
+  excluding native JIT compilation. Both KEDA configurations use identical
+  scaling policies, a 60-second CPU rate window and a one-minute averaging
+  window. Ramp linearly from zero to
   8,000 TPS over 25 minutes and end the load after the ten-minute peak plateau.
   Measure the final five minutes of the plateau.
 workload:
