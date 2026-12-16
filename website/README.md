@@ -41,6 +41,38 @@ Replace `optilab` with the hostname or IP address you use. Without a matching
 origin, Zensical can return HTTP 400 or reject the live reload WebSocket.
 The preview server has no authentication. Keep it off the public internet.
 
+## Visual review
+
+With `serve` running, open the [component gallery](http://127.0.0.1:8000/preview/)
+and the [wide table](http://127.0.0.1:8000/preview/wide/). Substitute your
+preview host and port when reviewing remotely. Zensical treats everything
+under `docs/preview/` as a draft, including the gallery CSS, script and SVGs.
+These files are excluded from production.
+
+The initial palette follows the browser's color preference. Use the moon or
+sun in the header to switch themes. Review the same page in both themes and
+at phone width. Check that long code lines and tables scroll independently
+and that links, status labels and captions remain readable.
+
+### Styling a page
+
+- Keep prose in the default article column (up to 40rem including padding).
+  For technical comparisons, set `layout: wide` in the Markdown front matter.
+  Add `hide: [navigation, toc]` when the table needs the full 76rem grid.
+- Use Markdown headings, tables, fenced code, notes, warnings and figures.
+  See [the gallery source](../docs/preview/index.md) for button, badge and card markup.
+- Change shared colors and component rules in [ckc.css](../docs/assets/stylesheets/ckc.css).
+  Iris marks actions and links. Mint, amber and coral accompany explicit
+  status text. The gallery reads its swatch values from the theme variables.
+- Keep template overrides under `website/templates/`. The header and favicon
+  use the same [CKC mark](../docs/assets/images/ckc.svg). Preserve the gap
+  between the sphere and the outer C. The negative space forms a second C.
+
+The site serves Latin variable WOFF2 fonts locally. The source packages are
+[`@fontsource-variable/inter` 5.3.2](https://www.npmjs.com/package/@fontsource-variable/inter/v/5.3.2)
+for prose and [`@fontsource-variable/jetbrains-mono` 5.3.1](https://www.npmjs.com/package/@fontsource-variable/jetbrains-mono/v/5.3.1)
+for code. Their SIL Open Font Licenses are included in `docs/assets/fonts/`.
+
 ## Production build
 
 ```bash
@@ -79,7 +111,6 @@ the navigation. Keep repository-only content in the exclusions in
 `zensical.toml`. These currently cover `docs/design/`, the legacy
 `docs/Experiments/` registry and the old Micrometer screenshots.
 
-As the site grows, put theme overrides in `website/templates/`, schemas in
-`website/schemas/` and public styles, scripts and graphics under
+Keep schemas in `website/schemas/` and public styles, scripts and graphics under
 `docs/assets/{stylesheets,javascript,images}/` so Zensical watches and copies
 them directly. Reserve `docs/experiments/` for publication sources.

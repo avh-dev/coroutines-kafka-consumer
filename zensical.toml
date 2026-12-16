@@ -3,6 +3,8 @@ site_name = "Coroutines Kafka Consumer"
 site_description = "An experimental Kotlin library for concurrent Kafka consumers with coroutines."
 docs_dir = "docs"
 site_dir = "build/website/work"
+extra_css = ["assets/stylesheets/ckc.css"]
+draft_docs = "/preview/"
 dev_addr = "127.0.0.1:8000"
 
 # Keep repository-only notes and the legacy GitHub registry out of the site.
@@ -14,3 +16,19 @@ exclude_docs = """
 
 [project.theme]
 font = false
+custom_dir = "website/templates"
+logo = "assets/images/ckc.svg"
+favicon = "assets/images/ckc.svg"
+features = ["content.code.copy"]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to light mode"
