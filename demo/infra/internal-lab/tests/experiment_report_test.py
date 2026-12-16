@@ -354,6 +354,7 @@ class ExperimentReportTest(unittest.TestCase):
             experiment_path,
             {
                 "name": "comparison",
+                "full-name": "Comparison <one> & two",
                 "description": "Compare <one> & two.",
                 "acceptance": {
                     "criteria": [{
@@ -2524,8 +2525,20 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertNotRegex(environment_svg, r'<path d="M[^"]* C')
             self.assertIn("## Experiment conditions", markdown)
             self.assertIn("environment-topology.svg", markdown)
-            self.assertTrue(markdown.startswith("# CKC Lab Experiment Report\n\n## comparison\n"))
-            self.assertIn('<p class="report-execution-time">2026-08-07 10:00–10:02 UTC · Duration 2m</p>', markdown)
+            self.assertEqual("Comparison <one> & two", model["full_name"])
+            self.assertIn("<h1>Comparison &lt;one&gt; &amp; two</h1>", markdown)
+            self.assertIn("<dt>Experiment ID</dt><dd>comparison</dd>", markdown)
+            self.assertIn("<dt>Run ID</dt><dd>set-a</dd>", markdown)
+            self.assertIn("<dt>Environment</dt><dd>internal-lab</dd>", markdown)
+            self.assertIn("<dt>Execution</dt><dd>2026-08-07 10:00–10:02 UTC</dd>", markdown)
+            self.assertIn("<dt>Duration</dt><dd>2m</dd>", markdown)
+            self.assertIn("<dt>Generated</dt><dd>2026-08-07 12:00:00 UTC</dd>", markdown)
+            self.assertIn("</header>\n\n## Experiment goal", markdown)
+            del model["full_name"]
+            model["experiment_set_id"] = "20260807T100001Z"
+            legacy_markdown = render_markdown(ExperimentReport.from_dict(model))
+            self.assertIn("<h1>comparison</h1>", legacy_markdown)
+            self.assertIn("<dt>Run ID</dt><dd>20260807T1000Z</dd>", legacy_markdown)
             self.assertIn("## Experiment goal\n\nCompare &lt;one&gt; &amp; two.", markdown)
             self.assertIn("### Initial HTTP stub behavior", markdown)
             self.assertLess(markdown.index("## Experiment goal"), markdown.index("## Experiment conditions"))

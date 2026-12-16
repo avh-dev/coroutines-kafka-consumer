@@ -88,6 +88,7 @@ def resolve_experiment_definition(
         experiment_path=experiment_path,
         experiment={
             "name": snapshot["name"],
+            **({"full-name": snapshot["full-name"]} if "full-name" in snapshot else {}),
             "description": snapshot["description"],
             "targets": [target_to_runner(target) for target in snapshot["targets"]],
             "environment": copy.deepcopy(snapshot["environment"]),

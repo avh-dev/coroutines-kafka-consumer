@@ -91,6 +91,7 @@ class CanonicalExperimentContractTest(unittest.TestCase):
 
     def test_resolves_self_contained_experiment_for_selected_environment(self) -> None:
         experiment = canonical_experiment()
+        experiment["full-name"] = " Portable smoke comparison "
         resolved = resolve_experiment_definition(
             self.write(experiment),
             environment="aws",
@@ -98,6 +99,8 @@ class CanonicalExperimentContractTest(unittest.TestCase):
 
         self.assertEqual(2, resolved.schema_version)
         self.assertEqual("aws", resolved.environment)
+        self.assertEqual("portable-smoke", resolved.name)
+        self.assertEqual("Portable smoke comparison", resolved.snapshot["full-name"])
         self.assertEqual("smoke", resolved.lab_profile)
         self.assertIsNone(resolved.acceptance)
         self.assertEqual(100, resolved.test.definition["load_test"]["base_tps"])

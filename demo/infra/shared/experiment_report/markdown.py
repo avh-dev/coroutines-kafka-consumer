@@ -3,7 +3,7 @@ from __future__ import annotations
 import html
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from .autoscaling import Autoscaler, autoscalers, differing_settings
@@ -138,42 +138,37 @@ def percentile_sort_key(name: str) -> float:
         return 2.0
 
 
+def report_instant(value: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if instant.tzinfo is None:
+        return instant.replace(tzinfo=timezone.utc)
+    return instant.astimezone(timezone.utc)
+
+
 def execution_time(report: ExperimentReport) -> str:
-    def instant(value: str) -> datetime | None:
-        if not value:
-            return None
-        try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-
-    def duration(seconds: float | None) -> str:
-        if seconds is None:
-            return ""
-        rounded = max(0, int(round(seconds)))
-        hours, remainder = divmod(rounded, 3600)
-        minutes, remaining_seconds = divmod(remainder, 60)
-        parts = []
-        if hours:
-            parts.append(f"{hours}h")
-        if minutes:
-            parts.append(f"{minutes}m")
-        if remaining_seconds or not parts:
-            parts.append(f"{remaining_seconds}s")
-        return " ".join(parts)
-
-    started = instant(report.started_at)
-    ended = instant(report.ended_at)
-    interval = ""
+    started = report_instant(report.started_at)
+    ended = report_instant(report.ended_at)
     if started and ended:
-        if started.date() == ended.date() and started.tzname() == ended.tzname():
-            interval = f"{started:%Y-%m-%d %H:%M}–{ended:%H:%M} {started.tzname() or ''}".rstrip()
-        else:
-            interval = f"{started:%Y-%m-%d %H:%M %Z}–{ended:%Y-%m-%d %H:%M %Z}".strip()
-    elif started:
-        interval = f"{started:%Y-%m-%d %H:%M %Z}".strip()
-    elapsed = duration(report.duration_seconds)
-    return " · ".join(part for part in (interval, f"Duration {elapsed}" if elapsed else "") if part)
+        if started.date() == ended.date():
+            return f"{started:%Y-%m-%d %H:%M}–{ended:%H:%M} UTC"
+        return f"{started:%Y-%m-%d %H:%M}–{ended:%Y-%m-%d %H:%M} UTC"
+    if started:
+        return f"{started:%Y-%m-%d %H:%M} UTC"
+    return ""
+
+
+def execution_duration(seconds: float | None) -> str:
+    if seconds is None:
+        return ""
+    hours, remainder = divmod(max(0, round(seconds)), 3600)
+    minutes, seconds = divmod(remainder, 60)
+    parts = [f"{value}{unit}" for value, unit in ((hours, "h"), (minutes, "m"), (seconds, "s")) if value]
+    return " ".join(parts) or "0s"
 
 
 def normalized_histogram(raw: Any) -> dict[int, int]:
@@ -1176,8 +1171,19 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         'table.comparison .audit-anomaly{color:#b42318;font-weight:700}'
         'table.comparison .topic-name{font-weight:600}'
         'table.comparison .topic-requirements{font-size:.88em;color:#57606a}'
-        '.report-execution-time{margin-top:-.35em;color:#57606a}'
-        '.report-badge{display:inline-block;padding:.12em .65em;border:1px solid #d0d7de;border-radius:1em;background:#f6f8fa;color:#424a53;font-size:.88em}'
+        '.report-header .report-label{margin:0;color:#57606a;font-size:1.34em}'
+        '.report-header h1{margin:.65em 0 .85em;padding:0 0 .85em;border-bottom:1px solid #d0d7de;'
+        'font-size:clamp(2.04em,4vw,2.52em);line-height:1.25;overflow-wrap:anywhere}'
+        '.report-header .report-badges{display:flex;flex-wrap:wrap;gap:.65em;margin:0 0 1em}'
+        '.report-header .report-badge{border:0;padding:.28em .55em}'
+        '.report-header .report-metadata{margin:0}'
+        '.report-metadata div{display:grid;grid-template-columns:minmax(8em,25%) minmax(0,1fr);'
+        'gap:.5em;padding:.65em 0;border-bottom:1px solid #eaeef2}'
+        '.report-metadata div:last-child{border-bottom:0}'
+        '.report-metadata dt,.report-metadata dd,.report-header .report-badge{font:inherit}'
+        '.report-metadata dt{color:#57606a}.report-metadata dd{margin:0;overflow-wrap:anywhere}'
+        '@media(max-width:480px){.report-metadata div{grid-template-columns:1fr;gap:.15em}}'
+        '.report-badge{display:inline-block;padding:.12em .65em;border:1px solid #d0d7de;border-radius:1em;background:#f6f8fa;color:#424a53}'
         '.report-badge.env-local{background:#e8f2f8;border-color:#c5dce9;color:#244b63}'
         '.report-badge.env-aws{background:#f0ecf7;border-color:#dbd1e9;color:#503b6d}'
         '.report-badge.execution-complete{background:#e9f4ed;border-color:#c6e1cf;color:#275c3c}'
@@ -1690,20 +1696,31 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     execution_class = {
         "COMPLETED": " execution-complete", "INCOMPLETE": " execution-problem", "FAILED": " execution-problem",
     }.get(report.execution_status, "")
+    generated = report_instant(report.generated_at)
+    run_id = re.sub(r"^(\d{8}T\d{4})\d{2}Z$", r"\1Z", report.experiment_set_id)
+    metadata = (
+        ("Experiment ID", report.name),
+        ("Run ID", run_id),
+        ("Environment", environment.get("environment")),
+        ("Execution", execution_time(report)),
+        ("Duration", execution_duration(report.duration_seconds)),
+        ("Generated", f"{generated:%Y-%m-%d %H:%M:%S} UTC" if generated else report.generated_at),
+        ("Report generator", f"v{REPORT_GENERATOR_VERSION}"),
+    )
     lines = [
-        "# CKC Lab Experiment Report",
-        "",
-        f"## {escaped(report.name)}",
-        "",
         report_styles,
         "",
-        f'<p class="report-execution-time">{escaped(execution_time(report))}</p>',
-        "",
-        f'<p><strong>Environment:</strong> <span class="report-badge{environment_class}">{escaped(environment_label)}</span></p>',
-        "",
-        f'<p><strong>Execution:</strong> <span class="report-badge{execution_class}">{escaped(report.execution_status)}</span></p>',
-        "",
-        f"Generated {escaped(report.generated_at)} · report generator v{REPORT_GENERATOR_VERSION}",
+        '<header class="report-header">',
+        '<p class="report-label">CKC Lab · Experiment Report</p>',
+        f"<h1>{escaped(report.full_name or report.name)}</h1>",
+        '<p class="report-badges">',
+        f'<span class="report-badge{environment_class}">{escaped(environment_label)}</span>',
+        f'<span class="report-badge{execution_class}">{escaped(report.execution_status)}</span>',
+        "</p>",
+        '<dl class="report-metadata">',
+        *(f"<div><dt>{label}</dt><dd>{escaped(value)}</dd></div>" for label, value in metadata),
+        "</dl>",
+        "</header>",
         "",
         "## Experiment goal",
         "",
