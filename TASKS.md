@@ -654,6 +654,7 @@
 | [INFRA-435](#infra-435) | Show delay beyond the topic E2E target in histograms and measurement tables. | DONE |
 | [INFRA-436](#infra-436) | Clarify HPA and KEDA roles in experiment reports. | DONE |
 | [INFRA-437](#infra-437) | Align HPA scaling behavior across Thread Stats autoscaling targets. | DONE |
+| [INFRA-438](#infra-438) | Add full experiment names and redesign the experiment report header. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8198,3 +8199,14 @@ Use application container CPU for the direct HPA and preserve both KEDA CPU sign
 Report the policies, metrics, and Prometheus CPU signal from saved autoscaler manifests when available.
 Verify the archived 20261215T071227Z policies and preserve both PromQL queries.
 Pass the shared, internal-lab, and AWS suites and prepare local manifests and a report preview for review.
+
+<a id="infra-438"></a>
+### INFRA-438 - Redesign the experiment report header
+
+_Date: 2026-12-16_
+
+Add an optional full name to experiment definitions.
+Show the title, environment and status badges, and execution metadata above the experiment goal.
+Show the Run ID in the header, using the minute-precision form for timestamp-based IDs.
+Use the experiment ID as the title when an archived report has no full name.
+Verify the December 15 report from saved evidence in Chromium and pass the internal-lab, AWS and shared test suites.

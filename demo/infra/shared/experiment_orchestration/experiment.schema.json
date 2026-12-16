@@ -8,6 +8,7 @@
   "properties": {
     "schema_version": {"const": 1},
     "name": {"type": "string", "minLength": 1},
+    "full-name": {"type": "string", "pattern": "\\S"},
     "description": {"type": "string"},
     "workload": {"$ref": "#/$defs/workload"},
     "acceptance": {"$ref": "#/$defs/acceptance"},

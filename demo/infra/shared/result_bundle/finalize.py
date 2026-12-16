@@ -241,7 +241,7 @@ def copy_report(
         if report.is_file()
         else f"# Experiment {experiment}\n\n- Environment: `{environment}`\n- Status: `{status}`\n\nNo generated metrics report was available.\n"
     )
-    if report.is_file():
+    if report.is_file() and '<header class="report-header">' not in markdown:
         lines = markdown.splitlines(keepends=True)
         insertion = 1 if lines and lines[0].startswith("#") else 0
         lines[insertion:insertion] = [f"\n> Environment: `{environment}` · Status: `{status}`\n"]

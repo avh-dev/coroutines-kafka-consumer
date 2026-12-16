@@ -94,6 +94,7 @@ class ExperimentReport:
     environment_topologies: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     provenance: dict[str, Any] = field(default_factory=dict)
+    full_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -1,5 +1,6 @@
 schema_version: 2
 name: ckc-thread-stats-autoscaling-8k-keda-rate-60s-linear-local
+full-name: Improving Java Application Autoscaling with Thread Stats
 description: >-
   Compare three Kubernetes HPA configurations using different CPU signals:
   native Kubernetes container CPU metrics, KEDA-provided container CPU metrics,

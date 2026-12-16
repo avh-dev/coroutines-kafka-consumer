@@ -844,13 +844,19 @@ def validate_canonical_experiment(
     version = experiment.get("schema_version")
     if version != SCHEMA_VERSION:
         raise ValueError(f"Experiment schema_version must be {SCHEMA_VERSION}, got {version!r}")
-    allowed = {"schema_version", "name", "description", "workload", "targets", "environments"}
+    allowed = {"schema_version", "name", "full-name", "description", "workload", "targets", "environments"}
     unknown = sorted(set(experiment) - allowed)
     if unknown:
         raise ValueError(f"Experiment contains unknown fields: {', '.join(unknown)}")
     name = str(experiment.get("name") or "").strip()
     if not name:
         raise ValueError("Experiment name must not be empty")
+    title = {}
+    if "full-name" in experiment:
+        full_name = experiment["full-name"]
+        if not isinstance(full_name, str) or not full_name.strip():
+            raise ValueError("Experiment full-name must be non-empty text")
+        title["full-name"] = full_name.strip()
     workload = canonical_workload(experiment, source)
     targets = canonical_targets(experiment)
     implementations = profile_catalog(workload["topics"])
@@ -937,6 +943,7 @@ def validate_canonical_experiment(
     return {
         "schema_version": SCHEMA_VERSION,
         "name": name,
+        **title,
         "description": str(experiment.get("description") or ""),
         "environment": {
             "name": environment_name,

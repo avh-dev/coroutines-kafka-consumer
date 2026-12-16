@@ -1071,6 +1071,9 @@ def analyze_experiment(
 ) -> ExperimentReport:
     experiment_path = Path(str(experiment_summary["experiment_file"]))
     experiment = load_yaml(experiment_path)
+    resolved_path_value = experiment_summary.get("resolved_experiment_path")
+    resolved_path = Path(resolved_path_value) if resolved_path_value else None
+    resolved_experiment = load_yaml(resolved_path) if resolved_path and resolved_path.is_file() else {}
     resolved_test_path = str(experiment_summary.get("resolved_test_path") or "").strip()
     if not resolved_test_path:
         raise ValueError("Experiment summary does not contain resolved_test_path")
@@ -1522,6 +1525,7 @@ def analyze_experiment(
         generated_at=generated.isoformat(),
         experiment_set_id=experiment_set_id,
         name=str(experiment_summary.get("experiment") or experiment.get("name") or experiment_path.stem),
+        full_name=str(resolved_experiment.get("full-name") or experiment.get("full-name") or "").strip(),
         description=str(experiment_summary.get("description") or experiment.get("description") or ""),
         execution_status="COMPLETED" if all(value == "PASS" for value in execution_values) else "INCOMPLETE",
         evaluation_status=overall_status([target.evaluation_status for target in targets], "NOT_EVALUATED"),
