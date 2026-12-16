@@ -36,3 +36,7 @@ crash.*.log
 # Local runner state
 .demo-infra/
 .tmp/
+
+# Zensical
+/website/.venv/
+/.cache/

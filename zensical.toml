@@ -1,0 +1,16 @@
+[project]
+site_name = "Coroutines Kafka Consumer"
+site_description = "An experimental Kotlin library for concurrent Kafka consumers with coroutines."
+docs_dir = "docs"
+site_dir = "build/website/work"
+dev_addr = "127.0.0.1:8000"
+
+# Keep repository-only notes and the legacy GitHub registry out of the site.
+exclude_docs = """
+/design/
+/Experiments/
+/images/ckc-micrometer/
+"""
+
+[project.theme]
+font = false
