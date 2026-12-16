@@ -669,6 +669,7 @@
 | [DOC-9](#doc-9) | Close the remaining stale in-progress entries in the repository task tracker. | DONE |
 | [DOC-11](#doc-11) | Define the GLOBAL-5 shared-partition warm-up protocol, participant state machines, transfer map, and child-task plan. | DONE |
 | [DOC-12](#doc-12) | Create the public experiment registry. | DONE |
+| [DOC-13](#doc-13) | Set up local development and production builds for the Zensical website. | DONE |
 
 ## Task Details
 
@@ -8210,3 +8211,15 @@ Show the title, environment and status badges, and execution metadata above the 
 Show the Run ID in the header, using the minute-precision form for timestamp-based IDs.
 Use the experiment ID as the title when an archived report has no full name.
 Verify the December 15 report from saved evidence in Chromium and pass the internal-lab, AWS and shared test suites.
+
+<a id="doc-13"></a>
+### DOC-13 - Set up the Zensical website infrastructure
+
+_Date: 2026-12-16_
+
+Pin the Python dependencies in a dedicated website environment.
+Provide Bash commands for setup, live preview, production builds, validation and cleanup.
+Separate published documentation from repository notes and generated files.
+Document how to build the website from a clean checkout without the experiment lab.
+Check installed versions against the pins and lock shared files during website commands.
+Verify live reload, concurrent builds and recovery after failed validation or replacement.
