@@ -1,0 +1,49 @@
+{% extends "main.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  <link rel="stylesheet" href="{{ 'assets/stylesheets/analysis.css' | url }}">
+  <script defer src="{{ 'assets/javascripts/analysis.js' | url }}"></script>
+{% endblock %}
+
+{% macro contents(entries) %}
+  <ol>
+    {% for entry in entries %}
+      <li><a href="{{ entry.url | e }}">{{ entry.title | striptags | e }}</a>
+        {% if entry.children %}{{ contents(entry.children) }}{% endif %}
+      </li>
+    {% endfor %}
+  </ol>
+{% endmacro %}
+
+{% block content %}
+  {% set sections = page.content | split('<!-- publication-contents -->', 1) %}
+  <div class="ckc-analysis">
+    {% if sections | length == 2 %}
+      {{ sections[0] }}
+      {% set toc = page.toc %}
+      {% if toc and (toc | first).level == 1 %}{% set toc = (toc | first).children %}{% endif %}
+      {% if toc %}
+        <details class="analysis-contents">
+          <summary>On this page</summary>
+          <nav aria-label="Table of contents">{{ contents(toc) }}</nav>
+        </details>
+      {% endif %}
+      {{ sections[1] }}
+    {% else %}
+      {{ page.content }}
+    {% endif %}
+  </div>
+  <dialog class="analysis-image-dialog" aria-label="Enlarged image">
+    <form method="dialog">
+      <a class="analysis-original md-button" target="_blank" rel="noopener">Open original</a>
+      <button class="md-button" autofocus>Close</button>
+    </form>
+    <figure>
+      <div class="analysis-image-scroll" role="region" aria-label="Image at original size" tabindex="0">
+        <img alt="">
+      </div>
+      <figcaption></figcaption>
+    </figure>
+  </dialog>
+{% endblock %}

@@ -150,6 +150,29 @@ environment and duration labels, target count, per-target load durations
 in seconds, related publication IDs and download details. An empty registry
 still produces the catalog and an index with three empty arrays.
 
+### Write an experiment analysis
+
+Start `analysis.md` with the study itself. Use level-two Markdown headings for
+sections and deeper headings for subsections. The site supplies the title,
+summary, key findings, contents, materials, run details and related runs.
+The publication URL is based on `publication_id`, so changing the title keeps
+the same link.
+
+For a captioned image with an enlarged view, use a linked image inside a
+figure. Put two of these figures in `<div class="analysis-figures">` to place
+them side by side where space permits. The link opens the original image
+when JavaScript is unavailable.
+
+```html
+<figure class="analysis-figure">
+  <a href="assets/latency.png"><img src="assets/latency.png" alt="P99 latency during the run"></a>
+  <figcaption>Latency during the traffic ramp.</figcaption>
+</figure>
+```
+
+See the [sample analysis](examples/publications/scaling-on-aws-20261210/analysis.md)
+for a comparison table, code block and paired figures.
+
 For each available archive the generator writes
 `/experiments/<publication-id>/<kind>.sha256`, where `kind` is `evidence` or
 `audit`. Each file contains the recorded hash, two spaces and the archive
