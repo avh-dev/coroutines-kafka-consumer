@@ -13,8 +13,10 @@ website/website.sh serve
 ```
 
 Open <http://127.0.0.1:8000/>. Editing `docs/index.md` rebuilds the page and
-reloads the browser. Use `website/website.sh serve --dev-addr 127.0.0.1:8080`
-to change the port.
+reloads the browser. The preview also watches publication directories,
+schemas and registry templates. A publication validation error appears in
+the terminal. The last valid preview stays available until the next edit.
+Use `website/website.sh serve --dev-addr 127.0.0.1:8080` to change the port.
 
 Only one website command can run per checkout. A second command exits
 immediately with `Website is busy`. Stop the preview with Ctrl+C before
@@ -93,9 +95,11 @@ other pages rely on, keep heading IDs stable when renaming a heading.
 | --- | --- |
 | `docs/index.md` | `/` |
 | `docs/documentation/index.md` | `/documentation/` |
-| `docs/experiments.md` | `/experiments/` |
+| `website/registry_templates/index.md.j2` | `/experiments/` |
+| `docs/experiments/<id>/analysis.md` | `/experiments/<id>/` |
+| `docs/experiments/<id>/report/report.md` | `/experiments/<id>/report/` |
 
-Keep `/experiments/` when the experiment catalog replaces the current overview.
+Link to the generated catalog as `experiments/index.md` from `docs/index.md`.
 Reserve `/api/` for the generated API reference. Add it to the navigation
 when the reference is available.
 
@@ -111,7 +115,38 @@ run facts, optional materials and identifiers for one published experiment.
 See the [example directories](examples/publications/) for both environments.
 These synthetic examples are excluded from the site.
 
-After `website/website.sh setup`, check the schemas and examples offline with
+Add one directory per run under `docs/experiments/<publication-id>/`.
+Run `website/website.sh validate` from the repository root. The command
+checks the metadata, publication identities, dates, target workloads,
+article, optional report and local images. Fix errors in the named source
+file. For example, `targets[1].workload.phases[1].start_percent` refers to
+the second phase of the second target. No manual index or navigation edit
+is needed.
+
+The [registry generator](scripts/registry.py) reads only the publication
+tree, schemas and [Jinja templates](registry_templates/). It returns a map
+of relative paths to generated text or local assets. The
+[preparation step](scripts/prepare_docs.py) combines this output with the
+other pages under `build/website/docs/` before Zensical runs. Use the Bash
+entry point for builds and previews so this step always runs.
+
+The generated [catalog template](registry_templates/index.md.j2) lists
+runs by descending publication date, then ascending publication ID.
+The same order applies to `/experiments.json`. Its version 1 object contains
+`schema_version`, sorted distinct `categories` and `tags`, and `publications`.
+Each record combines both metadata files with article and report URLs,
+environment and duration labels, target count, per-target load durations
+in seconds, related publication IDs and download details. An empty registry
+still produces the catalog and an index with three empty arrays.
+
+For each available archive the generator writes
+`/experiments/<publication-id>/<kind>.sha256`, where `kind` is `evidence` or
+`audit`. Each file contains the recorded hash, two spaces and the archive
+basename for use with `sha256sum -c`. Download the checksum and archive
+into the same directory to verify them. Building the site never downloads
+archives or contacts the lab.
+
+After `website/website.sh setup`, run the offline tests with
 
 ```bash
 website/.venv/bin/python -m unittest discover -s website/tests -v
@@ -148,17 +183,18 @@ virtual environment and the generator's cache in the repository root.
 | `website/scripts/` | Build and environment helpers |
 | `website/schemas/` | Publication contract and JSON Schemas |
 | `website/examples/publications/` | Synthetic publication examples |
+| `website/registry_templates/` | Catalog, analysis and report Markdown templates |
 | `website/tests/` | Offline website tests |
+| `build/website/docs/` | Combined Markdown and assets generated for Zensical |
 | `build/website/work/` | Generated preview and validation files |
 | `build/website/site/` | Last successful production build |
 | `.cache/` | Zensical's local incremental build cache |
 
-Zensical processes files under `docs/` by default, including pages outside
-the navigation. Keep repository-only content in the exclusions in
-`zensical.toml`. These currently cover `docs/design/`, the legacy
-`docs/Experiments/` registry and the old Micrometer screenshots.
+Zensical processes staged pages even outside the navigation. Keep
+repository-only content in the exclusions in `zensical.toml`. The legacy
+`docs/Experiments/` registry stays outside staging. Only generated pages,
+referenced assets, the index and checksums from publications are staged.
 
-Keep schemas in `website/schemas/` and public styles, scripts and graphics under
-`docs/assets/{stylesheets,javascript,images}/` so Zensical watches and copies
-them directly. When adding `docs/experiments/index.md`, replace
-`docs/experiments.md` in the same change to avoid two sources for one URL.
+Keep public styles, scripts and graphics under
+`docs/assets/{stylesheets,javascripts,images}/`. Edit the sources in Git.
+The next preview or build replaces generated files.

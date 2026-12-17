@@ -147,7 +147,7 @@ How does JVM warm-up affect autoscaling? What happens when a worker falls behind
 
 </div>
 
-[Explore experiments](experiments.md){ .md-button }
+[Explore experiments](experiments/index.md){ .md-button }
 
 </section>
 </div>

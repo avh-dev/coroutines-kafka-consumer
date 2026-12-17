@@ -1,0 +1,103 @@
+"""Exercise the real website entry point in a disposable checkout without a lab."""
+
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+WEBSITE = Path(__file__).resolve().parents[1]
+
+
+class RegistryBuildTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.site = self.root / "build/website/site"
+        shutil.copyfile(WEBSITE.parent / "zensical.toml", self.root / "zensical.toml")
+        shutil.copytree(WEBSITE.parent / "docs", self.root / "docs",
+                        ignore=shutil.ignore_patterns("experiments"))
+        destination = self.root / "website"
+        destination.mkdir()
+        for name in ("templates", "registry_templates", "scripts", "schemas"):
+            shutil.copytree(WEBSITE / name, destination / name)
+        for name in ("website.sh", "requirements.txt"):
+            shutil.copy2(WEBSITE / name, destination / name)
+        (destination / ".venv").symlink_to(WEBSITE / ".venv", target_is_directory=True)
+
+    def build(self, expected_error=None):
+        result = subprocess.run(["website/website.sh", "build"], cwd=self.root, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        if expected_error is None:
+            self.assertEqual(result.returncode, 0, result.stdout)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(expected_error, result.stdout)
+            self.assertNotIn("Traceback", result.stdout)
+
+    def test_unicode_metadata_and_images_in_markdown_blocks(self):
+        slug = "consumer-scaling-20261215"
+        source = self.root / "docs/experiments" / slug
+        shutil.copytree(WEBSITE / "examples/publications" / slug, source)
+        metadata = source / "experiment.yaml"
+        article = yaml.safe_load(metadata.read_text(encoding="utf-8"))
+        article["title"] = "CKC 🧪 & Kafka"
+        article["summary"] = "Compare throughput 📈 across targets."
+        metadata.write_text(yaml.safe_dump(article, allow_unicode=True), encoding="utf-8")
+        (source / "assets").mkdir()
+        for name in ("note.svg", "load.svg"):
+            (source / "assets" / name).write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+        (source / "analysis.md").write_text(
+            '!!! note "Chart"\n\n    ![Chart](assets/note.svg)\n\n'
+            '=== "Load"\n\n    ![Load](assets/load.svg)\n'
+        )
+        self.build()
+
+        page = self.site / "experiments" / slug
+        html = (page / "index.html").read_text(encoding="utf-8")
+        self.assertIn("<title>CKC 🧪 &amp; Kafka - ", html)
+        self.assertIn(f'content="{article["summary"]}"', html)
+        self.assertIn("CKC 🧪 &amp; Kafka · Report", (page / "report/index.html").read_text(encoding="utf-8"))
+        for name in ("note.svg", "load.svg"):
+            self.assertIn(f'src="assets/{name}"', html)
+            self.assertTrue((page / "assets" / name).is_file())
+
+    def test_build_reject_and_remove_publication(self):
+        slug = "consumer-scaling-20261215"
+        source = self.root / "docs/experiments" / slug
+        shutil.copytree(WEBSITE / "examples/publications" / slug, source)
+        (source / "assets").mkdir()
+        (source / "assets/chart.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+        (source / "analysis.md").write_text("![Chart](assets/chart.svg)")
+        self.build()
+
+        index = self.site / "experiments.json"
+        original = index.read_bytes()
+        record, = json.loads(original)["publications"]
+        page = self.site / "experiments" / slug
+        self.assertIn(f'href="{slug}/"', (self.site / "experiments/index.html").read_text())
+        self.assertIn('href="report/"', (page / "index.html").read_text())
+        self.assertTrue((page / "assets/chart.svg").is_file())
+        self.assertTrue((page / "report/index.html").is_file())
+        self.assertFalse((page / "experiment.yaml").exists())
+        self.assertFalse((page / "artifacts.json").exists())
+        self.assertFalse((page / "analysis").exists())
+        archive = record["artifacts"]["audit"]
+        self.assertEqual((self.site / archive["checksum_url"].lstrip("/")).read_text(),
+                         f"{archive['sha256']}  {archive['filename']}\n")
+        self.assertIn(record["title"], (self.site / "search.json").read_text())
+
+        (source / "assets/chart.svg").unlink()
+        self.build(expected_error=f"{slug}/analysis.md: missing or invalid local image 'assets/chart.svg'")
+        self.assertEqual(index.read_bytes(), original)
+        self.assertTrue((page / "assets/chart.svg").is_file())
+
+        shutil.rmtree(source)
+        self.build()
+        self.assertEqual(json.loads(index.read_text())["publications"], [])
+        self.assertFalse(page.exists())
+        self.assertNotIn(slug, (self.site / "search.json").read_text())

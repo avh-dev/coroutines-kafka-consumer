@@ -75,7 +75,7 @@ case "$1" in
     serve)
         require_setup
         shift
-        exec "$python" -I -m zensical serve "$@"
+        exec "$python" -E -s -m website.scripts.prepare_docs serve "$@"
         ;;
     build|validate)
         if [[ $1 == build ]]; then
@@ -85,6 +85,7 @@ case "$1" in
         fi
         require_setup
         "$python" -I -m pip check
+        "$python" -E -s -m website.scripts.prepare_docs
         "$python" -I -m zensical build --strict
         if [[ ! -s "$output/work/index.html" ]]; then
             echo "Missing website entry point. Check docs/index.md." >&2

@@ -136,5 +136,5 @@ From the repository root, after [website setup](../README.md#local-development),
 website/.venv/bin/python -m unittest discover -s website/tests -v
 ```
 
-The tests check the schemas and example metadata offline. Registry discovery,
-cross-publication validation and page generation belong to the registry generator.
+The tests cover both schemas, [registry generation](../README.md#experiment-publications)
+and a production build with a synthetic publication in an isolated checkout.

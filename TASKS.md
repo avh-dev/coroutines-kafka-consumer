@@ -673,6 +673,7 @@
 | [DOC-14](#doc-14) | Define the CKC website visual design and local component gallery. | DONE |
 | [DOC-15](#doc-15) | Build the project homepage, navigation and site search. | DONE |
 | [DOC-16](#doc-16) | Define the experiment publication model, schemas and examples. | DONE |
+| [DOC-17](#doc-17) | Generate and validate the experiment registry from publication directories. | DONE |
 
 ## Task Details
 
@@ -8257,3 +8258,13 @@ Specify the files and identifiers for a single published experiment run.
 Separate editorial content, recorded run metadata and values computed by the website.
 Provide JSON Schemas and example publications for the internal lab and AWS.
 Test valid and invalid metadata offline and verify the contract against saved runs from both environments.
+
+<a id="doc-17"></a>
+### DOC-17 - Generate the experiment registry
+
+_Date: 2026-12-17_
+
+Validate publication metadata and local materials against the versioned contract.
+Generate the registry, analysis and report pages, JSON index and checksums from Git sources.
+Integrate generation with website builds and local preview, and test valid and invalid publications offline.
+Verify that removing a publication clears its pages and that a failed build keeps the last successful site.
