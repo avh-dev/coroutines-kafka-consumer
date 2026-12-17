@@ -676,6 +676,7 @@
 | [DOC-16](#doc-16) | Define the experiment publication model, schemas and examples. | DONE |
 | [DOC-17](#doc-17) | Generate and validate the experiment registry from publication directories. | DONE |
 | [DOC-18](#doc-18) | Build a searchable, filterable catalog of published experiments. | DONE |
+| [DOC-19](#doc-19) | Build the experiment analysis page. | DONE |
 
 ## Task Details
 
@@ -8289,3 +8290,11 @@ _Date: 2026-12-17_
 Group publication cards by category with findings, materials and technical details.
 Add client-side search, filters, date sorting, shareable URLs and copy controls.
 Provide synthetic runs for local review and keep them out of production.
+
+<a id="doc-19"></a>
+### DOC-19 - Build the experiment analysis page
+
+_Date: 2026-12-17_
+
+Generate the publication header, findings, materials, run details and links to related runs.
+Support captions, paired figures and enlarged images in authored Markdown.

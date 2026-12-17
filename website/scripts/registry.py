@@ -76,12 +76,12 @@ def generate(root: Path, *, preview: bool = False) -> dict[Path, str | Path]:
         derive(publication, "/preview" if preview else "")
         data = publication.data
         categories[data["category"]].append(data)
-        groups[data["experiment_id"]].append(data["publication_id"])
+        groups[data["experiment_id"]].append(data)
 
     templates = Environment(
         loader=FileSystemLoader([TEMPLATES, get_theme_dir()]), undefined=StrictUndefined,
-        # The catalog is HTML. Analysis and report bodies are authored Markdown.
-        autoescape=lambda name: name in {"index.md.j2", "card.html.j2"},
+        # Escape HTML metadata and pass authored Markdown through explicitly.
+        autoescape=lambda name: name in {"index.md.j2", "card.html.j2", "analysis.md.j2"},
         trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True,
     )
     # Zensical's YAML front matter reader rejects JSON surrogate pairs.
@@ -89,14 +89,16 @@ def generate(root: Path, *, preview: bool = False) -> dict[Path, str | Path]:
     templates.globals["preview"] = preview
     templates.filters["plain"] = plain
     templates.filters["display_date"] = display_date
+    templates.filters["duration"] = duration
     files = {}
     for publication in publications:
         data = publication.data
         slug = data["publication_id"]
-        data["related_publications"] = [s for s in groups[data["experiment_id"]] if s != slug]
+        related = [run for run in groups[data["experiment_id"]] if run is not data]
+        data["related_publications"] = [run["publication_id"] for run in related]
         folder = Path("experiments") / slug
         files[folder / "index.md"] = templates.get_template("analysis.md.j2").render(
-            item=data, body=publication.analysis)
+            item=data, body=publication.analysis, related=related)
         if publication.report:
             files[folder / "report/index.md"] = templates.get_template("report.md.j2").render(
                 item=data, body=publication.report)

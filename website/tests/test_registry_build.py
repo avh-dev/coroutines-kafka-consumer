@@ -84,6 +84,32 @@ class RegistryBuildTest(unittest.TestCase):
         self.assertIn("assets/stylesheets/registry.css", catalog)
         self.assertFalse((self.site / "preview").exists())
 
+    def test_analysis_template_with_figures_and_related_run(self):
+        experiments = self.root / "docs/experiments"
+        slug = "scaling-on-aws-20261210"
+        related = "consumer-scaling-20261215"
+        for name in (slug, related):
+            shutil.copytree(WEBSITE / "examples/publications" / name, experiments / name)
+        self.build()
+
+        page = self.site / "experiments" / slug
+        html = (page / "index.html").read_text()
+        self.assertIn('href="#response-during-the-run"', html)
+        self.assertIn('href="#publication-run"', html)
+        self.assertIn('href="./" rel="bookmark"', html)
+        self.assertIn('href="report/"', html)
+        self.assertIn('href="evidence.sha256"', html)
+        self.assertIn(f'href="../{related}/"', html)
+        self.assertIn("Audit unavailable", html)
+        self.assertIn("analysis-image-dialog", html)
+        for image in ("replicas.png", "latency.png"):
+            self.assertIn(f'href="assets/{image}"', html)
+            self.assertIn(f'src="assets/{image}"', html)
+            self.assertTrue((page / "assets" / image).is_file())
+        self.assertIn("<figcaption>", html)
+        self.assertIn("<table>", html)
+        self.assertIn("<pre>", html)
+
     def test_build_reject_and_remove_publication(self):
         slug = "consumer-scaling-20261215"
         source = self.root / "docs/experiments" / slug
