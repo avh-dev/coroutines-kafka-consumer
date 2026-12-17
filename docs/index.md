@@ -143,7 +143,7 @@ Configure consumers in application properties and connect their lifecycle to Spr
 
 ## Experiments
 
-How does JVM warm-up affect autoscaling? What happens when a worker falls behind? Explore the workloads and benchmarks behind CKC.
+How does JVM warm-up affect autoscaling? What happens when a worker falls behind? Explore the load tests behind CKC.
 
 </div>
 

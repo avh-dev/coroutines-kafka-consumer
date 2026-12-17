@@ -1,7 +1,7 @@
-val withExperiments = providers.gradleProperty("withExperiments").isPresent
+val withBenchmarks = providers.gradleProperty("withBenchmarks").map { it.toBoolean() }.getOrElse(false)
 
 tasks.configureEach {
-    if (!withExperiments) {
+    if (!withBenchmarks) {
         enabled = false
     }
 }

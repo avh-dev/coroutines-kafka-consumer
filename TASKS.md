@@ -119,6 +119,7 @@
 | [CORE-120](#core-120) | Add warm-up readiness, attempt results, and DEBUG diagnostics. | DONE |
 | [CORE-121](#core-121) | Keep detailed warm-up transitions internal and decouple overload metrics from lifecycle events. | DONE |
 | [CORE-122](#core-122) | Expose warm-up builders for Java and Kotlin. | DONE |
+| [CORE-123](#core-123) | Rename the JMH module to ckc-benchmarks and separate it from lab experiments. | DONE |
 | [DEMO-1](#demo-1) | Add a Spring Boot demo application with shared protobuf contracts, local docker-compose environment, Prometheus endpoint, and order query API for comparing CKC and Spring Kafka consumers.           | DONE |
 | [DEMO-2](#demo-2) | README added to `ckc-demo` and `ckc-demo-contracts`                                                                                                       | DONE |
 | [DEMO-3](#demo-3) | Extend the local demo environment with Grafana/Prometheus provisioning, a prebuilt CKC dashboard, local LT-oriented stub support, and improve CKC demo failure visibility in logs.                    | DONE |
@@ -8268,3 +8269,13 @@ Validate publication metadata and local materials against the versioned contract
 Generate the registry, analysis and report pages, JSON index and checksums from Git sources.
 Integrate generation with website builds and local preview, and test valid and invalid publications offline.
 Verify that removing a publication clears its pages and that a failed build keeps the last successful site.
+
+<a id="core-123"></a>
+### CORE-123 - Rename the microbenchmark module
+
+_Date: 2026-12-17_
+
+Move the opt-in JMH module to benchmarks/ckc-benchmarks and update its Gradle coordinates.
+Enable module tasks with `-PwithBenchmarks=true` and remove an obsolete JMH parameter with no implementation.
+Document the tracker and metadata codec comparisons alongside the current core implementation.
+Keep the website's Experiments section focused on lab runs and their results.

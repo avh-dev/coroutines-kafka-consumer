@@ -2,7 +2,7 @@ package avh.ckc.core.offset.compression
 
 import kotlin.random.Random
 
-fun commitMetadataExperimentSnapshot(seed: Int = 42): OffsetBitsetSnapshot {
+fun commitMetadataBenchmarkSnapshot(seed: Int = 42): OffsetBitsetSnapshot {
     val bitCount = 16 * 1024 * 8
     val words = LongArray(wordsForBits(bitCount))
     val random = Random(seed)

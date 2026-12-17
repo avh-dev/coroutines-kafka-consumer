@@ -59,7 +59,7 @@ open class OffsetMetadataCompressionBenchmark {
     private fun buildSnapshot(pattern: String, bitCount: Int, seed: Int): OffsetBitsetSnapshot {
         if (pattern == "commitMetadata") {
             require(bitCount == 16 * 1024 * 8) { "commitMetadata uses exactly 16 KiB of bitset bytes" }
-            return commitMetadataExperimentSnapshot(seed)
+            return commitMetadataBenchmarkSnapshot(seed)
         }
 
         val words = LongArray(wordsForBits(bitCount))

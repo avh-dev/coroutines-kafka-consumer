@@ -126,7 +126,7 @@ do not provide that application-level guarantee.
 - `demo/ckc-demo` is a Spring Boot demo application used for functional checks and implementation comparisons.
 - `demo/ckc-demo-load-test` generates reproducible load-test traffic.
 - `demo/ckc-demo-stubs` provides local model-service stubs used by demo and load-test flows.
-- `experiments/ckc-experiments` contains offset-tracker and metadata-compression experiments.
+- [`benchmarks/ckc-benchmarks`](benchmarks/ckc-benchmarks/README.md) contains JMH microbenchmarks for offset tracking and commit metadata compression.
 
 ## Using CKC
 
