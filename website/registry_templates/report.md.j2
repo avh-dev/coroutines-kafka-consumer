@@ -1,11 +1,23 @@
 ---
 title: {{ (item.title ~ " · Report") | tojson }}
-layout: wide
+template: experiment-report.html
+hide: [navigation]
 {% if preview %}
 search: {exclude: true}
 {% endif %}
 ---
 
-[Back to analysis](../index.md)
+<nav class="report-links" aria-label="Report navigation">
+  <a href="../">Back to analysis</a>
+  <a href="../../">Experiments</a>
+  <a href="../#publication-materials">Experimental materials</a>
+  {% for kind, label in [("evidence", "Evidence Bundle"), ("audit", "Audit")] %}
+  {% if item.artifacts[kind] %}
+  <a href="{{ item.artifacts[kind].url }}">{{ label }}</a>
+  {% endif %}
+  {% endfor %}
+</nav>
+
+<!-- report-contents -->
 
 {{ body }}

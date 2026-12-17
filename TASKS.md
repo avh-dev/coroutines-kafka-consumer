@@ -677,6 +677,7 @@
 | [DOC-17](#doc-17) | Generate and validate the experiment registry from publication directories. | DONE |
 | [DOC-18](#doc-18) | Build a searchable, filterable catalog of published experiments. | DONE |
 | [DOC-19](#doc-19) | Build the experiment analysis page. | DONE |
+| [DOC-20](#doc-20) | Integrate generated experiment reports into the website. | DONE |
 
 ## Task Details
 
@@ -8298,3 +8299,11 @@ _Date: 2026-12-17_
 
 Generate the publication header, findings, materials, run details and links to related runs.
 Support captions, paired figures and enlarged images in authored Markdown.
+
+<a id="doc-20"></a>
+### DOC-20 - Integrate generated experiment reports
+
+_Date: 2026-12-17_
+
+Render existing report Markdown, tables and diagrams in a wide, theme-aware layout.
+Keep the source report and generator intact, and link back to the analysis and materials.
