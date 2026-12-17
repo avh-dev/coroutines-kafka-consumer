@@ -66,6 +66,24 @@ class RegistryBuildTest(unittest.TestCase):
             self.assertIn(f'src="assets/{name}"', html)
             self.assertTrue((page / "assets" / name).is_file())
 
+    def test_catalog_escapes_text_and_attributes(self):
+        slug = "consumer-scaling-20261215"
+        source = self.root / "docs/experiments" / slug
+        shutil.copytree(WEBSITE / "examples/publications" / slug, source)
+        path = source / "experiment.yaml"
+        article = yaml.safe_load(path.read_text())
+        article.update(title="CKC 🧪 & Kafka", summary="<script>alert(1)</script>",
+                       tags=['CPU" autofocus="true'])
+        path.write_text(yaml.safe_dump(article))
+        self.build()
+        catalog = (self.site / "experiments/index.html").read_text()
+        self.assertIn("CKC 🧪 &amp; Kafka", catalog)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", catalog)
+        self.assertNotIn('CPU" autofocus="true', catalog)
+        self.assertIn("assets/javascripts/registry.js", catalog)
+        self.assertIn("assets/stylesheets/registry.css", catalog)
+        self.assertFalse((self.site / "preview").exists())
+
     def test_build_reject_and_remove_publication(self):
         slug = "consumer-scaling-20261215"
         source = self.root / "docs/experiments" / slug

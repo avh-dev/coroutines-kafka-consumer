@@ -4,9 +4,11 @@ import html
 import json
 import re
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from zensical_ui import get_theme_dir
 
 from website.scripts.publications import Publication, discover
 
@@ -32,9 +34,15 @@ def duration(seconds: int) -> str:
     return f"{minutes} min {remainder} s" if minutes else f"{remainder} s"
 
 
-def derive(publication: Publication) -> None:
+def display_date(value: str) -> str:
+    day = date.fromisoformat(value)
+    month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[day.month - 1]
+    return f"{month} {day.day}, {day.year}"
+
+
+def derive(publication: Publication, prefix: str) -> None:
     data = publication.data
-    url = f"/experiments/{data['publication_id']}/"
+    url = f"{prefix}/experiments/{data['publication_id']}/"
     data["url"] = url
     data["report_url"] = f"{url}report/" if publication.report else None
     data["environment_label"] = {"internal-lab": "Bare Metal", "aws": "AWS"}[data["environment"]]
@@ -59,20 +67,28 @@ def derive(publication: Publication) -> None:
             archive["checksum_url"] = f"{url}{kind}.sha256"
 
 
-def generate(root: Path) -> dict[Path, str | Path]:
+def generate(root: Path, *, preview: bool = False) -> dict[Path, str | Path]:
     """Map site-relative paths to generated text or verified local asset paths."""
     publications = discover(root)
     groups = defaultdict(list)
+    categories = defaultdict(list)
     for publication in publications:
-        derive(publication)
+        derive(publication, "/preview" if preview else "")
         data = publication.data
+        categories[data["category"]].append(data)
         groups[data["experiment_id"]].append(data["publication_id"])
 
-    templates = Environment(loader=FileSystemLoader(TEMPLATES), undefined=StrictUndefined,
-                            trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    templates = Environment(
+        loader=FileSystemLoader([TEMPLATES, get_theme_dir()]), undefined=StrictUndefined,
+        # The catalog is HTML. Analysis and report bodies are authored Markdown.
+        autoescape=lambda name: name in {"index.md.j2", "card.html.j2"},
+        trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True,
+    )
     # Zensical's YAML front matter reader rejects JSON surrogate pairs.
     templates.policies["json.dumps_kwargs"] = {"ensure_ascii": False, "sort_keys": True}
+    templates.globals["preview"] = preview
     templates.filters["plain"] = plain
+    templates.filters["display_date"] = display_date
     files = {}
     for publication in publications:
         data = publication.data
@@ -93,10 +109,11 @@ def generate(root: Path) -> dict[Path, str | Path]:
     records = [p.data for p in publications]
     index = {
         "schema_version": 1,
-        "categories": sorted({r["category"] for r in records}),
+        "categories": sorted(categories),
         "tags": sorted({tag for r in records for tag in r["tags"]}),
         "publications": records,
     }
-    files[Path("experiments/index.md")] = templates.get_template("index.md.j2").render(**index)
+    files[Path("experiments/index.md")] = templates.get_template("index.md.j2").render(
+        groups=categories, tags=index["tags"], total=len(records))
     files[Path("experiments.json")] = json.dumps(index, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     return files

@@ -8,5 +8,7 @@ publication_date: "2026-12-16"
 key_findings:
   - label: Peak replicas
     value: "6 → 4"
+  - label: CPU time
+    value: "−18%"
   - label: Maximum delay
     value: "3.2 → 1.1 s"

@@ -1,6 +1,9 @@
 ---
 title: {{ (item.title ~ " · Report") | tojson }}
 layout: wide
+{% if preview %}
+search: {exclude: true}
+{% endif %}
 ---
 
 [Back to analysis](../index.md)
