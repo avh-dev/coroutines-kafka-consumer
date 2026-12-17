@@ -90,6 +90,12 @@ class RegistryBuildTest(unittest.TestCase):
         related = "consumer-scaling-20261215"
         for name in (slug, related):
             shutil.copytree(WEBSITE / "examples/publications" / name, experiments / name)
+        related_metadata = experiments / related / "artifacts.json"
+        data = json.loads(related_metadata.read_text())
+        data["artifacts"]["evidence"] = None
+        related_metadata.write_text(json.dumps(data))
+        with (experiments / related / "report/report.md").open("a") as source:
+            source.write("\n\n[Report model](report-model.yaml)\n")
         self.build()
 
         page = self.site / "experiments" / slug
@@ -109,6 +115,23 @@ class RegistryBuildTest(unittest.TestCase):
         self.assertIn("<figcaption>", html)
         self.assertIn("<table>", html)
         self.assertIn("<pre>", html)
+        report = (page / "report/index.html").read_text()
+        self.assertIn("ckc-experiment-report", report)
+        self.assertIn('href="#application-target-configurations"', report)
+        self.assertIn('href="../#publication-materials"', report)
+        self.assertIn('class="configuration-difference"', report)
+        self.assertIn('class="metric-source source-p" title="Prometheus"', report)
+        self.assertEqual(report.count('class="report-table-scroll"'), 2)
+        self.assertNotIn("<style>table.comparison", report)
+        self.assertNotIn('href="report-model.yaml"', report)
+        archive = json.loads((experiments / slug / "artifacts.json").read_text())["artifacts"]["evidence"]
+        self.assertIn(f'<code>report-model.yaml</code> is available in the <a href="{archive["url"]}">', report)
+        fallback = (self.site / "experiments" / related / "report/index.html").read_text()
+        self.assertNotIn('href="report-model.yaml"', fallback)
+        self.assertIn("<code>report-model.yaml</code> is unavailable because this run has no Evidence Bundle.",
+                      fallback)
+        css = (self.site / "assets/stylesheets/experiment-report.css").read_text()
+        self.assertRegex(css, r"\.ckc-experiment-report table\.comparison\s*\{[^}]*overflow-wrap:\s*normal;")
 
     def test_build_reject_and_remove_publication(self):
         slug = "consumer-scaling-20261215"

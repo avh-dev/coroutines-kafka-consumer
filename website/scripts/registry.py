@@ -11,6 +11,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from zensical_ui import get_theme_dir
 
 from website.scripts.publications import Publication, discover
+from website.scripts.report import prepare_report
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "registry_templates"
 
@@ -100,8 +101,10 @@ def generate(root: Path, *, preview: bool = False) -> dict[Path, str | Path]:
         files[folder / "index.md"] = templates.get_template("analysis.md.j2").render(
             item=data, body=publication.analysis, related=related)
         if publication.report:
+            evidence = data["artifacts"]["evidence"]
             files[folder / "report/index.md"] = templates.get_template("report.md.j2").render(
-                item=data, body=publication.report)
+                item=data, body=prepare_report(
+                    publication.report, evidence_url=evidence["url"] if evidence else None))
         for image in publication.images:
             files[folder / image.relative_to(publication.directory)] = image
         for kind, archive in data["artifacts"].items():

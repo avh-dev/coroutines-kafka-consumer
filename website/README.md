@@ -173,6 +173,19 @@ when JavaScript is unavailable.
 See the [sample analysis](examples/publications/scaling-on-aws-20261210/analysis.md)
 for a comparison table, code block and paired figures.
 
+### Add a generated technical report
+
+Copy the generated `report.md` and its referenced `assets/` into the
+publication's `report/` directory, preserving relative paths. The site
+keeps the original source and assets intact. During staging, it replaces the
+generator's standalone comparison stylesheet with page-scoped, theme-aware
+styles and wraps its HTML tables in scroll regions. Markdown headings
+provide the report's table of contents. The same template supports older
+reports with Markdown headers and newer reports with HTML headers.
+
+`report-model.yaml` stays in the evidence bundle. The website renders the
+prepared Markdown and copies referenced images without regenerating the report.
+
 For each available archive the generator writes
 `/experiments/<publication-id>/<kind>.sha256`, where `kind` is `evidence` or
 `audit`. Each file contains the recorded hash, two spaces and the archive

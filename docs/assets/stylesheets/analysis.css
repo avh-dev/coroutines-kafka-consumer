@@ -33,8 +33,8 @@
   border-radius: .6rem;
 }
 .analysis-findings dd { font-size: 1.12rem; font-weight: 670; color: var(--ckc-ink); }
-.ckc-analysis .analysis-contents { display: none; }
-.analysis-contents summary { cursor: pointer; }
+.ckc-analysis .publication-contents { display: none; }
+.publication-contents summary { cursor: pointer; }
 .ckc-analysis .analysis-figures {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -107,7 +107,7 @@
 
 @media (width < 60em) {
   .md-main__inner:has(.ckc-analysis) > .md-sidebar--secondary { display: none; }
-  .ckc-analysis .analysis-contents { display: block; margin-top: 1rem; }
+  .ckc-analysis .publication-contents { display: block; margin-top: 1rem; }
 }
 @media (max-width: 33em) {
   .ckc-analysis .analysis-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
