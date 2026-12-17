@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "experiment_id": "example-consumer-scaling",
+  "experiment_set_id": "20261215T120000Z",
+  "run_date": "2026-12-15",
+  "environment": "internal-lab",
+  "source_revision": "0123456789abcdef0123456789abcdef01234567",
+  "workload": {
+    "base_tps": 8000,
+    "phases": [
+      {"duration_seconds": 1500, "start_percent": 0, "end_percent": 100},
+      {"duration_seconds": 600, "start_percent": 100, "end_percent": 100}
+    ]
+  },
+  "targets": [
+    {"name": "HPA", "target_run_id": "20261215T120015Z"},
+    {"name": "KEDA.no-jit", "target_run_id": "20261215T123800Z"}
+  ],
+  "artifacts": {
+    "evidence": {
+      "url": "https://downloads.example.org/ckc/experiments/example-consumer-scaling-20261215T1200Z-evidence.tar.gz",
+      "size_bytes": 23068672,
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "audit": {
+      "url": "https://downloads.example.org/ckc/experiments/example-consumer-scaling-20261215T1200Z-audit.tar.gz",
+      "size_bytes": 419430400,
+      "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    }
+  }
+}

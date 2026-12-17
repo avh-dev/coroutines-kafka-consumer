@@ -104,6 +104,19 @@ uses the project name for social previews. When the domain is ready, set
 `project.site_url` for canonical URLs and configure the host to serve
 `/404.html` with HTTP status 404 for missing pages.
 
+## Experiment publications
+
+The [publication contract](schemas/README.md) defines the editorial metadata,
+run facts, optional materials and identifiers for one published experiment.
+See the [example directories](examples/publications/) for both environments.
+These synthetic examples are excluded from the site.
+
+After `website/website.sh setup`, check the schemas and examples offline with
+
+```bash
+website/.venv/bin/python -m unittest discover -s website/tests -v
+```
+
 ## Production build
 
 ```bash
@@ -133,6 +146,9 @@ virtual environment and the generator's cache in the repository root.
 | `docs/images/` | Shared illustrations for pages |
 | `website/website.sh` | Bash entry point |
 | `website/scripts/` | Build and environment helpers |
+| `website/schemas/` | Publication contract and JSON Schemas |
+| `website/examples/publications/` | Synthetic publication examples |
+| `website/tests/` | Offline website tests |
 | `build/website/work/` | Generated preview and validation files |
 | `build/website/site/` | Last successful production build |
 | `.cache/` | Zensical's local incremental build cache |

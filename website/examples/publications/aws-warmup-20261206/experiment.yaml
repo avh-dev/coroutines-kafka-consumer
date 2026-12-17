@@ -1,0 +1,10 @@
+schema_version: 1
+publication_id: aws-warmup-20261206
+title: Warming up a consumer on AWS
+summary: Measure how long a new replica takes to accept its first live record.
+category: Warm-up
+tags: []
+publication_date: "2026-12-08"
+key_findings:
+  - label: Time to first record
+    value: "42 s"

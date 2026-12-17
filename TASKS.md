@@ -672,6 +672,7 @@
 | [DOC-13](#doc-13) | Set up local development and production builds for the Zensical website. | DONE |
 | [DOC-14](#doc-14) | Define the CKC website visual design and local component gallery. | DONE |
 | [DOC-15](#doc-15) | Build the project homepage, navigation and site search. | DONE |
+| [DOC-16](#doc-16) | Define the experiment publication model, schemas and examples. | DONE |
 
 ## Task Details
 
@@ -8246,3 +8247,13 @@ Connect the homepage to existing documentation and experiment resources.
 Provide search, section navigation, page metadata, a footer and a custom 404 page.
 Document URL conventions and verify navigation and search in both themes on desktop and mobile.
 Support keyboard access to the mobile menu and search, and skip closed navigation links when tabbing.
+
+<a id="doc-16"></a>
+### DOC-16 - Define the experiment publication model
+
+_Date: 2026-12-17_
+
+Specify the files and identifiers for a single published experiment run.
+Separate editorial content, recorded run metadata and values computed by the website.
+Provide JSON Schemas and example publications for the internal lab and AWS.
+Test valid and invalid metadata offline and verify the contract against saved runs from both environments.

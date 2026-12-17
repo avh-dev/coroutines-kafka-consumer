@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CKC publication editorial metadata, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "publication_id", "title", "summary", "category", "tags", "publication_date", "key_findings"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "publication_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "not": {"pattern": "\\s"}
+    },
+    "title": {"$ref": "#/$defs/text"},
+    "summary": {"$ref": "#/$defs/text"},
+    "category": {"$ref": "#/$defs/text"},
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/text"}
+    },
+    "publication_date": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "key_findings": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label", "value"],
+        "properties": {
+          "label": {"$ref": "#/$defs/text"},
+          "value": {"$ref": "#/$defs/text"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "not": {"pattern": "^\\s|\\s$|[\\r\\n]"}
+    }
+  }
+}
