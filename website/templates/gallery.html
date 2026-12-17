@@ -1,0 +1,46 @@
+{% extends "main.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  <link rel="stylesheet" href="{{ 'preview/gallery.css' | url }}">
+  <script defer src="{{ 'preview/gallery.js' | url }}"></script>
+{% endblock %}
+
+{% block site_nav %}
+  <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation">
+    <div class="md-sidebar__scrollwrap">
+      <div class="md-sidebar__inner">
+        <nav class="md-nav md-nav--primary gallery-nav" aria-label="Component gallery" data-md-level="0">
+          <label for="__drawer" class="md-nav__title">Component gallery</label>
+          <ul class="md-nav__list" data-md-component="toc">
+            {% for section in page.toc %}
+              {% if section.level == 2 %}
+                {% if section.id in page.meta.groups %}
+                  <li class="gallery-group">{{ page.meta.groups[section.id] }}</li>
+                {% endif %}
+                <li class="md-nav__item">
+                  <a class="md-nav__link" href="{{ section.url }}">
+                    {% include ".icons/lucide/" ~ page.meta.icons[section.id] ~ ".svg" %}
+                    {{ section.title }}
+                  </a>
+                </li>
+              {% endif %}
+            {% endfor %}
+          </ul>
+        </nav>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block content %}
+  <div class="gallery-hero">
+    <div>
+      <span class="gallery-kicker">Local preview</span>
+      <h1>Component gallery</h1>
+      <p>Visual styles for CKC documentation, experiment analyses and technical reports.</p>
+    </div>
+    <img src="{{ 'assets/images/stream.svg' | url }}" width="450" height="246" alt="">
+  </div>
+  {{ page.content }}
+{% endblock %}

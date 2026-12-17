@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block content %}
+  {% if page.meta.layout == "wide" %}
+    <div class="ckc-wide">{{ super() }}</div>
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}
+
+{% block extrahead %}
+  {% if page %}
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="{{ config.site_name | e }}">
+    <meta property="og:title" content="{{ (config.site_name if not page.url else page.meta.title or page.title) | e }}">
+    <meta property="og:description" content="{{ (page.meta.description or config.site_description) | e }}">
+    {% if page.canonical_url %}<meta property="og:url" content="{{ page.canonical_url | e }}">{% endif %}
+    <meta name="twitter:card" content="summary">
+  {% endif %}
+{% endblock %}
+
+{% block header %}{% include "partials/ckc-header.html" %}{% endblock %}
+
+{% block footer %}
+  <footer class="md-footer ckc-footer">
+    <div class="md-grid">
+      <a class="ckc-brand" href="{{ nav.homepage.url | url }}">
+        <img src="{{ config.theme.logo | url }}" width="24" height="24" alt="">
+        {{ config.site_name }}
+      </a>
+      <nav aria-label="Footer">
+        {% for item in nav.items %}
+          {% set target = item.children | first if item.children else item %}
+          <a href="{{ target.url | url }}">{{ item.title }}</a>
+        {% endfor %}
+      </nav>
+    </div>
+  </footer>
+{% endblock %}

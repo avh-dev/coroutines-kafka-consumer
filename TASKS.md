@@ -670,6 +670,8 @@
 | [DOC-11](#doc-11) | Define the GLOBAL-5 shared-partition warm-up protocol, participant state machines, transfer map, and child-task plan. | DONE |
 | [DOC-12](#doc-12) | Create the public experiment registry. | DONE |
 | [DOC-13](#doc-13) | Set up local development and production builds for the Zensical website. | DONE |
+| [DOC-14](#doc-14) | Define the CKC website visual design and local component gallery. | DONE |
+| [DOC-15](#doc-15) | Build the project homepage, navigation and site search. | DONE |
 
 ## Task Details
 
@@ -8223,3 +8225,24 @@ Separate published documentation from repository notes and generated files.
 Document how to build the website from a clean checkout without the experiment lab.
 Check installed versions against the pins and lock shared files during website commands.
 Verify live reload, concurrent builds and recovery after failed validation or replacement.
+
+<a id="doc-14"></a>
+### DOC-14 - Define the CKC website visual design
+
+_Date: 2026-12-16_
+
+Define the project mark, typography, colors and responsive layouts for documentation and technical pages.
+Style shared components for light and dark themes through project-owned assets.
+Provide a local gallery for design review and keep it out of production builds.
+Verify both themes at eight viewport widths and retain the second C in the negative space around the sphere.
+
+<a id="doc-15"></a>
+### DOC-15 - Build the project homepage and navigation
+
+_Date: 2026-12-16_
+
+Introduce CKC, processing guarantees and integration options with Kotlin and Java consumer examples.
+Connect the homepage to existing documentation and experiment resources.
+Provide search, section navigation, page metadata, a footer and a custom 404 page.
+Document URL conventions and verify navigation and search in both themes on desktop and mobile.
+Support keyboard access to the mobile menu and search, and skip closed navigation links when tabbing.

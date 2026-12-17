@@ -41,6 +41,69 @@ Replace `optilab` with the hostname or IP address you use. Without a matching
 origin, Zensical can return HTTP 400 or reject the live reload WebSocket.
 The preview server has no authentication. Keep it off the public internet.
 
+## Visual review
+
+With `serve` running, open the [component gallery](http://127.0.0.1:8000/preview/)
+and the [wide table](http://127.0.0.1:8000/preview/wide/). Substitute your
+preview host and port when reviewing remotely. Zensical treats everything
+under `docs/preview/` as a draft, including the gallery CSS and script.
+These files are excluded from production.
+
+The initial palette follows the browser's color preference. Use the moon or
+sun in the header to switch themes. Review the same page in both themes and
+at phone width. Check that long code lines and tables scroll independently
+and that links, status labels and captions remain readable.
+
+At phone width, use Tab to reach Navigation and Search. Open each with Enter
+or Space and press Escape to return focus to its button. With navigation
+closed, Tab and Shift+Tab should skip all links in the drawer.
+
+### Styling a page
+
+- Keep prose in the default article column (up to 40rem including padding).
+  For technical comparisons, set `layout: wide` in the Markdown front matter.
+  Add `hide: [navigation, toc]` when the table needs the full 76rem grid.
+- Use Markdown headings, tables, fenced code, notes, warnings and figures.
+  See [the gallery source](../docs/preview/index.md) for button, badge and card markup.
+- Change shared colors and component rules in [ckc.css](../docs/assets/stylesheets/ckc.css).
+  Iris marks actions and links. Mint, amber and coral accompany explicit
+  status text. The gallery reads its swatch values from the theme variables.
+- Keep template overrides under `website/templates/`. The header and favicon
+  use the same [CKC mark](../docs/assets/images/ckc.svg). Preserve the gap
+  between the sphere and the outer C. The negative space forms a second C.
+
+The site serves Latin variable WOFF2 fonts locally. The source packages are
+[`@fontsource-variable/inter` 5.3.2](https://www.npmjs.com/package/@fontsource-variable/inter/v/5.3.2)
+for prose and [`@fontsource-variable/jetbrains-mono` 5.3.1](https://www.npmjs.com/package/@fontsource-variable/jetbrains-mono/v/5.3.1)
+for code. Their SIL Open Font Licenses are included in `docs/assets/fonts/`.
+
+## Navigation and URLs
+
+Edit `project.nav` in [zensical.toml](../zensical.toml) to change the header,
+mobile menu, section sidebars and footer. Put the section overview first
+so the header and footer link to it. Use level-two and level-three headings
+for the page contents. Zensical indexes page text and headings for search.
+Keep local previews out of search with `search: {exclude: true}` in front matter.
+
+Use lowercase English paths with hyphens between words and a trailing slash
+for pages. Link to Markdown source files with relative paths. For links that
+other pages rely on, keep heading IDs stable when renaming a heading.
+
+| Source | Public path |
+| --- | --- |
+| `docs/index.md` | `/` |
+| `docs/documentation/index.md` | `/documentation/` |
+| `docs/experiments.md` | `/experiments/` |
+
+Keep `/experiments/` when the experiment catalog replaces the current overview.
+Reserve `/api/` for the generated API reference. Add it to the navigation
+when the reference is available.
+
+Set a distinct title and description in each page's front matter. The homepage
+uses the project name for social previews. When the domain is ready, set
+`project.site_url` for canonical URLs and configure the host to serve
+`/404.html` with HTTP status 404 for missing pages.
+
 ## Production build
 
 ```bash
@@ -79,7 +142,7 @@ the navigation. Keep repository-only content in the exclusions in
 `zensical.toml`. These currently cover `docs/design/`, the legacy
 `docs/Experiments/` registry and the old Micrometer screenshots.
 
-As the site grows, put theme overrides in `website/templates/`, schemas in
-`website/schemas/` and public styles, scripts and graphics under
+Keep schemas in `website/schemas/` and public styles, scripts and graphics under
 `docs/assets/{stylesheets,javascript,images}/` so Zensical watches and copies
-them directly. Reserve `docs/experiments/` for publication sources.
+them directly. When adding `docs/experiments/index.md`, replace
+`docs/experiments.md` in the same change to avoid two sources for one URL.
