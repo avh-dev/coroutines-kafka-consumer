@@ -113,7 +113,11 @@ uses the project name for social previews. When the domain is ready, set
 The [publication contract](schemas/README.md) defines the editorial metadata,
 run facts, optional materials and identifiers for one published experiment.
 See the [example directories](examples/publications/) for both environments.
-These synthetic examples are excluded from the site.
+With `serve`, open the [sample catalog](http://127.0.0.1:8000/preview/experiments/)
+to try the filters, analysis pages, reports and checksum downloads. The archive
+URLs and measurements are illustrative. This catalog has its own JSON index
+at `/preview/experiments.json`. Its pages stay out of site search. Only
+`serve` generates these files, so they never enter a production build.
 
 Add one directory per run under `docs/experiments/<publication-id>/`.
 Run `website/website.sh validate` from the repository root. The command
@@ -131,8 +135,15 @@ other pages under `build/website/docs/` before Zensical runs. Use the Bash
 entry point for builds and previews so this step always runs.
 
 The generated [catalog template](registry_templates/index.md.j2) lists
-runs by descending publication date, then ascending publication ID.
-The same order applies to `/experiments.json`. Its version 1 object contains
+runs by category. Cards, links, checksums and expandable details work without
+JavaScript. With JavaScript, the catalog searches titles, summaries, tags and
+IDs, filters by environment and tag, and sorts by publication date. The first
+matching publication in each category determines category order. Share a
+filtered view by copying its URL, for example
+`/experiments/?environment=aws&tag=CPU&q=scaling&sort=oldest`.
+
+The JSON index at `/experiments.json` lists all runs by descending publication
+date, then ascending publication ID. Its version 1 object contains
 `schema_version`, sorted distinct `categories` and `tags`, and `publications`.
 Each record combines both metadata files with article and report URLs,
 environment and duration labels, target count, per-target load durations

@@ -62,7 +62,7 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(record["target_count"], 2)
         self.assertEqual(record["duration_label"], "35 min × 2 targets")
         self.assertEqual(record["environment_label"], "Bare Metal")
-        self.assertIn(f"{LOCAL}/index.md", self.files[Path("experiments/index.md")])
+        self.assertIn(f'href="{LOCAL}/"', self.files[Path("experiments/index.md")])
         self.assertIn("Detailed report", self.files[folder / "index.md"])
         self.assertIn("Peak replicas", self.files[folder / "report/index.md"])
         for kind, archive in record["artifacts"].items():
@@ -71,6 +71,44 @@ class RegistryTest(unittest.TestCase):
             filename = archive["url"].split("/")[-1]
             self.assertEqual(self.files[checksum], f"{archive['sha256']}  {filename}\n")
         self.assertEqual(record["artifacts"]["evidence"]["display_size"], "22.0 MiB")
+
+    def test_catalog_groups_cards_and_keeps_materials_in_static_html(self):
+        self.add(AWS)
+        self.add("scaling-on-aws-20261210")
+        self.add()
+        page = generate(self.root)[Path("experiments/index.md")]
+        self.assertEqual(page.count('class="run-group"'), 2)
+        self.assertEqual(page.count('class="run-card"'), 3)
+        self.assertLess(page.index(f'href="{LOCAL}/"'), page.index('href="scaling-on-aws-20261210/"'))
+        self.assertLess(page.index('href="scaling-on-aws-20261210/"'), page.index(f'href="{AWS}/"'))
+        self.assertIn("Dec 16, 2026", page)
+        self.assertIn("6 → 4", page)
+        self.assertIn(f'href="{LOCAL}/report/"', page)
+        self.assertIn(f'href="{LOCAL}/audit.sha256"', page)
+        self.assertIn('data-copy="20261215T123800Z"', page)
+        self.assertIn("Report unavailable", page)
+        self.assertNotIn(f'href="{AWS}/report/"', page)
+        self.assertNotIn(f'href="{AWS}/audit.sha256"', page)
+
+    def test_preview_has_separate_pages_index_and_downloads(self):
+        prepare(self.source, self.stage, preview=True)
+        preview = self.stage / "preview"
+        samples = json.loads((preview / "experiments.json").read_text())["publications"]
+        self.assertTrue(samples)
+        for sample in samples:
+            urls = [sample["url"], sample["report_url"]]
+            urls.extend(a["checksum_url"] for a in sample["artifacts"].values() if a)
+            for url in filter(None, urls):
+                self.assertTrue(url.startswith("/preview/experiments/"))
+                path = self.stage / url.lstrip("/")
+                if url.endswith("/"):
+                    path /= "index.md"
+                    self.assertIn("search: {exclude: true}", path.read_text())
+                self.assertTrue(path.is_file())
+        self.assertEqual(json.loads((self.stage / "experiments.json").read_text())["publications"], [])
+        prepare(self.source, self.stage)
+        self.assertFalse((preview / "experiments.json").exists())
+        self.assertFalse((preview / "experiments").exists())
 
     def test_sorted_registry_and_repeat_runs(self):
         self.add(AWS)

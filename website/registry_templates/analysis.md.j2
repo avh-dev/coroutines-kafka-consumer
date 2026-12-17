@@ -1,6 +1,9 @@
 ---
 title: {{ item.title | tojson }}
 description: {{ item.summary | tojson }}
+{% if preview %}
+search: {exclude: true}
+{% endif %}
 ---
 
 [Experiments](../index.md) / {{ item.category | plain }}

@@ -13,12 +13,16 @@ from website.scripts.publications import SCHEMAS, PublicationError, validator
 from website.scripts.registry import TEMPLATES, generate
 
 SOURCE = Path("docs")
+EXAMPLES = Path("website/examples/publications")
 STAGE = Path("build/website/docs")
 
 
-def prepare(source: Path, stage: Path) -> None:
+def prepare(source: Path, stage: Path, *, preview: bool = False) -> None:
     # Validate everything before changing the last good preview.
     files = generate(source / "experiments")
+    if preview:
+        for path, content in generate(EXAMPLES, preview=True).items():
+            files[Path("preview") / path] = content
     for path in source.rglob("*"):
         relative = path.relative_to(source)
         if relative.parts[0] in ("experiments", "Experiments") or not path.is_file():
@@ -46,7 +50,7 @@ def prepare(source: Path, stage: Path) -> None:
 
 def snapshot() -> dict[Path, int]:
     # Include directories: an empty report/ should trigger validation too.
-    return {path: path.lstat().st_mtime_ns for root in (SOURCE, SCHEMAS, TEMPLATES)
+    return {path: path.lstat().st_mtime_ns for root in (SOURCE, SCHEMAS, TEMPLATES, EXAMPLES)
             for path in root.rglob("*")}
 
 
@@ -67,7 +71,7 @@ def serve(args: list[str], previous: dict) -> int:
                 if current != previous:
                     previous = current
                     validator.cache_clear()
-                    prepare(SOURCE, STAGE)
+                    prepare(SOURCE, STAGE, preview=True)
             except (PublicationError, OSError, TemplateError) as error:
                 print(f"Website preview: {error}", file=sys.stderr)
     finally:
@@ -81,7 +85,7 @@ if __name__ == "__main__":
         preview = sys.argv[1:2] == ["serve"]
         if preview:
             previous = snapshot()
-        prepare(SOURCE, STAGE)
+        prepare(SOURCE, STAGE, preview=preview)
         if preview:
             sys.exit(serve(sys.argv[2:], previous))
     except (PublicationError, OSError, TemplateError) as error:

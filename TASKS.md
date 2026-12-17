@@ -675,6 +675,7 @@
 | [DOC-15](#doc-15) | Build the project homepage, navigation and site search. | DONE |
 | [DOC-16](#doc-16) | Define the experiment publication model, schemas and examples. | DONE |
 | [DOC-17](#doc-17) | Generate and validate the experiment registry from publication directories. | DONE |
+| [DOC-18](#doc-18) | Build a searchable, filterable catalog of published experiments. | DONE |
 
 ## Task Details
 
@@ -8279,3 +8280,12 @@ Move the opt-in JMH module to benchmarks/ckc-benchmarks and update its Gradle co
 Enable module tasks with `-PwithBenchmarks=true` and remove an obsolete JMH parameter with no implementation.
 Document the tracker and metadata codec comparisons alongside the current core implementation.
 Keep the website's Experiments section focused on lab runs and their results.
+
+<a id="doc-18"></a>
+### DOC-18 - Build the experiment catalog interface
+
+_Date: 2026-12-17_
+
+Group publication cards by category with findings, materials and technical details.
+Add client-side search, filters, date sorting, shareable URLs and copy controls.
+Provide synthetic runs for local review and keep them out of production.

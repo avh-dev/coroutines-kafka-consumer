@@ -18,8 +18,8 @@ docs/experiments/<publication-id>/
 Use the lowercase path for website publications. The existing
 `docs/Experiments/README.md` is the legacy GitHub registry. Keep it outside
 discovery. The synthetic [internal lab](../examples/publications/consumer-scaling-20261215/)
-and [AWS](../examples/publications/aws-warmup-20261206/) examples live outside
-the site. Their measurements, hashes and download URLs are illustrative.
+and [AWS](../examples/publications/aws-warmup-20261206/) examples appear only in the
+local preview at `/preview/experiments/`. Their measurements, hashes and download URLs are illustrative.
 
 ## Identity and repeat runs
 
