@@ -1,0 +1,39 @@
+---
+title: {{ item.title | tojson }}
+description: {{ item.summary | tojson }}
+---
+
+[Experiments](../index.md) / {{ item.category | plain }}
+
+# {{ item.title | plain }}
+
+{{ item.environment_label }} · {{ item.run_date }} · {{ item.duration_label | plain }}
+
+{% for finding in item.key_findings %}
+- **{{ finding.label | plain }}** {{ finding.value | plain }}
+{% endfor %}
+
+{{ body }}
+
+## Materials
+
+{% if item.report_url %}
+[Detailed report](report/index.md)
+
+{% endif %}
+{% for kind, label in [("evidence", "Evidence Bundle"), ("audit", "Audit")] %}
+{% set archive = item.artifacts[kind] %}
+{% if archive %}
+- [{{ label }}]({{ archive.url }}) · {{ archive.display_size }} · [SHA-256]({{ kind }}.sha256)
+{% else %}
+- {{ label }} unavailable
+{% endif %}
+{% endfor %}
+{% if item.related_publications %}
+
+## Other runs
+
+{% for slug in item.related_publications %}
+- [{{ slug }}](../{{ slug }}/index.md)
+{% endfor %}
+{% endif %}

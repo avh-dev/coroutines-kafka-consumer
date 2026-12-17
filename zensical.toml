@@ -1,7 +1,7 @@
 [project]
 site_name = "Coroutines Kafka Consumer"
 site_description = "An experimental Kotlin library for concurrent Kafka consumers with coroutines."
-docs_dir = "docs"
+docs_dir = "build/website/docs"
 site_dir = "build/website/work"
 extra_css = ["assets/stylesheets/ckc.css", "assets/stylesheets/site.css"]
 extra_javascript = ["assets/javascripts/navigation.js"]
@@ -15,7 +15,7 @@ nav = [
     { "Micrometer metrics" = "https://github.com/avh-dev/coroutines-kafka-consumer/tree/master/ckc-core" }
   ] },
   { Experiments = [
-    { Overview = "experiments.md" },
+    { Overview = "experiments/index.md" },
     { "Load tests" = "https://github.com/avh-dev/coroutines-kafka-consumer/tree/master/demo/infra/experiments" },
     { "JMH benchmarks" = "https://github.com/avh-dev/coroutines-kafka-consumer/tree/master/experiments/ckc-experiments" }
   ] },

@@ -1,0 +1,102 @@
+"""Generate registry pages and downloads as a set of virtual source files."""
+
+import html
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+from website.scripts.publications import Publication, discover
+
+TEMPLATES = Path(__file__).resolve().parents[1] / "registry_templates"
+
+
+def plain(text: str) -> str:
+    """Keep author-supplied metadata literal inside Markdown headings and links."""
+    return re.sub(r"[\\`*_{}\[\]<>#!|~]", lambda m: f"&#{ord(m[0])};", html.escape(text, quote=False))
+
+
+def display_size(size: int) -> str:
+    for unit, scale in (("GiB", 2**30), ("MiB", 2**20), ("KiB", 2**10)):
+        if size >= scale:
+            return f"{size / scale:.1f} {unit}"
+    return f"{size} B"
+
+
+def duration(seconds: int) -> str:
+    minutes, remainder = divmod(seconds, 60)
+    if not remainder:
+        return f"{minutes} min"
+    return f"{minutes} min {remainder} s" if minutes else f"{remainder} s"
+
+
+def derive(publication: Publication) -> None:
+    data = publication.data
+    url = f"/experiments/{data['publication_id']}/"
+    data["url"] = url
+    data["report_url"] = f"{url}report/" if publication.report else None
+    data["environment_label"] = {"internal-lab": "Bare Metal", "aws": "AWS"}[data["environment"]]
+    targets = data["targets"]
+    data["target_count"] = len(targets)
+    for target in targets:
+        phases = target.get("workload", data["workload"])["phases"]
+        target["load_duration_seconds"] = sum(int(phase["duration_seconds"]) for phase in phases)
+    durations = [duration(target["load_duration_seconds"]) for target in targets]
+    if len(targets) == 1:
+        data["duration_label"] = f"{durations[0]} × 1 target"
+    elif len(set(durations)) == 1:
+        data["duration_label"] = f"{durations[0]} × {len(targets)} targets"
+    else:
+        data["duration_label"] = ", ".join(
+            f"{target['name']} {label}" for target, label in zip(targets, durations)
+        )
+    for kind, archive in data["artifacts"].items():
+        if archive:
+            archive["filename"] = archive["url"].rsplit("/", 1)[1]
+            archive["display_size"] = display_size(archive["size_bytes"])
+            archive["checksum_url"] = f"{url}{kind}.sha256"
+
+
+def generate(root: Path) -> dict[Path, str | Path]:
+    """Map site-relative paths to generated text or verified local asset paths."""
+    publications = discover(root)
+    groups = defaultdict(list)
+    for publication in publications:
+        derive(publication)
+        data = publication.data
+        groups[data["experiment_id"]].append(data["publication_id"])
+
+    templates = Environment(loader=FileSystemLoader(TEMPLATES), undefined=StrictUndefined,
+                            trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    # Zensical's YAML front matter reader rejects JSON surrogate pairs.
+    templates.policies["json.dumps_kwargs"] = {"ensure_ascii": False, "sort_keys": True}
+    templates.filters["plain"] = plain
+    files = {}
+    for publication in publications:
+        data = publication.data
+        slug = data["publication_id"]
+        data["related_publications"] = [s for s in groups[data["experiment_id"]] if s != slug]
+        folder = Path("experiments") / slug
+        files[folder / "index.md"] = templates.get_template("analysis.md.j2").render(
+            item=data, body=publication.analysis)
+        if publication.report:
+            files[folder / "report/index.md"] = templates.get_template("report.md.j2").render(
+                item=data, body=publication.report)
+        for image in publication.images:
+            files[folder / image.relative_to(publication.directory)] = image
+        for kind, archive in data["artifacts"].items():
+            if archive:
+                files[folder / f"{kind}.sha256"] = f"{archive['sha256']}  {archive['filename']}\n"
+
+    records = [p.data for p in publications]
+    index = {
+        "schema_version": 1,
+        "categories": sorted({r["category"] for r in records}),
+        "tags": sorted({tag for r in records for tag in r["tags"]}),
+        "publications": records,
+    }
+    files[Path("experiments/index.md")] = templates.get_template("index.md.j2").render(**index)
+    files[Path("experiments.json")] = json.dumps(index, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    return files
