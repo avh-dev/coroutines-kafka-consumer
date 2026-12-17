@@ -1,6 +1,7 @@
 {% extends "main.html" %}
 
 {% block extrahead %}
+  {{ super() }}
   <link rel="stylesheet" href="{{ 'preview/gallery.css' | url }}">
   <script defer src="{{ 'preview/gallery.js' | url }}"></script>
 {% endblock %}
@@ -39,7 +40,7 @@
       <h1>Component gallery</h1>
       <p>Visual styles for CKC documentation, experiment analyses and technical reports.</p>
     </div>
-    <img src="{{ 'preview/stream.svg' | url }}" width="450" height="246" alt="">
+    <img src="{{ 'assets/images/stream.svg' | url }}" width="450" height="246" alt="">
   </div>
   {{ page.content }}
 {% endblock %}

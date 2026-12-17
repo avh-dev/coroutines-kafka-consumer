@@ -70,9 +70,6 @@ body[data-md-color-scheme="slate"] {
   border-bottom: 1px solid var(--ckc-rule);
 }
 .md-header__inner { min-height: 3.4rem; }
-.md-header__button.md-logo img { width: 1.7rem; height: 1.7rem; }
-.md-header__title { letter-spacing: -.035em; margin-inline-start: .1rem; }
-.md-header__source:not(:has(a)) { display: none; }
 .md-header__option { order: 1; margin-inline-start: .65rem; }
 .md-header__option .md-header__button { color: var(--ckc-body); }
 .md-search__button {
@@ -203,17 +200,11 @@ body[data-md-color-scheme="slate"] {
 .md-typeset figcaption { color: var(--ckc-muted); font-size: .72rem; font-style: normal; }
 
 @media (max-width: 76.234375em) {
-  .md-header__button.md-logo { display: block; }
   .md-header__button[for="__drawer"] { order: -1; }
-  .md-header__button.md-logo img { width: 1.45rem; height: 1.45rem; }
   .md-header__inner { min-height: 3rem; }
 }
 @media (max-width: 37.5em) {
   .md-header__option { margin: 0; }
-  .md-header__button.md-logo { padding: .1rem; }
-  .md-header__title { font-size: .8rem; }
-  .md-header__topic:first-child .md-ellipsis { font-size: 0; }
-  .md-header__topic:first-child .md-ellipsis::before { content: "CKC"; font-size: .95rem; letter-spacing: -.03em; }
   .md-typeset .highlight { margin-inline: 0; }
   .md-typeset table:not([class]) :is(th, td) { padding: .6rem .5rem; }
   .md-typeset h2 { font-size: 1.2rem; }

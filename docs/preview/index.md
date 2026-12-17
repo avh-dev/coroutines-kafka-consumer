@@ -1,4 +1,6 @@
 ---
+search:
+  exclude: true
 title: Component gallery
 template: gallery.html
 groups:
