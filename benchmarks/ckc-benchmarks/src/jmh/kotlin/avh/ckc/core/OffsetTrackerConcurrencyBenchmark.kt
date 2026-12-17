@@ -13,19 +13,8 @@ import kotlin.concurrent.withLock
 import kotlin.random.Random
 
 /**
- * "Real world" benchmark:
- *
- *  - Producer puts offsets 1..totalMessages into Channel<Long>
- *  - N worker coroutines read from the channel:
- *      * mark offset as processed
- *      * sleep random 1-5 ms
- *  - One commit coroutine:
- *      * every 10 ms calls advanceCommitOffset()
- *
- *  We compare synchronization strategies around SlidingBitsetOffsetTracker:
- *   - sync   : SynchronizedOffsetTracker (synchronized {})
- *   - mutex  : MutexOffsetTracker (kotlinx.coroutines Mutex)
- *   - actor  : Actor-like wrapper with Channel and single owner of tracker
+ * Compare synchronization strategies for concurrent offset tracking.
+ * Worker coroutines mark offsets while a commit coroutine advances the tracker.
  */
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.SECONDS)
@@ -52,13 +41,7 @@ open class OffsetTrackerConcurrencyBenchmark {
     @Param("50000")
     var p2_totalMessages: Int = 0
 
-    /**
-     * Implementation type:
-     *  - sync
-     *  - mutex
-     *  - actor
-     */
-    @Param("final_ring_bitset", "sync_ring_bitset", "lock_ring_bitset", "mutex_ring_bitset", "actor_ring_bitset", "concurrent_hash_set")
+    @Param("sync_ring_bitset", "lock_ring_bitset", "mutex_ring_bitset", "actor_ring_bitset", "concurrent_hash_set")
     lateinit var p3_impl: String
 
     val random = Random(12345)
@@ -162,7 +145,7 @@ open class OffsetTrackerConcurrencyBenchmark {
             channel.close()
         }
 
-        // commit coroutine: every 10 ms calls advanceCommitOffset()
+        // Advance the commit offset periodically while workers are active.
         val commitJob = launch(Dispatchers.Default) {
             while (isActive) {
                 tracker.advanceCommitOffset()

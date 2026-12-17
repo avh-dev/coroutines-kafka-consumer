@@ -16,8 +16,7 @@ nav = [
   ] },
   { Experiments = [
     { Overview = "experiments/index.md" },
-    { "Load tests" = "https://github.com/avh-dev/coroutines-kafka-consumer/tree/master/demo/infra/experiments" },
-    { "JMH benchmarks" = "https://github.com/avh-dev/coroutines-kafka-consumer/tree/master/experiments/ckc-experiments" }
+    { "Load tests" = "https://github.com/avh-dev/coroutines-kafka-consumer/tree/master/demo/infra/experiments" }
   ] },
   { GitHub = "https://github.com/avh-dev/coroutines-kafka-consumer" }
 ]

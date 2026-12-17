@@ -74,8 +74,8 @@ class OffsetMetadataCompressionTest {
     }
 
     @Test
-    fun `commit metadata experiment snapshot has stable codec sizes`() {
-        val snapshot = commitMetadataExperimentSnapshot()
+    fun `commit metadata benchmark snapshot has stable codec sizes`() {
+        val snapshot = commitMetadataBenchmarkSnapshot()
         val sizes = offsetMetadataCodecs().associate { codec -> codec.name to codec.encode(snapshot).size }
 
         assertEquals(16 * 1024 * 8, snapshot.bitCount)

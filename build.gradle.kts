@@ -5,7 +5,7 @@ val publishedArtifactNames = mapOf(
     "ckc-core" to "coroutines-kafka-consumer-core",
     "ckc-warmup" to "coroutines-kafka-consumer-warmup",
     "ckc-spring-boot-starter" to "coroutines-kafka-consumer-spring-boot-starter",
-    "ckc-experiments" to "coroutines-kafka-consumer-experiments",
+    "ckc-benchmarks" to "coroutines-kafka-consumer-benchmarks",
     "ckc-demo-contracts" to "coroutines-kafka-consumer-demo-contracts",
     "ckc-demo" to "coroutines-kafka-consumer-demo",
     "ckc-demo-load-test" to "coroutines-kafka-consumer-demo-load-test",
