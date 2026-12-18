@@ -1,0 +1,18 @@
+schema_version: 1
+publication_id: thread-stats-autoscaling-20261215
+title: Improving Java Application Autoscaling with Thread Stats
+summary: Compare three Kubernetes autoscaling signals and measure how excluding JIT
+  compilation affects replica counts, reserved CPU and end-to-end delay.
+category: Autoscaling
+tags:
+- Kubernetes
+- Thread Stats
+- KEDA
+publication_date: '2026-12-17'
+key_findings:
+- label: Peak replicas
+  value: 12 → 8
+- label: Reserved CPU vs HPA
+  value: −27%
+- label: Maximum E2E delay
+  value: 47.6 → 4.8 s

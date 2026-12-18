@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="545" viewBox="0 0 1000 545" role="img" aria-label="Load profile and planned chaos scenarios">
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;fill:#1f2937}
+.title{font-size:22px;font-weight:600}.label{font-size:16px}.muted{font-size:18px;font-weight:500;fill:#6b7280}.detail{font-size:18px;font-weight:400;font-style:normal;fill:#6b7280}
+.axis-label{font-size:11px;font-weight:500;fill:#374151}
+.card-title{font-size:18px;font-weight:500;fill:#374151}.emphasis{font-size:18px;font-weight:500;fill:#374151}.card-time{font-size:13px;fill:#4b5563}.icon-letter{font-size:10px;font-weight:700;fill:white}
+.legend-title{font-size:13px;font-weight:600}.legend-label{font-size:12px;fill:#4b5563}
+.table-head{font-size:10px;font-weight:600;fill:#4b5563}.table-cell{font-size:10px;fill:#374151}
+.table-base{fill:#6b7280}.table-arrow{font-weight:600}.table-new{font-weight:700}
+</style>
+<style>.axis-label{font-size:14px}.plot-unit{font-size:15px;font-weight:600}.card-title{font-size:15px;font-weight:600}.card-time{font-size:14px}.legend-label{font-size:14px}.legend-title{font-size:15px}.table-head,.table-cell{font-size:13px}</style>
+<rect data-boundary="load-profile" x="8" y="8" width="984" height="443" rx="14" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+<rect data-load-plot="background" x="94" y="100" width="872" height="220" fill="white"/>
+<rect data-topic-legend="order.events.v1" x="94.0" y="34" width="12" height="12" rx="2" fill="#bfdbfe" stroke="#60a5fa" stroke-width="0.8"/>
+<text class="axis-label" x="113.0" y="44">order.events.v1</text>
+<text class="axis-label" x="113.0" y="62">40% · max 3,200 TPS</text>
+<rect data-topic-legend="batch.events.v1" x="384.7" y="34" width="12" height="12" rx="2" fill="#ddd6fe" stroke="#a78bfa" stroke-width="0.8"/>
+<text class="axis-label" x="403.7" y="44">batch.events.v1</text>
+<text class="axis-label" x="403.7" y="62">40% · max 3,200 TPS</text>
+<rect data-topic-legend="cauldron.events.v1" x="675.3" y="34" width="12" height="12" rx="2" fill="#ccfbf1" stroke="#2dd4bf" stroke-width="0.8"/>
+<text class="axis-label" x="694.3" y="44">cauldron.events.v1</text>
+<text class="axis-label" x="694.3" y="62">20% · max 1,600 TPS</text>
+<text class="axis-label" x="84" y="324.0" text-anchor="end">0</text>
+<text class="axis-label" x="84" y="269.0" text-anchor="end">2,000</text>
+<text class="axis-label" x="84" y="214.0" text-anchor="end">4,000</text>
+<text class="axis-label" x="84" y="159.0" text-anchor="end">6,000</text>
+<text class="axis-label" x="84" y="104.0" text-anchor="end">8,000</text>
+<text class="plot-unit" x="29" y="210.0" text-anchor="middle" transform="rotate(-90 29 210.0)">TPS</text>
+<line x1="94" y1="320.0" x2="966" y2="320.0" stroke="#e5e7eb"/>
+<line x1="94" y1="265.0" x2="966" y2="265.0" stroke="#e5e7eb"/>
+<line x1="94" y1="210.0" x2="966" y2="210.0" stroke="#e5e7eb"/>
+<line x1="94" y1="155.0" x2="966" y2="155.0" stroke="#e5e7eb"/>
+<line x1="94" y1="100.0" x2="966" y2="100.0" stroke="#e5e7eb"/>
+<line data-grid-axis="x" x1="94.0" y1="100" x2="94.0" y2="320" stroke="#e5e7eb"/>
+<line data-grid-axis="x" x1="218.6" y1="100" x2="218.6" y2="320" stroke="#e5e7eb"/>
+<line data-grid-axis="x" x1="343.1" y1="100" x2="343.1" y2="320" stroke="#e5e7eb"/>
+<line data-grid-axis="x" x1="467.7" y1="100" x2="467.7" y2="320" stroke="#e5e7eb"/>
+<line data-grid-axis="x" x1="592.3" y1="100" x2="592.3" y2="320" stroke="#e5e7eb"/>
+<line data-grid-axis="x" x1="716.9" y1="100" x2="716.9" y2="320" stroke="#e5e7eb"/>
+<line data-grid-axis="x" x1="841.4" y1="100" x2="841.4" y2="320" stroke="#e5e7eb"/>
+<line data-grid-axis="x" x1="966.0" y1="100" x2="966.0" y2="320" stroke="#e5e7eb"/>
+<defs><clipPath id="load-profile-area"><polygon points="94,320 94.0,320.0 716.9,100.0 716.9,100.0 966.0,100.0 966,320"/></clipPath><clipPath id="load-fill-0"><rect x="94.0" y="100" width="872.0" height="220"/></clipPath></defs>
+<polygon data-profile-fill="topic" data-topic="order.events.v1" points="94.0,320.0 716.9,232.0 716.9,232.0 966.0,232.0 966.0,320.0 716.9,320.0 716.9,320.0 94.0,320.0" fill="#bfdbfe" opacity="0.46" clip-path="url(#load-fill-0)"/>
+<polygon data-profile-fill="topic" data-topic="batch.events.v1" points="94.0,320.0 716.9,144.0 716.9,144.0 966.0,144.0 966.0,232.0 716.9,232.0 716.9,232.0 94.0,320.0" fill="#ddd6fe" opacity="0.46" clip-path="url(#load-fill-0)"/>
+<polygon data-profile-fill="topic" data-topic="cauldron.events.v1" points="94.0,320.0 716.9,100.0 716.9,100.0 966.0,100.0 966.0,144.0 716.9,144.0 716.9,144.0 94.0,320.0" fill="#ccfbf1" opacity="0.46" clip-path="url(#load-fill-0)"/>
+<path data-topic-boundary="order.events.v1" d="M 94.0 320.0 L 709.9 233.0 Q 716.9 232.0 723.9 232.0 L 966.0 232.0" fill="none" stroke="#60a5fa" stroke-width="1" stroke-opacity="0.72" clip-path="url(#load-fill-0)"/>
+<path data-topic-boundary="batch.events.v1" d="M 94.0 320.0 L 710.1 145.9 Q 716.9 144.0 723.9 144.0 L 966.0 144.0" fill="none" stroke="#a78bfa" stroke-width="1" stroke-opacity="0.72" clip-path="url(#load-fill-0)"/>
+<rect data-chaos-kind="interval" data-range-background="overlay" data-scenario-type="measurement" x="841.4" y="100" width="124.6" height="220" fill="#16a34a" fill-opacity="0.38" clip-path="url(#load-profile-area)"/>
+<line data-chaos-boundary="start" x1="841.4" y1="100" x2="841.4" y2="320" stroke="#16a34a" stroke-width="0.8" stroke-opacity="0.72" clip-path="url(#load-profile-area)"/>
+<line data-chaos-boundary="end" x1="966.0" y1="100" x2="966.0" y2="320" stroke="#16a34a" stroke-width="0.8" stroke-opacity="0.72" clip-path="url(#load-profile-area)"/>
+<line data-chaos-connector="interval-start" data-scenario-type="measurement" x1="841.4" y1="320" x2="841.4" y2="399.0" stroke="#16a34a" stroke-width="1.2" stroke-opacity="0.76" stroke-dasharray="4 4"/>
+<line data-chaos-connector="interval-end" data-scenario-type="measurement" x1="966.0" y1="320" x2="966.0" y2="382.0" stroke="#16a34a" stroke-width="1.2" stroke-opacity="0.76" stroke-dasharray="4 4"/>
+<line data-duration-range="line" data-scenario-type="measurement" x1="841.4" y1="382.0" x2="966.0" y2="382.0" stroke="#16a34a" stroke-width="1.4" stroke-opacity="0.86"/>
+<circle data-duration-start="dot" data-scenario-type="measurement" cx="841.4" cy="382.0" r="2.8" fill="#16a34a"/>
+<path data-duration-arrow="end" data-scenario-type="measurement" d="M 960.0 378.0 L 966.0 382.0 L 960.0 386.0" fill="none" stroke="#16a34a" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path data-load-profile="smoothed" d="M 94.0 320.0 L 707.4 103.3 Q 716.9 100.0 726.9 100.0 L 966.0 100.0" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="94" y1="320" x2="966" y2="320" stroke="#374151"/>
+<rect data-time-label-background="true" x="77.0" y="327" width="34.0" height="18" rx="3" fill="white" fill-opacity="0.82"/>
+<text class="axis-label" x="94.0" y="340" text-anchor="middle">0m</text>
+<rect data-time-label-background="true" x="201.6" y="327" width="34.0" height="18" rx="3" fill="white" fill-opacity="0.82"/>
+<text class="axis-label" x="218.6" y="340" text-anchor="middle">5m</text>
+<rect data-time-label-background="true" x="325.4" y="327" width="35.4" height="18" rx="3" fill="white" fill-opacity="0.82"/>
+<text class="axis-label" x="343.1" y="340" text-anchor="middle">10m</text>
+<rect data-time-label-background="true" x="450.0" y="327" width="35.4" height="18" rx="3" fill="white" fill-opacity="0.82"/>
+<text class="axis-label" x="467.7" y="340" text-anchor="middle">15m</text>
+<rect data-time-label-background="true" x="572.8" y="327" width="39.0" height="18" rx="3" fill="white" fill-opacity="0.82"/>
+<text class="axis-label" x="592.3" y="340" text-anchor="middle">20m</text>
+<rect data-time-label-background="true" x="697.3" y="327" width="39.0" height="18" rx="3" fill="white" fill-opacity="0.82"/>
+<text class="axis-label" x="716.9" y="340" text-anchor="middle">25m</text>
+<rect data-time-label-background="true" x="821.9" y="327" width="39.0" height="18" rx="3" fill="white" fill-opacity="0.82"/>
+<text class="axis-label" x="841.4" y="340" text-anchor="middle">30m</text>
+<rect data-time-label-background="true" x="943.0" y="327" width="39.0" height="18" rx="3" fill="white" fill-opacity="0.82"/>
+<text class="axis-label" x="966.0" y="340" text-anchor="middle">35m</text>
+<g data-chaos-card="measurement"><title>Peak plateau final 5m at 30m–35m</title>
+<rect x="666.1" y="399.0" width="315.9" height="36" rx="8" fill="white" stroke="#16a34a" stroke-opacity="0.72"/>
+<g data-icon-role="action" data-action="measurement"><rect x="671.1" y="403.0" width="28" height="28" rx="6" fill="#16a34a"/><circle cx="685.1" cy="419.0" r="7" stroke="white" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><line x1="685.1" y1="419.0" x2="685.1" y2="414.0" stroke="white" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><line x1="685.1" y1="419.0" x2="690.1" y2="422.0" stroke="white" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><line x1="683.1" y1="408.0" x2="687.1" y2="408.0" stroke="white" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text class="card-title" x="707.1" y="422.0">Peak plateau final 5m</text>
+<text class="card-time" x="884.9" y="422.0" text-anchor="middle">·</text>
+<text class="card-time" x="892.9" y="422.0">30m–35m</text>
+</g>
+<g data-event-legend="true">
+<rect x="8.0" y="463.0" width="258.5" height="74" rx="8" fill="#fffbeb" stroke="#64748b"/>
+<text class="legend-title" x="20.0" y="486.0">Experiment events and stages</text>
+<g data-icon-role="action-legend" data-action="measurement"><rect x="20.0" y="497.0" width="28" height="28" rx="6" fill="#16a34a"/><circle cx="34.0" cy="513.0" r="7" stroke="white" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><line x1="34.0" y1="513.0" x2="34.0" y2="508.0" stroke="white" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><line x1="34.0" y1="513.0" x2="39.0" y2="516.0" stroke="white" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><line x1="32.0" y1="502.0" x2="36.0" y2="502.0" stroke="white" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text class="legend-label" x="55.0" y="515.0">Measurement window</text>
+</g>
+</svg>
