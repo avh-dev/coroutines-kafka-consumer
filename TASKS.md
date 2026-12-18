@@ -681,6 +681,7 @@
 | [DOC-21](#doc-21) | Prepare the Thread Stats autoscaling experiment for publication. | DONE |
 | [DOC-22](#doc-22) | Add an interactive inline illustration viewer for analyses and reports. | DONE |
 | [DOC-23](#doc-23) | Support adaptive publication illustrations by available width and color scheme. | DONE |
+| [DOC-24](#doc-24) | Keep illustration framing outside the scrollable image and use clean Grafana panels. | DONE |
 
 ## Task Details
 
@@ -8337,3 +8338,12 @@ _Date: 2026-12-18_
 Declare illustration variants once in analysis Markdown and validate their assets during generation.
 Select by actual illustration width and active site palette with deterministic fallbacks.
 Keep ordinary images and the inline zoom viewer compatible, including basic no-script rendering.
+
+<a id="doc-24"></a>
+### DOC-24 - Fixed illustration frame
+
+_Date: 2026-12-18_
+
+Move decorative borders and padding to the stationary viewer container and use theme colors.
+Restore the original unframed Thread Stats screenshots without changing their plotted data.
+Capture clean Grafana panels with the local publication tool.

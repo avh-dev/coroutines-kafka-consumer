@@ -33,6 +33,18 @@ def assert_same_footprint(viewport, before):
         assert abs(before[dimension] - after[dimension]) < 1, (before, after)
 
 
+def frame_geometry(viewer):
+    return viewer.evaluate("""el => {
+        const bounds = el.getBoundingClientRect();
+        const css = getComputedStyle(el);
+        return {width: bounds.width, height: bounds.height,
+                border: css.borderTopWidth, padding: css.paddingTop,
+                radius: css.borderTopLeftRadius, color: css.borderTopColor,
+                background: css.backgroundColor};
+    }""")
+
+
+
 def assert_zoom_anchor(viewport, fitted, x, y):
     enlarged, limits, offsets = viewport.evaluate("""async el => {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -108,6 +120,15 @@ def exercise(browser, site, suffix, width, scheme, density):
     toggle = viewer.locator(".illustration-link")
     viewer.evaluate('el => el.scrollIntoView({block:"center"})')
     before = viewport.bounding_box()
+    frame = frame_geometry(viewer)
+    assert float(frame["border"].removesuffix("px")) > 0
+    assert float(frame["padding"].removesuffix("px")) > 0
+    assert (float(frame["padding"].removesuffix("px")) < 5) == (width <= 528)
+    inner_radius = viewport.evaluate("el => parseFloat(getComputedStyle(el).borderTopLeftRadius)")
+    assert abs(float(frame["radius"].removesuffix("px")) -
+               inner_radius - float(frame["padding"].removesuffix("px")) -
+               float(frame["border"].removesuffix("px"))) < .1
+    assert image.evaluate("el => getComputedStyle(el).borderTopWidth === '0px'")
     page_height = page.evaluate("document.documentElement.scrollHeight")
     # Select several different visible portions, not just the image center.
     for fraction_x, fraction_y in ((.22, .28), (.76, .68), (.51, .49)):
@@ -132,6 +153,10 @@ def exercise(browser, site, suffix, width, scheme, density):
         assert_mouse_drag(page, viewer, viewport)
     viewport.evaluate("el => el.scrollTo(el.scrollWidth, el.scrollHeight)")
     assert_same_footprint(viewport, before)
+    after_frame = frame_geometry(viewer)
+    for dimension in ("width", "height"):
+        assert abs(after_frame.pop(dimension) - frame.pop(dimension)) < .1
+    assert after_frame == frame, (frame, after_frame)
     page.keyboard.press("Escape")
     assert toggle.get_attribute("aria-pressed") == "false"
     assert_same_footprint(viewport, before)
@@ -298,6 +323,7 @@ def main():
     with sync_playwright() as pw, pw.chromium.launch() as browser:
         for suffix in ("", "report/"):
             for width, scheme, density in ((320, "dark", 3), (390, "light", 2),
+                                           (528, "dark", 2), (529, "light", 2),
                                            (768, "dark", 2), (1440, "light", 1)):
                 exercise(browser, site, suffix, width, scheme, density)
             exercise_touch(browser, site, suffix)

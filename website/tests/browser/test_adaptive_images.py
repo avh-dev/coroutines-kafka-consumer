@@ -48,6 +48,8 @@ def exercise(browser, site):
     assert page.goto(ORIGIN + PUBLICATION).ok
     full, half, fallback = page.locator(".adaptive-illustration").all()
     image = assert_source(full, FULL + "mobile-dark.png")
+    frame = full.locator(".illustration-viewer")
+    dark_frame = frame.evaluate("el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderTopColor]")
     assert requested == [ORIGIN + PUBLICATION + FULL + "mobile-dark.png"]
     assert_source(half, "recovery-time/dark.png")
     assert_source(fallback, "peak-heap/light.svg")
@@ -64,6 +66,8 @@ def exercise(browser, site):
     page.locator('label[title="Switch to light mode"]:visible').click()
     wait_variant(page, FULL + "mobile-light.png")
     assert_source(full, FULL + "mobile-light.png")
+    light_frame = frame.evaluate("el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderTopColor]")
+    assert light_frame != dark_frame
     assert full.locator(".illustration-viewer").get_attribute("data-zoomed") is None
     assert_source(half, "recovery-time/light.png")
     assert_source(fallback, "peak-heap/light.svg")
