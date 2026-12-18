@@ -11,10 +11,12 @@ _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 
 def prepare_report(body: str, *, evidence_url: str | None = None) -> str:
-    """Adapt standalone styles, wide tables and the legacy report-model link."""
+    """Adapt standalone styles, wide tables, report headings and archive links."""
     output = []
     prose = []
     fence = ""
+    in_results = False
+    nested_results_section = False
 
     def flush_prose() -> None:
         text = "\n".join(prose)
@@ -43,6 +45,19 @@ def prepare_report(body: str, *, evidence_url: str | None = None) -> str:
             else:
                 prose.append("`report-model.yaml` is unavailable because this run has no Evidence Bundle.")
         else:
+            # Older generated reports put these result subsections at the
+            # same level as Results. Preserve titles, anchors and contents.
+            if line.startswith("## "):
+                heading = line.rstrip()
+                nested_results_section = in_results and heading in (
+                    "## Results timeline", "## Measurement windows",
+                )
+                if nested_results_section:
+                    line = "#" + line
+                else:
+                    in_results = heading == "## Results"
+            elif nested_results_section and re.match(r"^#{3,5} ", line):
+                line = "#" + line
             prose.append(line)
     flush_prose()
     return "\n".join(output)

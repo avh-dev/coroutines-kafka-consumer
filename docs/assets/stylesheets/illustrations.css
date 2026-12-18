@@ -1,0 +1,53 @@
+/* A zoomed illustration keeps exactly the same footprint as its fitted image. */
+.md-typeset .illustration-viewer {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  width: 100%;
+  max-width: var(--illustration-limit, 100%);
+  container-type: inline-size;
+  line-height: 0;
+}
+.md-typeset .analysis-figure .illustration-viewer { max-width: 100%; }
+.md-typeset .illustration-scroll {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  border-radius: .4rem;
+}
+.md-typeset .illustration-scroll img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+/* The graph itself is the control. Keep the keyboard focus ring outside
+   the scroll clipping area. */
+.md-typeset .illustration-scroll .illustration-link { display: block; cursor: zoom-in; }
+.illustration-viewer:has(.illustration-link:focus-visible),
+.illustration-viewer:has(.illustration-scroll:focus-visible) {
+  outline: 2px solid var(--ckc-iris);
+  outline-offset: 3px;
+  border-radius: .4rem;
+}
+.md-typeset .illustration-viewer[data-zoomed] .illustration-scroll {
+  height: auto;
+  aspect-ratio: var(--illustration-ratio);
+  overflow: auto;
+  overscroll-behavior: auto;
+  touch-action: auto;
+  cursor: grab;
+}
+.md-typeset .illustration-viewer[data-zoomed] .illustration-scroll img {
+  width: var(--illustration-zoom-width);
+  max-width: none;
+  cursor: inherit;
+  user-select: none;
+}
+.md-typeset .illustration-viewer[data-zoomed] .illustration-scroll a {
+  display: block;
+  width: max-content;
+  max-width: none;
+  cursor: inherit;
+}
+.md-typeset .illustration-viewer[data-dragging] .illustration-scroll { cursor: grabbing; }

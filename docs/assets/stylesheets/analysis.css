@@ -34,14 +34,13 @@
 }
 .analysis-findings dd { font-size: 1.12rem; font-weight: 670; color: var(--ckc-ink); }
 .ckc-analysis .publication-contents { display: none; }
-.publication-contents summary { cursor: pointer; }
 .ckc-analysis .analysis-figures {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: .9rem;
   margin-block: 1.2rem;
 }
-.ckc-analysis .analysis-figure, .analysis-image-dialog figure { margin: 0; max-width: none; }
+.ckc-analysis .analysis-figure { display: block; width: 100%; min-width: 0; margin: 0; max-width: none; }
 .analysis-figure a { display: block; cursor: zoom-in; }
 .analysis-figure img {
   display: block;
@@ -49,37 +48,13 @@
   border: 1px solid var(--ckc-rule);
   border-radius: .5rem;
 }
-.ckc-analysis .analysis-figure figcaption, .analysis-image-dialog figcaption {
+.ckc-analysis .analysis-figure figcaption {
   max-width: none;
   margin: .4rem 0 0;
   color: var(--ckc-muted);
   font-size: .72rem;
   font-style: normal;
 }
-.md-typeset .analysis-image-dialog {
-  position: fixed;
-  inset: 0;
-  margin: auto;
-  width: max-content;
-  max-width: min(94%, 70rem);
-  max-height: 92dvh;
-  padding: .8rem;
-  background: var(--md-default-bg-color);
-  color: var(--ckc-ink);
-  border: 1px solid var(--ckc-rule);
-  border-radius: .6rem;
-}
-.analysis-image-dialog::backdrop { background: rgb(0 0 0 / 70%); }
-.analysis-image-dialog form {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: .45rem;
-  margin-bottom: .55rem;
-}
-.md-typeset .analysis-image-dialog figure { display: block; width: 100%; }
-.analysis-image-scroll { max-height: 70dvh; overflow: auto; overscroll-behavior: contain; }
-.md-typeset .analysis-image-scroll img { display: block; max-width: none; margin-inline: auto; }
 .ckc-analysis :is(.analysis-materials, .analysis-related) {
   border: 1px solid var(--ckc-rule);
   border-radius: .55rem;

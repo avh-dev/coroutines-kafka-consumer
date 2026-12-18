@@ -3,7 +3,7 @@
 {% block extrahead %}
   {{ super() }}
   <link rel="stylesheet" href="{{ 'assets/stylesheets/analysis.css' | url }}">
-  <script defer src="{{ 'assets/javascripts/analysis.js' | url }}"></script>
+  {% include "partials/illustration-assets.html" %}
 {% endblock %}
 
 {% block content %}
@@ -17,16 +17,4 @@
       {{ page.content }}
     {% endif %}
   </div>
-  <dialog class="analysis-image-dialog" aria-label="Enlarged image">
-    <form method="dialog">
-      <a class="analysis-original md-button" target="_blank" rel="noopener">Open original</a>
-      <button class="md-button" autofocus>Close</button>
-    </form>
-    <figure>
-      <div class="analysis-image-scroll" role="region" aria-label="Image at original size" tabindex="0">
-        <img alt="">
-      </div>
-      <figcaption></figcaption>
-    </figure>
-  </dialog>
 {% endblock %}

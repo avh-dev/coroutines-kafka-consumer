@@ -679,6 +679,7 @@
 | [DOC-19](#doc-19) | Build the experiment analysis page. | DONE |
 | [DOC-20](#doc-20) | Integrate generated experiment reports into the website. | DONE |
 | [DOC-21](#doc-21) | Prepare the Thread Stats autoscaling experiment for publication. | DONE |
+| [DOC-22](#doc-22) | Add an interactive inline illustration viewer for analyses and reports. | DONE |
 
 ## Task Details
 
@@ -8316,3 +8317,13 @@ _Date: 2026-12-17_
 
 Prepare the study, Grafana screenshots and original technical report in the public registry format.
 Verify the site build and record archive metadata when the public downloads are available.
+
+<a id="doc-22"></a>
+### DOC-22 - Interactive illustration viewer
+
+_Date: 2026-12-18_
+
+Use one responsive, keyboard-accessible image viewer in analyses and reports.
+Keep zoom and native scrolling inside the original illustration area.
+Retain direct access to original files and reset zoom as illustrations leave the viewport.
+Smoothly zoom around the selected point, restore the finalized report header, and group result subsections in the contents.
