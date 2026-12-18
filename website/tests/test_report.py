@@ -7,6 +7,28 @@ from website.scripts.report import prepare_report
 
 
 class ReportAdapterTest(unittest.TestCase):
+    def test_group_generated_result_subsections(self):
+        source = (
+            "## Experiment conditions\n### Environment\n"
+            "## Results\n### Highlights\n"
+            "## Results timeline\n### HPA\n### KEDA.no-jit\n"
+            "```markdown\n### Literal example\n```\n"
+            "## Measurement windows\n### Peak window\n### Full run\n"
+            "## Network diagnostics\n### Counters\n"
+            "## Methodology and artifacts\n"
+        )
+        expected = (
+            "## Experiment conditions\n### Environment\n"
+            "## Results\n### Highlights\n"
+            "### Results timeline\n#### HPA\n#### KEDA.no-jit\n"
+            "```markdown\n### Literal example\n```\n"
+            "### Measurement windows\n#### Peak window\n#### Full run\n"
+            "## Network diagnostics\n### Counters\n"
+            "## Methodology and artifacts\n"
+        )
+        self.assertEqual(prepare_report(source), expected)
+        self.assertEqual(prepare_report(expected), expected)
+
     def test_strip_generator_stylesheet_and_preserve_table_markup(self):
         path = (Path(__file__).resolve().parents[1] / "examples/publications"
                 / "scaling-on-aws-20261210/report/report.md")

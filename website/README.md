@@ -173,13 +173,31 @@ when JavaScript is unavailable.
 See the [sample analysis](examples/publications/scaling-on-aws-20261210/analysis.md)
 for a comparison table, code block and paired figures.
 
+The same inline viewer enhances images on analysis and report pages. Click
+or tap an image to enlarge it around the selected point. The 260 ms transition
+is instant when reduced motion is requested. Drag with the mouse, use native touch
+scrolling, scrollbars or keyboard navigation inside the zoomed area. Tap the
+image again or press Escape to reset. Focus an image and use Enter or Space
+to toggle zoom around the image center. The viewer also resets when it leaves the viewport. Open the
+original using the browser's context menu or Ctrl/Cmd-click. Existing
+Markdown images and figures need no viewer-specific markup. PNG zoom considers
+device pixel density, while SVG remains vector.
+
+The optional browser regression script can check a production build directly
+from its files using an environment with Playwright and Chromium:
+
+```bash
+python3 website/tests/browser/test_illustrations.py --site-dir build/website/site
+```
+
 ### Add a generated technical report
 
 Copy the generated `report.md` and its referenced `assets/` into the
 publication's `report/` directory, preserving relative paths. The site
 keeps the original source and assets intact. During staging, it replaces the
 generator's standalone comparison stylesheet with page-scoped, theme-aware
-styles and wraps its HTML tables in scroll regions. Markdown headings
+styles and wraps its HTML tables in scroll regions. It also nests legacy
+timeline and measurement-window headings under Results. Markdown headings
 provide the report's table of contents. The same template supports older
 reports with Markdown headers and newer reports with HTML headers.
 
