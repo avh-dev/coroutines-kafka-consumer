@@ -173,6 +173,62 @@ when JavaScript is unavailable.
 See the [sample analysis](examples/publications/scaling-on-aws-20261210/analysis.md)
 for a comparison table, code block and paired figures.
 
+#### Adaptive illustrations
+
+A standalone Markdown image can refer to a logical asset directory with a
+trailing slash. Supply alternative text and a quoted caption once.
+Keep the declaration on its own line. Adjacent inline text, links or images
+cause validation to fail.
+
+```markdown
+![Message throughput and replica count](assets/hpa-throughput/ "Throughput during the ramp.")
+```
+
+Put any nonempty subset of these variants in that directory.
+
+| Filename stem | Intended presentation |
+| --- | --- |
+| `desktop-light` | Wide illustration, light theme |
+| `desktop-dark` | Wide illustration, dark theme |
+| `mobile-light` | Narrow illustration, light theme |
+| `mobile-dark` | Narrow illustration, dark theme |
+| `light` | Light theme at either width |
+| `dark` | Dark theme at either width |
+
+Use one `.png` or `.svg` per stem, with no other files in the logical
+directory. The generator validates image contents and dimensions and copies
+the referenced variants. An ordinary image path such as `assets/chart.png`
+continues to work as before. Use the website setup command to install the
+pinned Pillow dependency if updating an existing environment.
+
+The browser selects the mobile variant below 560 CSS pixels of available
+figure width. It prefers the exact size and theme, then the generic variant
+for that theme, then the other size in the same theme. It repeats that
+sequence in the opposite theme when necessary. Only the selected image is
+requested. Its dimensions reserve space before loading. Without JavaScript,
+the desktop-light selection (including fallbacks) is displayed.
+
+The image follows the active site palette and available width. When the
+selected file changes, the viewer returns to its fitted scale and the original
+link points to the new variant. Use ordinary blank-separated declarations
+inside an HTML grid with Markdown parsing enabled to place two figures
+side by side.
+
+```markdown
+<div class="analysis-figures" markdown="1">
+
+![Recovery time](assets/recovery-time/ "Recovery after a spike.")
+
+![Peak heap](assets/peak-heap/ "Memory usage during the spike.")
+
+</div>
+```
+
+The [synthetic queue capacity analysis](examples/publications/queue-capacity-20261214/analysis.md)
+demonstrates four variants, a light/dark pair and a single SVG fallback.
+Review it in `/preview/experiments/queue-capacity-20261214/` during `serve`.
+The synthetic assets stay out of production.
+
 The same inline viewer enhances images on analysis and report pages. Click
 or tap an image to enlarge it around the selected point. The 260 ms transition
 is instant when reduced motion is requested. Drag with the mouse, use native touch

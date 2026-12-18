@@ -51,3 +51,22 @@
   cursor: inherit;
 }
 .md-typeset .illustration-viewer[data-dragging] .illustration-scroll { cursor: grabbing; }
+
+/* Reserve the selected image's proportions before the lazy image loads.
+   Named container queries mirror the 560 CSS px breakpoint in the selector. */
+.md-typeset .adaptive-illustration { container: adaptive-figure / inline-size; }
+.adaptive-illustration [data-adaptive-image] {
+  --adaptive-ratio: var(--adaptive-desktop-light);
+  aspect-ratio: var(--adaptive-ratio);
+}
+body[data-md-color-scheme="slate"] .adaptive-illustration [data-adaptive-image] {
+  --adaptive-ratio: var(--adaptive-desktop-dark);
+}
+@container adaptive-figure (width < 560px) {
+  .adaptive-illustration [data-adaptive-image] { --adaptive-ratio: var(--adaptive-mobile-light); }
+  body[data-md-color-scheme="slate"] .adaptive-illustration [data-adaptive-image] {
+    --adaptive-ratio: var(--adaptive-mobile-dark);
+  }
+}
+.adaptive-illustration [data-adaptive-image]:not([data-variant]) { visibility: hidden; }
+.no-js .md-typeset .adaptive-render { display: none; }
