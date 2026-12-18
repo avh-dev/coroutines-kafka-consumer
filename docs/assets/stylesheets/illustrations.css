@@ -1,4 +1,24 @@
 /* A zoomed illustration keeps exactly the same footprint as its fitted image. */
+.md-typeset {
+  --illustration-frame-border: 1px;
+  --illustration-frame-padding: .35rem;
+  --illustration-inner-radius: .1rem;
+  --illustration-frame-radius: calc(var(--illustration-inner-radius) + var(--illustration-frame-padding) + var(--illustration-frame-border));
+}
+.md-typeset .illustration-viewer,
+.md-typeset .analysis-figure > a,
+.md-typeset .analysis-figure > noscript > a {
+  box-sizing: border-box;
+  padding: var(--illustration-frame-padding);
+  border: var(--illustration-frame-border) solid var(--ckc-rule);
+  border-radius: var(--illustration-frame-radius);
+  background: var(--ckc-panel);
+}
+@media (max-width: 33em) {
+  .md-typeset {
+    --illustration-frame-padding: .18rem;
+  }
+}
 .md-typeset .illustration-viewer {
   position: relative;
   display: inline-block;
@@ -13,7 +33,16 @@
   display: block;
   width: 100%;
   overflow: hidden;
-  border-radius: .4rem;
+  border-radius: var(--illustration-inner-radius);
+}
+.md-typeset .illustration-viewer .illustration-scroll img,
+.md-typeset .analysis-figure > a > img,
+.md-typeset .analysis-figure > noscript > a > img {
+  border: 0;
+  border-radius: var(--illustration-inner-radius);
+}
+.md-typeset .illustration-viewer .illustration-scroll img {
+  border-radius: 0;
 }
 .md-typeset .illustration-scroll img {
   display: block;
@@ -28,7 +57,7 @@
 .illustration-viewer:has(.illustration-scroll:focus-visible) {
   outline: 2px solid var(--ckc-iris);
   outline-offset: 3px;
-  border-radius: .4rem;
+  border-radius: var(--illustration-frame-radius);
 }
 .md-typeset .illustration-viewer[data-zoomed] .illustration-scroll {
   height: auto;

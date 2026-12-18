@@ -45,8 +45,6 @@
 .analysis-figure img {
   display: block;
   width: 100%;
-  border: 1px solid var(--ckc-rule);
-  border-radius: .5rem;
 }
 .ckc-analysis .analysis-figure figcaption {
   max-width: none;

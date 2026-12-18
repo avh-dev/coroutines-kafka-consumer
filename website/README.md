@@ -238,6 +238,9 @@ to toggle zoom around the image center. The viewer also resets when it leaves th
 original using the browser's context menu or Ctrl/Cmd-click. Existing
 Markdown images and figures need no viewer-specific markup. PNG zoom considers
 device pixel density, while SVG remains vector.
+Use clean Grafana panels for the source images. The viewer provides its own
+stationary, theme-aware border and padding outside the scrolling image, with
+less padding on narrow screens.
 
 The optional browser regression script can check a production build directly
 from its files using an environment with Playwright and Chromium:
