@@ -682,6 +682,7 @@
 | [DOC-22](#doc-22) | Add an interactive inline illustration viewer for analyses and reports. | DONE |
 | [DOC-23](#doc-23) | Support adaptive publication illustrations by available width and color scheme. | DONE |
 | [DOC-24](#doc-24) | Keep illustration framing outside the scrollable image and use clean Grafana panels. | DONE |
+| [DOC-25](#doc-25) | Adapt the Thread Stats publication for mobile and dark themes. | DONE |
 
 ## Task Details
 
@@ -8347,3 +8348,13 @@ _Date: 2026-12-18_
 Move decorative borders and padding to the stationary viewer container and use theme colors.
 Restore the original unframed Thread Stats screenshots without changing their plotted data.
 Capture clean Grafana panels with the local publication tool.
+
+<a id="doc-25"></a>
+
+### DOC-25 - Adaptive Thread Stats screenshots
+
+_Date: 2026-12-18_
+
+Capture the six Grafana illustrations from the preserved experiment using adaptive full and half layouts.
+Use the website’s responsive image declarations and verify the publication in both themes and on narrow screens.
+Preserve the experiment data, article text, and published evidence references.

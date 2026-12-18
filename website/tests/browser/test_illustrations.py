@@ -333,7 +333,7 @@ def main():
             page = context.new_page()
             assert page.goto(ORIGIN + PUBLICATION + suffix).ok
             assert page.locator(".illustration-viewer").count() == 0
-            assert page.locator(".ckc-analysis img, .ckc-experiment-report img").count() == (5 if suffix else 6)
+            assert page.locator(".ckc-analysis img:visible, .ckc-experiment-report img:visible").count() == (5 if suffix else 6)
             context.close()
     print("Illustration browser regression checks passed")
 
