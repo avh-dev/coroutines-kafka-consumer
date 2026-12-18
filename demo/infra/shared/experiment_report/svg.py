@@ -10,28 +10,12 @@ from typing import Any
 
 from .model import ExperimentReport
 from .theme import (
-    PANEL_BACKGROUND, PANEL_BORDER, PANEL_BORDER_WIDTH, PANEL_RADIUS, PLOT_BACKGROUND, PLOT_GRID,
-    TEXT_PRIMARY, topic_palette,
+    ACTION_COLORS, PALETTE, PANEL_BACKGROUND, PANEL_BORDER, PANEL_BORDER_WIDTH, PANEL_RADIUS, PLOT_BACKGROUND, PLOT_GRID,
+    TEXT_PRIMARY, themed_svg, topic_palette,
 )
 
 
-PALETTE = ["#2563eb", "#7c3aed", "#0891b2", "#059669", "#d97706", "#dc2626", "#4f46e5", "#64748b"]
 ICON_ROOT = Path(__file__).resolve().parent / "icons" / "services"
-ACTION_COLORS = {
-    "scale": "#4f46e5",
-    "sequence": "#7c3aed",
-    "delay": "#64748b",
-    "delete": "#dc2626",
-    "crash": "#dc2626",
-    "restart": "#2563eb",
-    "degradation": "#d97706",
-    "network": "#7c3aed",
-    "outage": "#b91c1c",
-    "measurement": "#16a34a",
-    "diagnostic": "#0891b2",
-    "network-counters": "#059669",
-    "chaos": "#64748b",
-}
 ACTION_LABELS = {
     "scale": "Scaling",
     "sequence": "Repeating sequence",
@@ -84,7 +68,7 @@ def svg_document(
     view_box: tuple[int, int, int, int] | None = None,
 ) -> str:
     view_box = view_box or (0, 0, width, height)
-    return "\n".join(
+    return themed_svg("\n".join(
         [
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{" ".join(str(value) for value in view_box)}" role="img" aria-label="{esc(title)}">',
             "<style>",
@@ -100,7 +84,7 @@ def svg_document(
             "</svg>",
             "",
         ]
-    )
+    ))
 
 
 def format_duration(seconds: float) -> str:

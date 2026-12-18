@@ -1,6 +1,22 @@
 """Adapt generated report Markdown for the website without editing its source."""
 
 import re
+import runpy
+from pathlib import Path
+
+
+_SVG_THEME = Path("demo/infra/shared/experiment_report/theme.py")
+
+
+def load_svg_theme():
+    """Load the shared palette without importing the laboratory report package."""
+    source = Path(__file__).resolve().parents[2] / _SVG_THEME
+    if not source.is_file():
+        raise FileNotFoundError(
+            f"Missing shared report SVG palette at {_SVG_THEME}. "
+            "Include this file at its repository-relative path in the website checkout."
+        )
+    return runpy.run_path(str(source))["themed_svg"]
 
 
 # The report generator emits its standalone stylesheet on a single line.

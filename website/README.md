@@ -278,6 +278,11 @@ website/.venv/bin/python -m unittest discover -s website/tests -v
 
 ## Production build
 
+For an isolated build or a sparse checkout in CI, include `docs/`, `website/`,
+`zensical.toml` and `demo/infra/shared/experiment_report/theme.py` at their
+repository-relative paths. The shared Python file supplies the palette for
+SVG diagrams in technical reports.
+
 ```bash
 website/website.sh validate
 website/website.sh build

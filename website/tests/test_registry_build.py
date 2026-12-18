@@ -27,6 +27,9 @@ class RegistryBuildTest(unittest.TestCase):
             shutil.copytree(WEBSITE / name, destination / name)
         for name in ("website.sh", "requirements.txt"):
             shutil.copy2(WEBSITE / name, destination / name)
+        theme = Path("demo/infra/shared/experiment_report/theme.py")
+        (self.root / theme).parent.mkdir(parents=True)
+        shutil.copy2(WEBSITE.parent / theme, self.root / theme)
         (destination / ".venv").symlink_to(WEBSITE / ".venv", target_is_directory=True)
 
     def build(self, expected_error=None):
@@ -38,6 +41,31 @@ class RegistryBuildTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn(expected_error, result.stdout)
             self.assertNotIn("Traceback", result.stdout)
+
+    def test_missing_shared_report_palette_explains_required_checkout_path(self):
+        theme = Path("demo/infra/shared/experiment_report/theme.py")
+        (self.root / theme).unlink()
+        self.build(expected_error=f"Missing shared report SVG palette at {theme}")
+
+    def test_saved_report_svg_receives_shared_palette_without_editing_source(self):
+        slug = "scaling-on-aws-20261210"
+        source = self.root / "docs/experiments" / slug
+        shutil.copytree(WEBSITE / "examples/publications" / slug, source)
+        asset = source / "report/assets/legacy.svg"
+        asset.parent.mkdir(exist_ok=True)
+        original = ('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">'
+                    '<style>text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;fill:#1f2937}</style>'
+                    '<rect width="100" height="50" fill="white"/><text x="5" y="20">12</text></svg>')
+        asset.write_text(original)
+        report = source / "report/report.md"
+        with report.open("a") as stream:
+            stream.write("\n\n![Legacy chart](assets/legacy.svg)\n")
+        self.build()
+        built = (self.site / "experiments" / slug / "report/assets/legacy.svg").read_text()
+        self.assertIn('id="ckc-report-color-theme"', built)
+        self.assertIn('prefers-color-scheme: dark', built)
+        self.assertIn('<text x="5" y="20">12</text>', built)
+        self.assertEqual(asset.read_text(), original)
 
     def test_unicode_metadata_and_images_in_markdown_blocks(self):
         slug = "consumer-scaling-20261215"

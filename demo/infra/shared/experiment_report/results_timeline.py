@@ -13,6 +13,7 @@ from .model import ExperimentReport, TargetReport
 from .prometheus import POD_SERIES_SOURCES, application_pod_samples, report_time_series_step
 from .svg import esc, estimated_text_width, horizontal_tick_seconds, nice_step, svg_document, wrap_svg_label
 from .theme import (
+    ABOVE_SLA_FILL, CHAOS_COLORS, E2E_TARGET, PROCESSED, PROCESSED_FILL, PUBLISHED, REPLICAS,
     PANEL_BACKGROUND, PANEL_BORDER, PANEL_BORDER_WIDTH, PANEL_RADIUS, PLOT_BACKGROUND, PLOT_GRID,
     TEXT_PRIMARY, TEXT_SECONDARY, TOPIC_PALETTE, topic_line_color, topic_palette,
 )
@@ -22,12 +23,6 @@ THROUGHPUT_WINDOW_SECONDS = 20
 FLOW_SIMPLIFICATION_PX = 1.0
 PROCESSED_STROKE_WIDTH = 2.25
 PUBLISHED_STROKE_WIDTH = 1.45
-PROCESSED_FILL = "#e3f3e8"
-ABOVE_SLA_FILL = "#e79494"
-PUBLISHED = "#1d4ed8"
-PROCESSED = "#047857"
-REPLICAS = "#9a4a14"
-E2E_TARGET = "#b91c1c"
 PANEL_FONT_SIZE = 22
 LABEL_FONT_SIZE = 15
 HISTOGRAM_MAX_FONT_SIZE = 13
@@ -35,11 +30,6 @@ SECTION_GAP = 16
 PANEL_PADDING = 24
 HEADER_BASELINE = 36
 HEADER_TO_CONTENT = 52
-CHAOS = "#a21caf"
-CHAOS_COLORS = {
-    "Applied": CHAOS, "Recovered": "#047857", "Failed": "#b91c1c",
-    "Unconfirmed": "#64748b",
-}
 
 
 def timeline_filename(index: int) -> str:
