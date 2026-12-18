@@ -678,6 +678,7 @@
 | [DOC-18](#doc-18) | Build a searchable, filterable catalog of published experiments. | DONE |
 | [DOC-19](#doc-19) | Build the experiment analysis page. | DONE |
 | [DOC-20](#doc-20) | Integrate generated experiment reports into the website. | DONE |
+| [DOC-21](#doc-21) | Prepare the Thread Stats autoscaling experiment for publication. | DONE |
 
 ## Task Details
 
@@ -8307,3 +8308,11 @@ _Date: 2026-12-17_
 
 Render existing report Markdown, tables and diagrams in a wide, theme-aware layout.
 Keep the source report and generator intact, and link back to the analysis and materials.
+
+<a id="doc-21"></a>
+### DOC-21 - Publish the Thread Stats autoscaling experiment
+
+_Date: 2026-12-17_
+
+Prepare the study, Grafana screenshots and original technical report in the public registry format.
+Verify the site build and record archive metadata when the public downloads are available.
