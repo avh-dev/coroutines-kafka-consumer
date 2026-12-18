@@ -6,26 +6,17 @@ Once CPU usage has stabilized, the number of replicas may decrease; however, as 
 
 This issue can be reliably reproduced in the CKC lab when using relatively small pods (CPU request 400m, HPA target 75%).
 
-<figure class="analysis-figure">
-  <a href="assets/hpa-throughput.png"><img src="assets/hpa-throughput.png" alt="Total message throughput and replica count with HPA"></a>
-  <figcaption>Message throughput with the standard HPA.</figcaption>
-</figure>
+![Total message throughput and replica count with HPA](assets/hpa-throughput/ "Message throughput with the standard HPA.")
 
 ## Why does this happen?
 
 When traffic begins flowing to a new replica, there is a significant, short-term spike in CPU usage due to the JVM warm-up.
 
-<figure class="analysis-figure">
-  <a href="assets/hpa-application-cpu.png"><img src="assets/hpa-application-cpu.png" alt="Application CPU spikes after new replicas start"></a>
-  <figcaption>Application CPU during scale-up with HPA.</figcaption>
-</figure>
+![Application CPU spikes after new replicas start](assets/hpa-application-cpu/ "Application CPU during scale-up with HPA.")
 
 You can understand the nature of these spikes using the metrics provided by the Thread Stats library.
 
-<figure class="analysis-figure">
-  <a href="assets/hpa-thread-categories.png"><img src="assets/hpa-thread-categories.png" alt="Thread Stats CPU breakdown during HPA scale-up"></a>
-  <figcaption>Thread Stats breaks down CPU usage by category, including JIT compilation.</figcaption>
-</figure>
+![Thread Stats CPU breakdown during HPA scale-up](assets/hpa-thread-categories/ "Thread Stats breaks down CPU usage by category, including JIT compilation.")
 
 As can be seen in the graph, JIT compilation is the main contributor to these spikes.
 
@@ -57,10 +48,7 @@ In all three cases, the same load profile was used: a linear increase from 0 to 
 
 As expected, excluding JIT compilation from the scaling signal resulted in an increase in the number of replicas that was nearly proportional to the load.
 
-<figure class="analysis-figure">
-  <a href="assets/no-jit-throughput.png"><img src="assets/no-jit-throughput.png" alt="Total message throughput and replica count with KEDA.no-jit"></a>
-  <figcaption>Message throughput when KEDA excludes JIT compilation from the scaling signal.</figcaption>
-</figure>
+![Total message throughput and replica count with KEDA.no-jit](assets/no-jit-throughput/ "Message throughput when KEDA excludes JIT compilation from the scaling signal.")
 
 Peak replica count fell from 12 with either standard HPA or `KEDA.full-cpu` to 8 with `KEDA.no-jit`. Total reserved application CPU fell to 1.2333 vCPU·h with `KEDA.no-jit`, a reduction of 27% compared with standard HPA (1.6883 vCPU·h) and 38.2% compared with `KEDA.full-cpu` (1.9950 vCPU·h).
 
@@ -68,15 +56,12 @@ Overscaling can also affect service quality when compute capacity is limited. In
 
 By using Thread Stats, we were able to avoid this.
 
-<div class="analysis-figures">
-<figure class="analysis-figure">
-  <a href="assets/hpa-worker-cores.png"><img src="assets/hpa-worker-cores.png" alt="Worker-node CPU utilization by core with HPA"></a>
-  <figcaption>Worker-node CPU utilization with standard HPA.</figcaption>
-</figure>
-<figure class="analysis-figure">
-  <a href="assets/no-jit-worker-cores.png"><img src="assets/no-jit-worker-cores.png" alt="Worker-node CPU utilization by core with KEDA.no-jit"></a>
-  <figcaption>Worker-node CPU utilization when KEDA excludes JIT compilation.</figcaption>
-</figure>
+<div class="analysis-figures" markdown="1">
+
+![Worker-node CPU utilization by core with HPA](assets/hpa-worker-cores/ "Worker-node CPU utilization with standard HPA.")
+
+![Worker-node CPU utilization by core with KEDA.no-jit](assets/no-jit-worker-cores/ "Worker-node CPU utilization when KEDA excludes JIT compilation.")
+
 </div>
 
 This has fundamentally changed the quality of service, as can be seen in the table below.
