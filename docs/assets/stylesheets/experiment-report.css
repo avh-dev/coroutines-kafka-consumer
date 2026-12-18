@@ -145,3 +145,10 @@
   .md-main__inner:has(.ckc-experiment-report) > .md-sidebar--secondary { display: none; }
   .ckc-experiment-report .publication-contents { display: block; margin-block: 0 1rem; }
 }
+
+/* Embedded SVGs evaluate the color scheme of the image element. */
+.ckc-experiment-report img[src$=".svg"] { color-scheme: light; }
+body[data-md-color-scheme="slate"] .ckc-experiment-report img[src$=".svg"] { color-scheme: dark; }
+@media print {
+  body[data-md-color-scheme] .ckc-experiment-report img[src$=".svg"] { color-scheme: light; }
+}

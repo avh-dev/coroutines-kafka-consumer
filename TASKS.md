@@ -683,6 +683,7 @@
 | [DOC-23](#doc-23) | Support adaptive publication illustrations by available width and color scheme. | DONE |
 | [DOC-24](#doc-24) | Keep illustration framing outside the scrollable image and use clean Grafana panels. | DONE |
 | [DOC-25](#doc-25) | Adapt the Thread Stats publication for mobile and dark themes. | DONE |
+| [DOC-26](#doc-26) | Support light and dark palettes in generated and published report SVGs. | DONE |
 
 ## Task Details
 
@@ -8358,3 +8359,13 @@ _Date: 2026-12-18_
 Capture the six Grafana illustrations from the preserved experiment using adaptive full and half layouts.
 Use the website’s responsive image declarations and verify the publication in both themes and on narrow screens.
 Preserve the experiment data, article text, and published evidence references.
+
+<a id="doc-26"></a>
+
+### DOC-26 - Report SVG color themes
+
+_Date: 2026-12-18_
+
+Add a shared dark palette to report SVGs and retain the original light presentation for print.
+Adapt preserved report SVGs during website generation and synchronize their palette with the site.
+Preserve original evidence assets and diagram geometry.

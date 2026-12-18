@@ -11,7 +11,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from zensical_ui import get_theme_dir
 
 from website.scripts.publications import Publication, discover
-from website.scripts.report import prepare_report
+from website.scripts.report import load_svg_theme, prepare_report
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "registry_templates"
 
@@ -70,6 +70,7 @@ def derive(publication: Publication, prefix: str) -> None:
 
 def generate(root: Path, *, preview: bool = False) -> dict[Path, str | Path]:
     """Map site-relative paths to generated text or verified local asset paths."""
+    themed_svg = load_svg_theme()
     publications = discover(root)
     groups = defaultdict(list)
     categories = defaultdict(list)
@@ -106,7 +107,17 @@ def generate(root: Path, *, preview: bool = False) -> dict[Path, str | Path]:
                 item=data, body=prepare_report(
                     publication.report, evidence_url=evidence["url"] if evidence else None))
         for image in publication.images:
-            files[folder / image.relative_to(publication.directory)] = image
+            relative = image.relative_to(publication.directory)
+            if relative.is_relative_to("report/assets") and image.suffix.lower() == ".svg":
+                try:
+                    original = image.read_text(encoding="utf-8")
+                except UnicodeError:
+                    files[folder / relative] = image
+                    continue
+                adapted = themed_svg(original)
+                files[folder / relative] = adapted if adapted != original else image
+            else:
+                files[folder / relative] = image
         for kind, archive in data["artifacts"].items():
             if archive:
                 files[folder / f"{kind}.sha256"] = f"{archive['sha256']}  {archive['filename']}\n"

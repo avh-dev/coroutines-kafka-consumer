@@ -316,6 +316,33 @@ def exercise_animation(browser, site, suffix):
     context.close()
 
 
+def exercise_report_palette(browser, site):
+    context = browser.new_context(viewport={"width": 1440, "height": 920}, color_scheme="light")
+    install_routes(context, site)
+    page = context.new_page()
+    assert page.goto(ORIGIN + PUBLICATION + "report/").ok
+    chart = page.locator('.ckc-experiment-report img[src$="load-profile.svg"]')
+    chart.scroll_into_view_if_needed()
+    chart.evaluate("img => img.decode()")
+    light = chart.screenshot()
+    page.locator('label[title="Switch to dark mode"]:visible').click()
+    assert chart.evaluate("img => getComputedStyle(img).colorScheme") == "dark"
+    assert chart.screenshot() != light
+    page.emulate_media(media="print")
+    assert chart.evaluate("img => getComputedStyle(img).colorScheme") == "light"
+
+    standalone = context.new_page()
+    assert standalone.goto(chart.evaluate("img => img.currentSrc")).ok
+    panel = standalone.locator("svg > rect").first
+    paint = "el => getComputedStyle(el).fill"
+    light_fill = panel.evaluate(paint)
+    standalone.emulate_media(color_scheme="dark")
+    assert panel.evaluate(paint) != light_fill
+    standalone.emulate_media(media="print")
+    assert panel.evaluate(paint) == light_fill
+    context.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site-dir", type=Path, default=Path("build/website/site"))
@@ -335,6 +362,7 @@ def main():
             assert page.locator(".illustration-viewer").count() == 0
             assert page.locator(".ckc-analysis img:visible, .ckc-experiment-report img:visible").count() == (5 if suffix else 6)
             context.close()
+        exercise_report_palette(browser, site)
     print("Illustration browser regression checks passed")
 
 
