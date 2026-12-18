@@ -680,6 +680,7 @@
 | [DOC-20](#doc-20) | Integrate generated experiment reports into the website. | DONE |
 | [DOC-21](#doc-21) | Prepare the Thread Stats autoscaling experiment for publication. | DONE |
 | [DOC-22](#doc-22) | Add an interactive inline illustration viewer for analyses and reports. | DONE |
+| [DOC-23](#doc-23) | Support adaptive publication illustrations by available width and color scheme. | DONE |
 
 ## Task Details
 
@@ -8327,3 +8328,12 @@ Use one responsive, keyboard-accessible image viewer in analyses and reports.
 Keep zoom and native scrolling inside the original illustration area.
 Retain direct access to original files and reset zoom as illustrations leave the viewport.
 Smoothly zoom around the selected point, restore the finalized report header, and group result subsections in the contents.
+
+<a id="doc-23"></a>
+### DOC-23 - Adaptive publication illustrations
+
+_Date: 2026-12-18_
+
+Declare illustration variants once in analysis Markdown and validate their assets during generation.
+Select by actual illustration width and active site palette with deterministic fallbacks.
+Keep ordinary images and the inline zoom viewer compatible, including basic no-script rendering.

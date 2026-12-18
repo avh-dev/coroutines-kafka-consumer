@@ -137,6 +137,39 @@ class RegistryBuildTest(unittest.TestCase):
         css = (self.site / "assets/stylesheets/experiment-report.css").read_text()
         self.assertRegex(css, r"\.ckc-experiment-report table\.comparison\s*\{[^}]*overflow-wrap:\s*normal;")
 
+    def test_adaptive_figures_are_built_with_every_checked_variant(self):
+        slug = "queue-capacity-20261214"
+        source = self.root / "docs/experiments" / slug
+        shutil.copytree(WEBSITE / "examples/publications" / slug, source)
+        self.build()
+        page = self.site / "experiments" / slug
+        html = (page / "index.html").read_text()
+        self.assertEqual(html.count('class="analysis-figure adaptive-illustration"'), 3)
+        self.assertIn("assets/javascripts/adaptive-images.js", html)
+        self.assertIn("<noscript>", html)
+        for asset in (source / "assets").rglob("*"):
+            if asset.is_file():
+                self.assertEqual((page / asset.relative_to(source)).read_bytes(), asset.read_bytes())
+
+    def test_inline_adaptive_declaration_cannot_discard_adjacent_content(self):
+        slug = "queue-capacity-20261214"
+        source = self.root / "docs/experiments" / slug
+        shutil.copytree(WEBSITE / "examples/publications" / slug, source)
+        shutil.copy2(source / "assets/recovery-profile/desktop-light.png", source / "assets/first.png")
+        self.build()
+        page = self.site / "experiments" / slug / "index.html"
+        original = page.read_bytes()
+        analysis = source / "analysis.md"
+        for line in (
+            '![First](assets/first.png) see also ![Second](assets/recovery-profile/ "Chart")',
+            '![Chart](assets/recovery-profile/ "Chart") [Details](https://example.org "More")',
+        ):
+            with self.subTest(line=line):
+                analysis.write_text(line + "\n")
+                self.build(expected_error="must occupy a line by itself")
+                self.assertEqual(page.read_bytes(), original)
+                self.assertEqual(analysis.read_text(), line + "\n")
+
     def test_build_reject_and_remove_publication(self):
         slug = "consumer-scaling-20261215"
         source = self.root / "docs/experiments" / slug

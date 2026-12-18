@@ -12,6 +12,8 @@ import markdown
 import yaml
 from jsonschema import Draft202012Validator, SchemaError
 
+from website.scripts.adaptive_images import expand_illustrations
+
 SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
 
 
@@ -100,15 +102,19 @@ class ImageReferences(HTMLParser):
             self.urls.append(attributes["href"])
 
 
+def render_markdown(text: str) -> str:
+    return markdown.markdown(
+        text,
+        extensions=["extra", "admonition", "pymdownx.superfences", "pymdownx.tabbed"],
+        extension_configs={"pymdownx.tabbed": {"alternate_style": True}},
+    )
+
+
 def local_images(document: Path, text: str) -> set[Path]:
     # Parse rendered Markdown so reference links and HTML work, but code samples
     # containing example image markup do not introduce dependencies.
     references = ImageReferences()
-    references.feed(markdown.markdown(
-        text,
-        extensions=["extra", "admonition", "pymdownx.superfences", "pymdownx.tabbed"],
-        extension_configs={"pymdownx.tabbed": {"alternate_style": True}},
-    ))
+    references.feed(render_markdown(text))
     references.close()
     images = set()
     for url in references.urls:
@@ -120,6 +126,8 @@ def local_images(document: Path, text: str) -> set[Path]:
             continue
         relative = Path(unquote(parts.path))
         image = document.parent / relative
+        if relative.is_relative_to("assets") and parts.path.endswith("/"):
+            raise PublicationError(f"{document}: adaptive illustration {url!r} must occupy a line by itself")
         if (parts.scheme or not relative.is_relative_to("assets") or ".." in relative.parts
                 or not image.is_file() or image.resolve() != image.absolute()):
             raise PublicationError(f"{document}: missing or invalid local image {url!r} under assets/")
@@ -165,7 +173,11 @@ def read_publication(directory: Path) -> Publication:
 
     analysis_path = directory / "analysis.md"
     analysis = read_text(analysis_path)
-    images = local_images(analysis_path, analysis)
+    try:
+        analysis, adaptive_assets = expand_illustrations(analysis_path, analysis, render_markdown)
+    except ValueError as error:
+        raise PublicationError(str(error)) from error
+    images = local_images(analysis_path, analysis) | adaptive_assets
     report = None
     report_dir = directory / "report"
     if report_dir.is_symlink():

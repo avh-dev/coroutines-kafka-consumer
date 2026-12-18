@@ -143,7 +143,8 @@
     }
 
     function zoom(point) {
-      if (isZoomed() || !image.naturalWidth) return;
+      if (isZoomed() || !image.naturalWidth ||
+          (image.hasAttribute("data-adaptive-image") && (!image.dataset.variant || !image.complete))) return;
       const size = scroll.getBoundingClientRect();
       if (!size.width || !size.height) return;
       const fitted = image.getBoundingClientRect();
@@ -287,6 +288,7 @@
       toggleZoom(event.detail ? {x: event.clientX, y: event.clientY} : undefined);
     });
 
+    image.addEventListener("illustration:sourcechange", () => reset());
     image.addEventListener("load", updateSize);
     const resize = new ResizeObserver(updateSize);
     resize.observe(wrapper);
