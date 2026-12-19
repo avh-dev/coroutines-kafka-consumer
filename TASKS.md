@@ -684,6 +684,7 @@
 | [DOC-24](#doc-24) | Keep illustration framing outside the scrollable image and use clean Grafana panels. | DONE |
 | [DOC-25](#doc-25) | Adapt the Thread Stats publication for mobile and dark themes. | DONE |
 | [DOC-26](#doc-26) | Support light and dark palettes in generated and published report SVGs. | DONE |
+| [DOC-27](#doc-27) | Remove the migrated CKC website from the library repository. | DONE |
 
 ## Task Details
 
@@ -8369,3 +8370,12 @@ _Date: 2026-12-18_
 Add a shared dark palette to report SVGs and retain the original light presentation for print.
 Adapt preserved report SVGs during website generation and synchronize their palette with the site.
 Preserve original evidence assets and diagram geometry.
+
+<a id="doc-27"></a>
+### DOC-27 - Remove the migrated CKC website
+
+_Date: 2026-12-19_
+
+Remove the site implementation and publication sources after acceptance of the equivalent migration.
+Keep the library documentation, legacy experiment index, and experiment report generator in CKC.
+Update repository links and local experiment publication instructions for the new layout.
