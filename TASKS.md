@@ -656,6 +656,7 @@
 | [INFRA-436](#infra-436) | Clarify HPA and KEDA roles in experiment reports. | DONE |
 | [INFRA-437](#infra-437) | Align HPA scaling behavior across Thread Stats autoscaling targets. | DONE |
 | [INFRA-438](#infra-438) | Add full experiment names and redesign the experiment report header. | DONE |
+| [INFRA-439](#infra-439) | Compare Spring Kafka and CKC autoscaling under an HTTP downstream slowdown at 3,000 TPS. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8379,3 +8380,14 @@ _Date: 2026-12-19_
 Remove the site implementation and publication sources after acceptance of the equivalent migration.
 Keep the library documentation, legacy experiment index, and experiment report generator in CKC.
 Update repository links and local experiment publication instructions for the new layout.
+
+<a id="infra-439"></a>
+
+### INFRA-439 - Compare autoscaling under HTTP downstream slowdown
+
+_Date: 2026-12-19_
+
+Compare Spring Kafka and CKC using JIT-filtered CPU, alongside Spring Kafka with per-topic lag autoscaling.
+Ramp to 3,000 TPS in 15 minutes and measure both ten-minute halves of the plateau.
+Increase order and batch stub latency fourfold and telemetry stub latency by 50% for the second half.
+Size the Spring CPU target's initial replica for the baseline plateau using the existing planning headroom.
