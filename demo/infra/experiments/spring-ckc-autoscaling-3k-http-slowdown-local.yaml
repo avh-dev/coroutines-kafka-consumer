@@ -6,7 +6,7 @@ description: >-
   per-topic Kafka lag autoscaling, and CKC with JIT-filtered CPU autoscaling.
   Ramp linearly to 3,000 TPS over 15 minutes, then hold for 20 minutes.
   At minute 25, multiply the order (flavour) and batch (registry) HTTP stub
-  delays by four and the telemetry (ETA) delays by 1.5 for the rest of the
+  delays by ten and the telemetry (ETA) delays by three for the rest of the
   plateau. Measure each ten-minute half separately.
 workload:
   stubs:
@@ -66,9 +66,9 @@ workload:
     type: stubs_degradation
     name: http-downstream-slowdown
     params:
-      flavour: {percentiles: {p90: 40, p95: 80, p99: 160, p100: 240}}
-      registry: {percentiles: {p90: 8, p95: 12, p99: 16, p100: 20}}
-      eta: {percentiles: {p90: 15, p95: 30, p99: 60, p100: 90}}
+      flavour: {percentiles: {p90: 100, p95: 200, p99: 400, p100: 600}}
+      registry: {percentiles: {p90: 20, p95: 30, p99: 40, p100: 50}}
+      eta: {percentiles: {p90: 30, p95: 60, p99: 120, p100: 180}}
   topics:
     order: {kafka_topic: order.events.v1, traffic_percent: 40, max_e2e_latency_ms: 2000}
     batch: {kafka_topic: batch.events.v1, traffic_percent: 40, max_e2e_latency_ms: 2000}

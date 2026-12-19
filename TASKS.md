@@ -8389,5 +8389,5 @@ _Date: 2026-12-19_
 
 Compare Spring Kafka and CKC using JIT-filtered CPU, alongside Spring Kafka with per-topic lag autoscaling.
 Ramp to 3,000 TPS in 15 minutes and measure both ten-minute halves of the plateau.
-Increase order and batch stub latency fourfold and telemetry stub latency by 50% for the second half.
+Increase order and batch stub latency tenfold and telemetry stub latency threefold for the second half.
 Size the Spring CPU target's initial replica for the baseline plateau using the existing planning headroom.
