@@ -335,7 +335,8 @@ Stage the standalone CLI and its dependencies with `./gradlew :ckc-warmup:stageW
 
 ## Experiments
 
-See the [experiment registry](docs/Experiments/README.md) for run analyses, reports, and downloadable evidence.
+See the [experiment definitions](demo/infra/experiments/README.md) for
+workloads and instructions for running them.
 
 ## Current Status
 
