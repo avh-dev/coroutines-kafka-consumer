@@ -660,6 +660,7 @@
 | [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | DONE |
 | [INFRA-441](#infra-441) | Show actual chaos intervals with compact cards in experiment timelines. | DONE |
 | [INFRA-442](#infra-442) | Combine independent KEDA CPU signals and handle missing metrics. | DONE |
+| [INFRA-443](#infra-443) | Calibrate Spring Kafka scaling and compare autoscalers under HTTP slowdown at 4,000 TPS. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8506,3 +8507,12 @@ Internal-lab saves Kubernetes SuccessfulRescale events under
 file under `diagnostics/targets/<target>/`. Collection was verified against a
 temporary Kubernetes event on optilab. Shared and AWS suites passed (199 and
 108 tests). Internal-lab passed 309 of 310 with the existing packaging fixture issue.
+
+<a id="infra-443"></a>
+### INFRA-443 - Calibrate and compare autoscaling under HTTP slowdown
+
+_Date: 2026-12-20_
+
+Register the 18-minute Spring Kafka calibration and the three-target Spring Kafka and CKC comparison.
+Run calibration before deciding on the main experiment. Review Spring Kafka replicas and lag during slowdown and recovery.
+Use the combined CPU signals and KEDA fallback for the CKC comparison target.
