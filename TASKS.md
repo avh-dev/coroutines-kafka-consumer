@@ -657,7 +657,7 @@
 | [INFRA-437](#infra-437) | Align HPA scaling behavior across Thread Stats autoscaling targets. | DONE |
 | [INFRA-438](#infra-438) | Add full experiment names and redesign the experiment report header. | DONE |
 | [INFRA-439](#infra-439) | Compare Spring Kafka and CKC autoscaling under an HTTP downstream slowdown at 3,000 TPS. | DONE |
-| [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | IN_PROGRESS |
+| [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8401,51 +8401,27 @@ Align pollers with partitions at the per-topic replica limits so the slowed plat
 
 _Date: 2026-12-20_
 
-Keep audit collection open through consumer shutdown and capture final committed offsets.
-Classify missing terminal records separately from timeout remainder in shared reports.
-Preserve measurement windows, SLA behavior, and historical evidence compatibility.
+Keep audit collection open through graceful consumer shutdown, capture drain evidence and
+final committed offsets, and preserve the evidence in report sources and portable bundles.
+Classify committed missing records as losses only under an at-least-once topic contract;
+keep freshness-first drops, measurement windows, SLA rules, and crash injection unchanged.
+Determine tails and internal gaps from the maximum terminal offset, independently of commit.
+Preserve confirmed loss/remainder counts with incomplete evidence and display confirmed minima.
+Show separate red loss and orange timeout-remainder rows, independent uncertainty labels,
+and singular/plural timeline captions. Historical results retain the audit-closing boundary.
 
-Validation: 50 audit tests, 101 shared orchestration tests, 3 final-delivery lifecycle tests,
-108 AWS tests, 68 report tests, 14 shared report tests, 10 bundle tests, and 29 chaos tests passed.
-The full internal-lab suite also exposed an unrelated package-latest-report fixture that
-selects the checkout's existing experiment instead of its temporary AWS fixture.
-Live smoke remains an operator step; no experiment was launched.
-Historical replay was explicitly requested in review and completed successfully.
+Historical replay of target `20261219T185604Z` in experiment `20261219T181626Z` read
+9,821,956 audit records: order has 68,586 tails / 0 internal gaps, batch has 8,134 / 0,
+and telemetry has 0 / 0. Total tails: 76,720. Exact loss/remainder classification remains
+N/A without final committed offsets. Rebuilt the historical report with the new model fields.
 
-From the repository root, replay the historical target into an isolated result (this may take several minutes):
+The operator-run smoke `20261220T132156Z` completed successfully (target `20261220T132544Z`):
+88,643 publications, zero missing terminal records, zero losses, and zero timeout remainder.
+Drain completed in 15.057 seconds with lag zero; graceful shutdown and final offsets for
+all three topics were captured without errors. No successful processing occurred during
+shutdown in this smoke. Timeout, shutdown-processing, replay, and mixed-loss scenarios
+are covered by automated tests; this smoke validates the fully drained lifecycle path.
 
-```bash
-mkdir -p .tmp/infra-440
-python3 demo/infra/shared/audit/analyze-audit.py \
-  --input-file .demo-infra/internal-lab/results/runs/20261219T185604Z/audit/audit-20261219T185604Z.log.gz \
-  --metadata-file .demo-infra/internal-lab/results/runs/20261219T185604Z/run-metadata.json \
-  --require-records > .tmp/infra-440/historical-summary.yaml \
-  2> .tmp/infra-440/historical-progress.log
-```
-
-Inspect `audit.topics.*.missing_partitions`: the expected total is 76,720 tails and
-zero internal gaps. Exact committed-offset classification must remain N/A for this
-historical target; its evidence boundary is audit closure. Replay progress is in
-`.tmp/infra-440/historical-progress.log`; a nonzero exit or missing summary is failure.
-After updating the installed lab with `bash demo/infra/internal-lab/scripts/update-lab.sh`,
-launch the explicitly requested smoke as `lab experiment start smoke.yaml` and inspect
-per-target status, SLA, Loki labels, Kafka exporter metrics, and the generated report.
-
-Review corrections: resolve the target topic contract from metadata before classifying
-committed losses; freshness-first missing audit events never become invented drops or losses.
-Always use the maximum terminal offset for tail/internal-gap diagnostics, independently
-of commit. Preserve confirmed loss and remainder counts independently, including across
-topics with incomplete evidence; render partial positive counts as confirmed minima.
-Regression tests cover all three reported cases, metadata loading through the CLI, and
-partial-count report formatting. INFRA-440 remains IN_PROGRESS pending lifecycle validation.
-
-The new analyzer read 9,821,956 audit records from the historical target `20261219T185604Z`
-in experiment `20261219T181626Z`: order has 68,586 tails / 0 internal gaps, batch has
-8,134 tails / 0 internal gaps, telemetry has 0 / 0. Total tails: 76,720.
-Outputs are isolated in `.tmp/infra-440/historical-summary.yaml`, with exact verification
-in `.tmp/infra-440/historical-verification.json`. Source experiment artifacts were unchanged.
-
-Timeline label review: use singular `message` for a remainder of one, including
-confirmed minima. Describe unavailable remainder and loss classifications independently;
-mention the audit-closing boundary only for historical audit evidence.
-Keep INFRA-440 IN_PROGRESS; live smoke has not been launched.
+Pre-merge validation: audit, shared orchestration, AWS, report, bundle, and Bash syntax checks.
+The earlier full internal-lab suite exposed an unrelated package-latest-report fixture
+that selects existing checkout results instead of its temporary AWS fixture.
