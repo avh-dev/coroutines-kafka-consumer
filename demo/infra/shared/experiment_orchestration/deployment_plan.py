@@ -539,10 +539,13 @@ def _combined_autoscaler(
         if legacy and legacy.get("enabled", True):
             active.append(legacy)
     else:
+        strategies = ("replica_demand", "hot_pod_percentage")
         for strategy, settings in signals.items():
-            if strategy not in {"replica_demand", "hot_pod_percentage"} or not isinstance(settings, Mapping):
+            if strategy not in strategies or not isinstance(settings, Mapping):
                 raise ValueError(f"Invalid HPA prometheus_cpu signal: {strategy!r}")
-            if settings.get("enabled", True):
+        for strategy in strategies:
+            settings = signals.get(strategy)
+            if settings is not None and settings.get("enabled", True):
                 active.append({"source": "thread_stats_excluding_jit", **settings, "strategy": strategy})
 
     fallback = values.get("fallback")

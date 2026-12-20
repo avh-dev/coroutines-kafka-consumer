@@ -160,11 +160,13 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
             }
         else:
             triggers = spec.get("triggers") or []
-            annotations = (document.get("metadata") or {}).get("annotations") or {}
+            object_metadata = document.get("metadata") or {}
+            annotations = object_metadata.get("annotations") or {}
+            hpa_config = (spec.get("advanced") or {}).get("horizontalPodAutoscalerConfig") or {}
             prometheus = []
             kafka = []
             cpu = None
-            for trigger in triggers:
+            for index, trigger in enumerate(triggers):
                 trigger_type = trigger.get("type")
                 metric_type = trigger.get("metricType")
                 metadata = trigger.get("metadata") or {}
@@ -195,6 +197,7 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
                 prometheus.append({
                     "name": trigger.get("name"),
                     "metric_type": metric_type or "AverageValue",
+                    "hpa_metric_name": f"s{index}-prometheus",
                     "threshold": metadata.get("threshold"),
                     "activation_threshold": metadata.get("activationThreshold"),
                     "ignore_null_values": metadata.get("ignoreNullValues"),
@@ -206,11 +209,12 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
                 })
             result[deployment] = {
                 "kind": "KEDA",
-                "behavior": ((spec.get("advanced") or {}).get("horizontalPodAutoscalerConfig") or {}).get("behavior") or {},
+                "behavior": hpa_config.get("behavior") or {},
                 "min_replicas": spec.get("minReplicaCount"),
                 "max_replicas": spec.get("maxReplicaCount"),
                 "polling_interval": spec.get("pollingInterval"),
                 "fallback": spec.get("fallback"),
+                "hpa_name": hpa_config.get("name") or f"keda-hpa-{object_metadata.get('name', deployment)}",
                 "built_in_cpu": cpu is not None,
                 "cpu_trigger": cpu,
                 "prometheus_triggers": prometheus,

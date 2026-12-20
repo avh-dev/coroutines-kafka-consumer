@@ -659,7 +659,7 @@
 | [INFRA-439](#infra-439) | Compare Spring Kafka and CKC autoscaling under an HTTP downstream slowdown at 3,000 TPS. | DONE |
 | [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | DONE |
 | [INFRA-441](#infra-441) | Show actual chaos intervals with compact cards in experiment timelines. | DONE |
-| [INFRA-442](#infra-442) | Combine independent KEDA CPU signals and handle missing metrics. | IN_PROGRESS |
+| [INFRA-442](#infra-442) | Combine independent KEDA CPU signals and handle missing metrics. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8476,3 +8476,15 @@ threshold applies when `cpu_trigger_enabled` is true. The report exposes per-tri
 container CPU substitution queries. Use saved HPA target/current metrics and the
 `SuccessfulRescale` events to attribute replica changes, and
 `ckc_scaledobject_condition{condition="Fallback"}` to identify KEDA fallback.
+
+Validation on optilab used a temporary deployment with synthetic Thread Stats samples
+and real cAdvisor and Kubernetes Metrics Server data. Both external metrics and the
+resource CPU metric appeared in the generated HPA. The outage scaled from one to six
+replicas, retained eight when manually raised during the outage, and returned to one
+after restoring the endpoint. The fallback condition was scraped before, during, and
+after the outage. A replica-demand-only check also reached six on an HTTP error.
+
+Shared tests passed (198), including real PromQL execution with promtool. AWS tests
+passed (108). The same generated queries passed synthetic input checks on
+VictoriaMetrics v1.102.1, the AWS runner's version. Internal-lab tests passed 308 of
+309, with the existing package-latest-report fixture issue recorded in INFRA-440.

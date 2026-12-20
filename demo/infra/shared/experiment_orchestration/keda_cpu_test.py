@@ -60,6 +60,37 @@ class KedaCpuTest(unittest.TestCase):
                         self.assertEqual("false", trigger["metadata"]["ignoreNullValues"])
                         self.assertIn(f'namespace="{namespace}"', trigger["metadata"]["query"])
 
+    def test_report_lists_all_signals_and_fallback(self):
+        from experiment_report.autoscaling import describe_autoscaler, read_autoscaling_evidence
+        from experiment_report.markdown import render_autoscaling_details
+
+        hpa = {
+            "enabled": True,
+            "max_replicas": 12,
+            "fallback": FALLBACK,
+            "target_cpu_utilization_percentage": 95,
+            "prometheus_cpu": {
+                "replica_demand": {"averaging_window": "60s", "aggregation": "average"},
+                "hot_pod_percentage": {"observation_window": "3m", "query_step": "10s"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "deployment.yaml"
+            manifest.write_text(yaml.safe_dump(scaler(hpa)), encoding="utf-8")
+            evidence = read_autoscaling_evidence(manifest)["ckc-demo"]
+        for source in ({}, evidence):
+            details = "\n".join(render_autoscaling_details(
+                describe_autoscaler("", hpa, 0.4, source), metrics_server=True,
+            ))
+            for text in ("75% of request", "100% of request", "95% of request", "60s", "3m", "10s",
+                         "currentReplicasIfHigher", "KEDA fallback failure threshold: 3",
+                         "KEDA fallback replicas: 6"):
+                self.assertIn(text, details)
+            if source:
+                self.assertIn("s1-prometheus", details)
+                self.assertIn("s2-prometheus", details)
+                self.assertEqual(2, details.count("Pods using container CPU"))
+
     @unittest.skipUnless(shutil.which("promtool"), "promtool is required for PromQL execution")
     def test_promql_fallback_and_completeness(self):
         manifest = scaler({
@@ -99,6 +130,7 @@ class KedaCpuTest(unittest.TestCase):
              [container("a", "0+4x9"), thread("b", "0+1x6 stale _ _")], None, {"a": 0.4}),
             ("pod loses both sources from startup", [container("a", "0+4x9")], None, {"a": 0.4}),
             ("all CPU absent", [], None, {}),
+            ("pod inventory absent", [*both_containers], None, {}),
             ("zero from container", [container("a", "0+0x9"), thread("b", "0+0x9")], (0, 0), {"a": 0}),
         ]:
             expressions = []
@@ -113,7 +145,8 @@ class KedaCpuTest(unittest.TestCase):
                          for pod, usage in substituted.items()
                      ]},
                 ])
-            tests.append({"name": name, "interval": "10s", "input_series": running + samples,
+            inventory = [] if name == "pod inventory absent" else running
+            tests.append({"name": name, "interval": "10s", "input_series": inventory + samples,
                           "promql_expr_test": expressions})
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cpu.test.yaml"

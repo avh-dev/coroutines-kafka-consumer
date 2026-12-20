@@ -1042,6 +1042,44 @@ class DeploymentPlanTest(unittest.TestCase):
         for topic in ("ORDER", "BATCH", "TELEMETRY"):
             self.assertEqual("500", env[f"{topic}_WORKER_CONCURRENCY"])
 
+    def test_combined_keda_cpu_from_experiment_yaml(self) -> None:
+        source = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+        source["targets"][0]["application"]["hpa"] = {
+            "enabled": True, "min_replicas": 1, "max_replicas": 12,
+            "cpu_trigger_enabled": False,
+            "prometheus_cpu": {
+                "replica_demand": {"target_utilization_percentage": 80, "averaging_window": "75s"},
+                "hot_pod_percentage": {"threshold_percentage": 110, "averaging_window": "45s"},
+            },
+            "fallback": {"failureThreshold": 3, "replicas": 6, "behavior": "currentReplicasIfHigher"},
+        }
+        root = Path(self.temp.name)
+        path = root / EXAMPLE.name
+        path.write_text(yaml.safe_dump(source), encoding="utf-8")
+        for environment, namespace in (("internal-lab", "ckc-perf"), ("aws", "ckc-app")):
+            with self.subTest(environment=environment):
+                resolved = resolve_experiment_definition(path, environment=environment)
+                target, = materialize_experiment(resolved, output_dir=root / environment, repo_dir=REPO_ROOT)
+                plan = yaml.safe_load(target.deployment_plan_path.read_text(encoding="utf-8"))
+                manifests = render_project_manifests(plan, DeploymentBindings(
+                    run_id="combined-keda-cpu",
+                    application_image="registry/demo:latest",
+                    stubs_image="registry/stubs:latest",
+                    load_test_image="registry/load:latest",
+                    kafka_bootstrap="kafka:9092", redis_host="redis", audit_host="audit",
+                    application_namespace=namespace, autoscaling_metrics_url="http://prometheus:9090",
+                ))
+                scaler, = (item for item in manifests if item["kind"] == "ScaledObject")
+                spec = scaler["spec"]
+                self.assertEqual(source["targets"][0]["application"]["hpa"]["fallback"], spec["fallback"])
+                total, hot = spec["triggers"]
+                self.assertEqual("0.2", total["metadata"]["threshold"])
+                self.assertEqual("110", hot["metadata"]["threshold"])
+                self.assertIn("[75s]", total["metadata"]["query"])
+                self.assertIn("[45s]", hot["metadata"]["query"])
+                for trigger in (total, hot):
+                    self.assertIn(f'namespace="{namespace}"', trigger["metadata"]["query"])
+
     def test_thread_stats_replica_demand_excludes_jit_and_uses_requested_cpu(self) -> None:
         plan = {
             "target": {"name": "thread-stats-hot-pod", "implementation": "ckc"},
