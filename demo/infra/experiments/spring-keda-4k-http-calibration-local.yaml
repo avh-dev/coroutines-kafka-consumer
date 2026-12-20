@@ -2,7 +2,7 @@ schema_version: 2
 name: spring-keda-4k-http-calibration-local
 full-name: Spring Kafka lag calibration at 4,000 TPS
 description: >-
-  Check per-topic Spring Kafka scaling with CPU and Kafka lag triggers. At minute 7, increase fixed HTTP delays for 6 minutes. Restore normal delays at the start of the five-minute cool-down.
+  Check per-topic Spring Kafka scaling with CPU and Kafka lag triggers. At minute 25, increase fixed HTTP delays for 10 minutes. Restore normal delays at the start of the five-minute cool-down.
 workload:
   stubs:
     error_rate_percent: 0
@@ -21,7 +21,7 @@ workload:
     dispatcher_threads: 2
     base_tps: 4000
     producer_capacity_tps: {order: 4000, batch: 4000, telemetry: 4000}
-    load_profile: 0 -> (2m, linear-ramp-up) -> 100 -> (11m, steady) -> 100 -> (5m, cool-down) -> 0
+    load_profile: 0 -> (15m, linear-ramp-up) -> 100 -> (20m, steady) -> 100 -> (5m, cool-down) -> 0
     cauldron_count: 10000
     min_orders_per_batch: 3
     max_orders_per_batch: 6
@@ -49,12 +49,12 @@ workload:
     telemetry_settle_seconds: 180
     maximum_first_sample_delay_seconds: 90
   measurement_windows:
-  - {name: baseline, start: 5m, duration: 2m}
-  - {name: scale-out, start: 7m, duration: 3m}
-  - {name: sustained-slowdown, start: 10m, duration: 3m}
+  - {name: baseline, start: 20m, duration: 5m}
+  - {name: scale-out, start: 25m, duration: 3m}
+  - {name: sustained-slowdown, start: 28m, duration: 7m}
   chaos:
-  - at: 7m
-    duration: 6m
+  - at: 25m
+    duration: 10m
     type: stubs_degradation
     name: http-downstream-slowdown
     params:
@@ -86,7 +86,7 @@ targets:
           max_replicas: 4
           target_cpu_utilization_percentage: 115
           scaling_policy: kubernetes_default
-          scale_down_stabilization_window_seconds: 300
+          scale_down_stabilization_window_seconds: 600
           kafka_lag: {enabled: true, lag_threshold: 2500}
       batch:
         replicas: 3
@@ -97,7 +97,7 @@ targets:
           max_replicas: 4
           target_cpu_utilization_percentage: 115
           scaling_policy: kubernetes_default
-          scale_down_stabilization_window_seconds: 300
+          scale_down_stabilization_window_seconds: 600
           kafka_lag: {enabled: true, lag_threshold: 2500}
       telemetry:
         replicas: 2
@@ -108,7 +108,7 @@ targets:
           max_replicas: 3
           target_cpu_utilization_percentage: 115
           scaling_policy: kubernetes_default
-          scale_down_stabilization_window_seconds: 300
+          scale_down_stabilization_window_seconds: 600
           kafka_lag: {enabled: true, lag_threshold: 1800}
   runtime:
     env:
