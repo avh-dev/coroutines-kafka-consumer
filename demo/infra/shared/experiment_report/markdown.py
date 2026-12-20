@@ -14,7 +14,7 @@ from .results_timeline import THROUGHPUT_WINDOW_SECONDS, drain_description, time
 from .theme import topic_palette
 from .warmup import RESOURCE_ROWS, WARMUP_PROFILE_KEYS, cpu_cores
 
-REPORT_GENERATOR_VERSION = "5"
+REPORT_GENERATOR_VERSION = "7"
 ZERO_ISSUES = '<span class="no-issues">0</span>'
 
 
@@ -54,6 +54,22 @@ def audit_count(value: int | None) -> str:
         return ZERO_ISSUES
     display = number(value, 0)
     return f'<span class="audit-anomaly">{display}</span>' if value else display
+
+
+def delivery_count(value: dict, field: str) -> str:
+    count = value.get(field)
+    if count is None and value.get("missing_terminal") == 0:
+        count = 0
+    if count is None:
+        return '<span title="Delivery evidence or processing contract unavailable for exact classification">N/A</span>'
+    display = f"{count:,}"
+    if value.get(field + "_complete") is False:
+        display = f'<span title="Confirmed minimum; some missing records cannot be classified">&ge; {display}</span>'
+    if field == "remaining_after_drain_timeout" and count:
+        return f'<span style="color: #d97706">{display}</span>'
+    if count:
+        return f'<span class="audit-anomaly">{display}</span>'
+    return audit_count(count)
 
 
 def partial_cpu(app: float | None, broker: float | None) -> str:
@@ -1744,6 +1760,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         "",
         "### Highlights",
         "",
+        "N/A means the available delivery evidence or processing contract does not allow exact classification; historical results use the audit closing boundary.",
+        "",
         '<table class="comparison">',
         "<thead><tr><th></th>" + "".join(
             f'<th>{"Baseline<br>" if len(targets) > 1 and index == 0 else ""}<span class="target-name">{escaped(target.name)}</span></th>'
@@ -1756,7 +1774,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
     section("Delivery")
     row("Published messages", [number(target.delivery.get("published"), 0) for target in targets], "audit", show_empty=True)
     row("Successfully processed", [number(target.delivery.get("processed"), 0) for target in targets], "audit", show_empty=True)
-    row("Lost messages", [audit_count(target.delivery.get("missing_terminal")) for target in targets], "audit", show_empty=True)
+    row("Lost messages", [delivery_count(target.delivery, "lost_messages") for target in targets], "audit", show_empty=True)
+    row("Remaining after drain timeout", [delivery_count(target.delivery, "remaining_after_drain_timeout") for target in targets], "audit", show_empty=True)
     row("Duplicate successful processing", [
         number((target.delivery.get("duplicates") or {}).get("processed"), 0) for target in targets
     ], "audit", show_empty=True)
@@ -1771,7 +1790,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                 published=[target.delivery.get("published") for target in targets],
             ), "audit", topic=topic)
         if any(value.get("missing_terminal") for value in values):
-            row("Lost messages", [audit_count(value.get("missing_terminal")) for value in values], "audit", topic=topic)
+            row("Lost messages", [delivery_count(value, "lost_messages") for value in values], "audit", topic=topic)
+            row("Remaining after drain timeout", [delivery_count(value, "remaining_after_drain_timeout") for value in values], "audit", topic=topic)
         ordering_violation_rows(topic, values, summary=True)
     section("End-to-end latency")
     limits = [topic_latency_limits(target.topic_evidence, list(e2e_topics)) for target in targets]
@@ -2050,7 +2070,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
             topic_subsection(topic, show_target=False)
             row("Published messages", [number(value.get("published"), 0) for value in values], "audit")
             row("Successfully processed", successfully_processed_values(values), "audit")
-            row("Lost messages", [audit_count(value.get("missing_terminal")) for value in values], "audit")
+            row("Lost messages", [delivery_count(value, "lost_messages") for value in values], "audit")
+            row("Remaining after drain timeout", [delivery_count(value, "remaining_after_drain_timeout") for value in values], "audit")
             row("Duplicate successful processing", counts([(value.get("duplicates") or {}).get("processed") for value in values]), "audit")
             row("Processing failures", counts([value.get("failed") for value in values]), "audit")
             contracts = [target_topic_contract(target, topic) for target in targets]
@@ -2337,7 +2358,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
                 row("Intentionally dropped", dropped_values(values), "audit")
                 drop_reason_rows(values)
             row("Failed processing", counts([value.get("failed") for value in values]), "audit")
-            row("Lost messages", [audit_count(value.get("missing_terminal")) for value in values], "audit")
+            row("Lost messages", [delivery_count(value, "lost_messages") for value in values], "audit")
+            row("Remaining after drain timeout", [delivery_count(value, "remaining_after_drain_timeout") for value in values], "audit")
             row("Processed duplicates", counts([(value.get("duplicates") or {}).get("processed") for value in values]), "audit")
             optional_plain_count_row(
                 "Replay dropped · already processed",
@@ -2393,7 +2415,8 @@ def render_markdown(report: ExperimentReport, *, diagnostics: bool = False) -> s
         row("Intentionally dropped", dropped_values([target.delivery for target in targets]), "audit")
         drop_reason_rows([target.delivery for target in targets])
         row("Failed processing", counts([target.delivery.get("failed") for target in targets]), "audit")
-        row("Lost messages", [audit_count(target.delivery.get("missing_terminal")) for target in targets], "audit")
+        row("Lost messages", [delivery_count(target.delivery, "lost_messages") for target in targets], "audit")
+        row("Remaining after drain timeout", [delivery_count(target.delivery, "remaining_after_drain_timeout") for target in targets], "audit")
         optional_plain_count_row(
             "Replay dropped · already processed",
             [replay_drop_reason(target.delivery, "already_processed") for target in targets],

@@ -112,6 +112,8 @@ def copy_report_sources(
     for target_report in report.targets:
         run_dir = Path(target_report.run_dir)
         run_sources = {
+            run_dir / "final-delivery.json": raw_dir / f"{target_report.run_id}-final-delivery.json",
+            run_dir / "consumer-drain.json": raw_dir / f"{target_report.run_id}-consumer-drain.json",
             run_dir / "run-metadata.json": raw_dir / f"{target_report.run_id}-metadata.json",
             run_dir / "experiment-events.jsonl": raw_dir / f"{target_report.run_id}-experiment-events.jsonl",
             run_dir / "audit" / "summary.yaml": raw_dir / f"{target_report.run_id}-audit-summary.yaml",

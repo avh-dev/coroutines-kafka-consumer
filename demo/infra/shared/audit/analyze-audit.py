@@ -30,6 +30,9 @@ TIMELINE_STEP_SECONDS = 1
 TIMELINE_WINDOW_SECONDS = 60
 
 
+FINAL_DELIVERY_EVIDENCE: dict = {}
+
+
 class RecordKey(NamedTuple):
     topic_id: int
     partition: int
@@ -802,6 +805,9 @@ class AuditStats:
     dropped_unique: int = 0
     terminal_unique: int = 0
     missing_terminal: int = 0
+    missing_by_partition: dict[int, list[int]] = field(default_factory=dict)
+    processed_during_shutdown: int = 0
+    terminal_max_by_partition: dict[int, int] = field(default_factory=dict)
     duplicate_published: int = 0
     duplicate_processed: int = 0
     duplicate_failed: int = 0
@@ -911,6 +917,7 @@ class AuditStats:
         self._close_if_complete(record.key)
 
     def _add_terminal(self, record: AuditRecord) -> None:
+        self.terminal_max_by_partition[record.key.partition] = max(record.key.offset, self.terminal_max_by_partition.get(record.key.partition, -1))
         if record.record_type == "C":
             self.processed_records += 1
         elif record.record_type == "F":
@@ -950,6 +957,8 @@ class AuditStats:
                 self.timeline.add_processed(record.audit_timestamp_ms)
                 state.processed_count = 1
                 self.processed_unique += 1
+                if FINAL_DELIVERY_EVIDENCE.get("shutdown_started_ms") is not None and record.audit_timestamp_ms >= FINAL_DELIVERY_EVIDENCE["shutdown_started_ms"]:
+                    self.processed_during_shutdown += 1
                 for latency in self.latency_sla.values():
                     if latency.rule.applies_to(record.key.topic_id):
                         latency.add_processed()
@@ -1052,6 +1061,8 @@ class AuditStats:
                 )
                 closed.processed_seen = True
                 self.processed_unique += 1
+                if FINAL_DELIVERY_EVIDENCE.get("shutdown_started_ms") is not None and record.audit_timestamp_ms >= FINAL_DELIVERY_EVIDENCE["shutdown_started_ms"]:
+                    self.processed_during_shutdown += 1
                 self.timeline.add_processed(record.audit_timestamp_ms)
                 if lifecycle_handoff:
                     self.lifecycle_handoff_reprocessed += 1
@@ -1118,6 +1129,8 @@ class AuditStats:
                 self.unexpected_terminal_outcomes += 1
         if record.record_type == "C":
             self.processed_unique += 1
+            if FINAL_DELIVERY_EVIDENCE.get("shutdown_started_ms") is not None and record.audit_timestamp_ms >= FINAL_DELIVERY_EVIDENCE["shutdown_started_ms"]:
+                self.processed_during_shutdown += 1
             self.timeline.add_processed(record.audit_timestamp_ms)
         elif record.record_type == "F":
             self.failed_unique += 1
@@ -1223,8 +1236,11 @@ class AuditStats:
 
     def _evict_open_record(self, key: RecordKey) -> None:
         state = self.open_by_key.pop(key)
+        if state.has_terminal():
+            self.terminal_max_by_partition[key.partition] = max(key.offset, self.terminal_max_by_partition.get(key.partition, -1))
         if state.published is not None and not state.has_terminal():
             self.missing_terminal += 1
+            self.missing_by_partition.setdefault(key.partition, []).append(key.offset)
         if state.published is None:
             if state.processed is not None:
                 self.processed_without_publish += 1
@@ -1612,6 +1628,7 @@ def stats_summary(
             "retry_attempts": stats.retry_attempt_records,
             "terminal": stats.terminal_unique,
             "missing_terminal": stats.missing_terminal,
+            "processed_during_shutdown": (stats.processed_during_shutdown if FINAL_DELIVERY_EVIDENCE.get("shutdown_started_ms") is not None else None),
             "not_successfully_processed": stats.dropped_unique + stats.failed_unique + stats.missing_terminal,
             "duplicates": {
                 "published": stats.duplicate_published,
@@ -1678,6 +1695,36 @@ def load_metadata(path_value: str | None) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ValueError(f"metadata file must contain a JSON object: {path}")
     return value
+
+
+def topic_delivery_semantics(metadata: dict) -> dict[str, str]:
+    """Resolve each target's actual processing contract without guessing a default."""
+    result = {}
+    modes = metadata.get("application", {}).get("processing_modes", {})
+    for logical, topic in (("order", "order.events.v1"), ("batch", "batch.events.v1"),
+                           ("telemetry", "cauldron.events.v1")):
+        mode = str(modes.get(logical, ""))
+        if mode.startswith("AT_LEAST_ONCE_"):
+            result[topic] = "at_least_once"
+        elif mode.startswith("FRESHNESS_FIRST_") or mode == "HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED":
+            result[topic] = "freshness_first"
+    for config in metadata.get("run_plan", {}).get("topics", []):
+        topic = config.get("kafka_topic")
+        if not topic:
+            continue
+        mode = str(config.get("processing_mode", ""))
+        contract = config.get("contract") or {}
+        if contract.get("semantics") == "freshness_first":
+            result[topic] = "freshness_first"
+        elif contract.get("delivery") in ("at_least_once", "not_guaranteed"):
+            result[topic] = contract["delivery"]
+        elif mode.startswith("AT_LEAST_ONCE_"):
+            result[topic] = "at_least_once"
+        elif mode.startswith("FRESHNESS_FIRST_") or mode == "HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED":
+            result[topic] = "freshness_first"
+        else:
+            result.pop(topic, None)
+    return result
 
 
 def scenario_start_ms(metadata: dict[str, object]) -> int | None:
@@ -1809,6 +1856,7 @@ def aggregate_stats(accumulator: AuditAccumulator, excluded_topics: frozenset[in
         "dropped_unique",
         "terminal_unique",
         "missing_terminal",
+        "processed_during_shutdown",
         "duplicate_published",
         "duplicate_processed",
         "duplicate_failed",
@@ -1929,6 +1977,66 @@ def audit_summary(
     }
     aggregate = aggregate_stats(accumulator, aggregate_excluded_topics)
     aggregate_summary = stats_summary(aggregate, include_timeline=False)
+    for name, summary in topics.items():
+        stats = accumulator.by_topic[summary["topic_id"]]
+        boundaries = {
+            partition: stats.terminal_max_by_partition.get(partition, -1) + 1
+            for partition in stats.missing_by_partition
+        }
+        summary["missing_partitions"] = {
+            str(partition): {
+                "tails": sum(offset >= boundaries[partition] for offset in offsets),
+                "internal_gaps": sum(offset < boundaries[partition] for offset in offsets),
+            }
+            for partition, offsets in stats.missing_by_partition.items()
+        }
+        evidence = FINAL_DELIVERY_EVIDENCE
+        semantics = evidence.get("topic_semantics", {}).get(name)
+        summary["delivery_semantics"] = semantics
+        lost = remaining = unknown = 0
+        unknown_lost = unknown_remaining = 0
+        partitions = evidence.get("committed_offsets", {}).get(name, {})
+        for partition, offsets in stats.missing_by_partition.items():
+            committed = partitions.get(str(partition)) if evidence.get("shutdown_completed") else None
+            for offset in offsets:
+                if semantics == "freshness_first":
+                    # Advancing commit does not imply a delivery violation for this
+                    # contract. Missing audit events are not evidence of allowed drops.
+                    unknown += 1
+                    unknown_remaining += 1
+                elif committed is None or semantics != "at_least_once":
+                    unknown += 1
+                    unknown_lost += 1
+                    unknown_remaining += 1
+                elif offset < committed:
+                    lost += 1
+                elif evidence.get("drain", {}).get("status") == "TIMEOUT":
+                    remaining += 1
+                else:
+                    # This record cannot be a committed loss, even when its
+                    # timeout-remainder classification is unavailable.
+                    unknown += 1
+                    unknown_remaining += 1
+        summary["lost_messages"] = lost if lost or not unknown_lost else None
+        summary["remaining_after_drain_timeout"] = remaining if remaining or not unknown_remaining else None
+        summary["lost_messages_complete"] = not unknown_lost
+        summary["remaining_after_drain_timeout_complete"] = not unknown_remaining
+        summary["unclassified_missing_terminal"] = unknown
+        summary["classification_basis"] = (
+            "final committed offsets" if evidence.get("shutdown_completed")
+            else "audit_close; final committed offsets unavailable"
+        )
+        summary["drain"] = evidence.get("drain", {})
+    for field in ("lost_messages", "remaining_after_drain_timeout"):
+        complete = all(topic[field + "_complete"] for topic in application_topics.values())
+        confirmed = sum(topic[field] or 0 for topic in application_topics.values())
+        aggregate_summary[field] = confirmed if confirmed or complete else None
+        aggregate_summary[field + "_complete"] = complete
+    aggregate_summary["unclassified_missing_terminal"] = sum(
+        topic["unclassified_missing_terminal"] for topic in application_topics.values()
+    )
+    aggregate_summary["classification_basis"] = "final committed offsets" if FINAL_DELIVERY_EVIDENCE.get("shutdown_completed") else "audit_close; final committed offsets unavailable"
+    aggregate_summary["drain"] = FINAL_DELIVERY_EVIDENCE.get("drain", {})
     timeline = target_timeline_from_topics(
         application_topics if include_timeline else {},
         scenario_start_ms=accumulator.scenario_start_ms,
@@ -2178,6 +2286,12 @@ def main() -> int:
     latency_limits_ms = load_latency_limits(args.latency_limits_file)
     measurement_windows = load_measurement_windows(args.measurement_windows_file)
     metadata = load_metadata(args.metadata_file)
+    FINAL_DELIVERY_EVIDENCE.clear()
+    if args.metadata_file:
+        evidence_path = Path(args.metadata_file).parent / "final-delivery.json"
+        if evidence_path.is_file():
+            FINAL_DELIVERY_EVIDENCE.update(json.loads(evidence_path.read_text()))
+    FINAL_DELIVERY_EVIDENCE["topic_semantics"] = topic_delivery_semantics(metadata)
     timeline_start_ms = scenario_start_ms(metadata)
     paths = [Path(value) for value in args.input_file]
     if args.input_dir:

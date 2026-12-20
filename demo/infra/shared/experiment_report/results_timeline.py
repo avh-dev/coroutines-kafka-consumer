@@ -216,9 +216,28 @@ def drain_description(target: TargetReport) -> str | None:
     processed = max((point["second"] for point in points if point.get("processed")), default=None)
     if published is None or processed is None or processed < published:
         return None
-    if processed == published:
-        return "Last publication and last successful completion were within 1 s."
-    return f"Successful processing continued for about {processed - published:,} s after the last publication."
+    text = (
+        "Last publication and last successful completion were within 1 s."
+        if processed == published else
+        f"Successful processing continued for about {processed - published:,} s after the last publication."
+    )
+    delivery = getattr(target, "delivery", {})
+    drain = delivery.get("drain", {})
+    if drain.get("status") == "TIMEOUT":
+        text += f" The {drain.get('timeout_seconds', 'configured')} s drain timeout expired."
+    remaining = delivery.get("remaining_after_drain_timeout")
+    if remaining is not None:
+        qualifier = "At least " if delivery.get("remaining_after_drain_timeout_complete") is False else ""
+        noun = "message" if remaining == 1 else "messages"
+        text += f" {qualifier}{remaining:,} {noun} remained unprocessed after shutdown."
+    if delivery.get("missing_terminal"):
+        if remaining is None:
+            text += " Exact remainder classification is unavailable."
+        if delivery.get("lost_messages") is None or delivery.get("lost_messages_complete") is False:
+            text += " Exact loss classification is unavailable."
+        if str(delivery.get("classification_basis", "audit_close")).startswith("audit_close"):
+            text += " Evidence ends at audit closure."
+    return text
 
 
 def results_timeline_svgs(report: ExperimentReport) -> dict[str, str]:

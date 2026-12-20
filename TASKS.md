@@ -657,6 +657,7 @@
 | [INFRA-437](#infra-437) | Align HPA scaling behavior across Thread Stats autoscaling targets. | DONE |
 | [INFRA-438](#infra-438) | Add full experiment names and redesign the experiment report header. | DONE |
 | [INFRA-439](#infra-439) | Compare Spring Kafka and CKC autoscaling under an HTTP downstream slowdown at 3,000 TPS. | DONE |
+| [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8393,3 +8394,34 @@ The first comparison used 10× order and batch delays and 3× telemetry delays i
 Recalibrate the stub delays from experiment set `20261219T181626Z`, where the lag target reached 5/5/3 replicas but processed about 664 of 1,237 incoming order events per second late in the slowdown.
 Use 15/10/15 partitions for both Spring targets with at least 40% planned headroom at baseline.
 Align pollers with partitions at the per-topic replica limits so the slowed plateau tests capacity near 5/5/3 replicas.
+
+<a id="infra-440"></a>
+
+### INFRA-440 - Separate delivery losses from drain remainder
+
+_Date: 2026-12-20_
+
+Keep audit collection open through graceful consumer shutdown, capture drain evidence and
+final committed offsets, and preserve the evidence in report sources and portable bundles.
+Classify committed missing records as losses only under an at-least-once topic contract;
+keep freshness-first drops, measurement windows, SLA rules, and crash injection unchanged.
+Determine tails and internal gaps from the maximum terminal offset, independently of commit.
+Preserve confirmed loss/remainder counts with incomplete evidence and display confirmed minima.
+Show separate red loss and orange timeout-remainder rows, independent uncertainty labels,
+and singular/plural timeline captions. Historical results retain the audit-closing boundary.
+
+Historical replay of target `20261219T185604Z` in experiment `20261219T181626Z` read
+9,821,956 audit records: order has 68,586 tails / 0 internal gaps, batch has 8,134 / 0,
+and telemetry has 0 / 0. Total tails: 76,720. Exact loss/remainder classification remains
+N/A without final committed offsets. Rebuilt the historical report with the new model fields.
+
+The operator-run smoke `20261220T132156Z` completed successfully (target `20261220T132544Z`):
+88,643 publications, zero missing terminal records, zero losses, and zero timeout remainder.
+Drain completed in 15.057 seconds with lag zero; graceful shutdown and final offsets for
+all three topics were captured without errors. No successful processing occurred during
+shutdown in this smoke. Timeout, shutdown-processing, replay, and mixed-loss scenarios
+are covered by automated tests; this smoke validates the fully drained lifecycle path.
+
+Pre-merge validation: audit, shared orchestration, AWS, report, bundle, and Bash syntax checks.
+The earlier full internal-lab suite exposed an unrelated package-latest-report fixture
+that selects existing checkout results instead of its temporary AWS fixture.

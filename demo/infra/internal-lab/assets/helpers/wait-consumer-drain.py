@@ -234,7 +234,13 @@ def query_processing_total_optional(prometheus_url: str | None) -> float | None:
 
 def main() -> int:
     args = parse_args()
-    deadline = time.monotonic() + args.timeout_seconds
+    started = time.monotonic()
+    deadline = started + args.timeout_seconds
+    lag = None
+    def save(status):
+        path = os.environ.get("CONSUMER_DRAIN_REPORT")
+        if path:
+            Path(path).write_text(json.dumps({"status": status, "timeout_seconds": args.timeout_seconds, "elapsed_seconds": time.monotonic() - started, "last_lag": lag}))
     tracker = ConsumerDrainTracker(args.stable_seconds, args.idle_seconds)
     progress_path = os.environ.get("EXPERIMENT_PROGRESS_FILE", "")
     progress = ProgressWriter(Path(progress_path), os.environ.get("EXPERIMENT_NAME", "")) if progress_path else None
@@ -259,8 +265,10 @@ def main() -> int:
                 "idle_for_seconds": round(tracker.idle_for(now)),
             })
         if outcome == DRAINED:
+            save("DRAINED")
             return 0
         if outcome == IDLE:
+            save("IDLE")
             print(
                 f"Consumer lag remains at {lag_text}, but processing made no progress for "
                 f"{args.idle_seconds}s after publishing finished; continuing to audit analysis."
@@ -269,6 +277,7 @@ def main() -> int:
 
         time.sleep(args.poll_seconds)
 
+    save("TIMEOUT")
     raise TimeoutError(f"Consumer lag did not drain within {args.timeout_seconds}s.")
 
 
