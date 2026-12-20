@@ -1717,13 +1717,17 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertNotIn("stroke-dasharray", published.find("svg:path", ns).attrib)
             px, py = path.removeprefix("M").split("h")[0].split(",")
             published_xy.append((px, py))
-            marker = document.find('svg:g[@data-event="Failed"]', ns)
-            self.assertEqual("90", marker.get("data-second"))
-            guides = marker.findall("svg:line", ns)
-            self.assertEqual(len(backgrounds), len(guides))
-            self.assertTrue(all(guide.get("x1") == px and guide.get("x2") == px for guide in guides))
-            self.assertEqual("92", document.find('svg:g[@data-event="Applied"]', ns).get("data-second"))
-            self.assertEqual("94", document.find('svg:g[@data-event="Recovered"]', ns).get("data-second"))
+            self.assertIsNone(document.find('svg:g[@data-event]', ns))
+            intervals = document.findall('svg:g[@data-chaos-interval]', ns)
+            self.assertEqual([("90", "91"), ("92", "93"), ("94", "95")],
+                             [(item.get("data-start"), item.get("data-end")) for item in intervals])
+            cards = document.findall('svg:g[@data-chaos-card]', ns)
+            arrows = document.findall('.//svg:line[@data-duration-range="line"]', ns)
+            self.assertEqual(len(intervals), len(cards))
+            self.assertLess(max(float(arrow.get("y1")) for arrow in arrows),
+                            min(float(card.find("svg:rect", ns).get("y")) for card in cards))
+            self.assertLess(max(list(document).index(interval) for interval in intervals),
+                            min(list(document).index(card) for card in cards))
             latency = document.find('svg:g[@data-topic="order.events.v1"]', ns)
             self.assertEqual("audit", latency.get("data-source"))
             latency_path = latency.find("svg:path", ns).get("d")
@@ -2678,28 +2682,13 @@ class ExperimentReportTest(unittest.TestCase):
                 for element in root_element.iter(f"{namespace}rect")
                 if element.attrib.get("data-chaos-kind") == "interval"
             ]
-            measurement_interval = next(
-                element
-                for element in intervals
-                if element.attrib.get("data-scenario-type") == "measurement"
-            )
-            self.assertEqual("url(#load-profile-area)", measurement_interval.attrib.get("clip-path"))
-            self.assertTrue(
-                all(
-                    element.attrib.get("clip-path") == "url(#load-profile-area)"
-                    for element in intervals
-                )
-            )
+            self.assertEqual([], intervals)
             duration_ranges = [
                 element
                 for element in root_element.iter(f"{namespace}line")
                 if element.attrib.get("data-duration-range") == "line"
             ]
-            self.assertEqual(len(intervals), len(duration_ranges))
-            self.assertEqual(
-                {element.attrib.get("data-scenario-type") for element in intervals},
-                {element.attrib.get("data-scenario-type") for element in duration_ranges},
-            )
+            self.assertGreater(len(duration_ranges), 0)
             range_y_positions = [float(element.attrib["y1"]) for element in duration_ranges]
             for row_y in set(range_y_positions):
                 spans = [
@@ -2707,31 +2696,15 @@ class ExperimentReportTest(unittest.TestCase):
                     for element in duration_ranges if float(element.attrib["y1"]) == row_y
                 ]
                 self.assertTrue(all(previous[1] < current[0] for previous, current in zip(spans, spans[1:])))
-            outage_interval = next(
-                element
-                for element in intervals
-                if element.attrib.get("data-scenario-type") == "service_outage"
-            )
-            self.assertGreater(float(outage_interval.attrib["width"]), 0)
-            self.assertEqual("0.38", outage_interval.attrib["fill-opacity"])
-            interval_start = next(
-                element
-                for element in root_element.iter(f"{namespace}line")
-                if element.attrib.get("data-chaos-boundary") == "start"
-                and element.attrib.get("x1") == outage_interval.attrib["x"]
-            )
-            self.assertEqual(outage_interval.attrib["x"], interval_start.attrib["x1"])
-            self.assertEqual(outage_interval.attrib["fill"], interval_start.attrib["stroke"])
-            self.assertEqual("0.8", interval_start.attrib["stroke-width"])
-            self.assertEqual("url(#load-profile-area)", interval_start.attrib["clip-path"])
-            self.assertNotIn("stroke-dasharray", interval_start.attrib)
+            interval_start = next(element for element in root_element.iter(f"{namespace}line")
+                                  if element.get("data-chaos-boundary") == "start" and element.get("data-scenario-type") == "service_outage")
+            self.assertEqual("4 4", interval_start.get("stroke-dasharray"))
             interval_connector = next(
                 element
                 for element in root_element.iter(f"{namespace}line")
                 if element.attrib.get("data-chaos-connector") == "interval-start"
                 and element.attrib.get("data-scenario-type") == "service_outage"
             )
-            self.assertEqual(interval_start.attrib["x1"], interval_connector.attrib["x1"])
             self.assertEqual("1.2", interval_connector.attrib["stroke-width"])
             self.assertIn("stroke-dasharray", interval_connector.attrib)
             interval_end_connector = next(
@@ -2807,7 +2780,7 @@ class ExperimentReportTest(unittest.TestCase):
                 if element.attrib.get("data-topic-legend")
             ]
             self.assertEqual(2, len(topic_legend))
-            self.assertEqual("overlay", intervals[0].attrib["data-range-background"])
+            self.assertFalse(intervals)
             topic_boundaries = [
                 element
                 for element in root_element.iter(f"{namespace}path")
@@ -2871,7 +2844,7 @@ class ExperimentReportTest(unittest.TestCase):
             self.assertTrue(all(element.attrib.get("stroke") == "#e5e7eb" for element in vertical_grid))
             self.assertTrue(all("stroke-dasharray" not in element.attrib for element in vertical_grid))
             self.assertLess(svg.index('data-grid-axis="x"'), svg.index('data-profile-fill="topic"'))
-            self.assertLess(svg.index('data-profile-fill="topic"'), svg.index('data-chaos-kind="interval"'))
+            self.assertNotIn('data-range-background="overlay"', svg)
             self.assertFalse(
                 any(
                     element.attrib.get("data-chart-frame") == "true"
