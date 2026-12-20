@@ -153,3 +153,40 @@ class KedaCpuTest(unittest.TestCase):
             path.write_text(yaml.safe_dump({"evaluation_interval": "10s", "tests": tests}), encoding="utf-8")
             result = subprocess.run(["promtool", "test", "rules", str(path)], capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("promtool"), "promtool is required for PromQL execution")
+    def test_comparison_windows_age_out_startup_container_cpu(self):
+        manifest = scaler({
+            "prometheus_cpu": {strategy: {
+                "averaging_window": "60s", "observation_window": "1m",
+                "query_step": "15s", "aggregation": "average",
+            } for strategy in STRATEGIES},
+            "cpu_trigger_enabled": False,
+        })
+        pod = 'namespace="ckc-perf",pod="ckc-demo-abc-a"'
+        samples = [
+            {"series": f'kube_pod_status_phase{{{pod},phase="Running"}}', "values": "1+0x11"},
+            {"series": f'container_cpu_usage_seconds_total{{{pod},container="demo"}}', "values": "0+12x11"},
+            {"series": f'thread_stats_cpu_seconds_total{{{pod},group="worker"}}', "values": "_ _ _ _ 0+3x7"},
+        ]
+        expressions = []
+        for trigger, peak, settled in zip(manifest["spec"]["triggers"], (0.8, 200), (0.2, 50)):
+            query = trigger["metadata"]["query"]
+            expressions.extend([
+                {"expr": f"({query}) > bool {settled}", "eval_time": "90s",
+                 "exp_samples": [{"labels": "{}", "value": 1}]},
+                {"expr": f"({query}) < bool {peak}", "eval_time": "90s",
+                 "exp_samples": [{"labels": "{}", "value": 1}]},
+                {"expr": f"round(({query}) * 1000) / 1000", "eval_time": "165s",
+                 "exp_samples": [{"labels": "{}", "value": settled}]},
+            ])
+            fallback = manifest["metadata"]["annotations"][f'ckc.dev/{trigger["name"]}-container-fallback-query']
+            expressions.append({"expr": fallback, "eval_time": "90s", "exp_samples": []})
+        document = {"evaluation_interval": "15s", "tests": [
+            {"interval": "15s", "input_series": samples, "promql_expr_test": expressions},
+        ]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "startup.test.yaml"
+            path.write_text(yaml.safe_dump(document), encoding="utf-8")
+            result = subprocess.run(["promtool", "test", "rules", str(path)], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)

@@ -8462,8 +8462,16 @@ target_cpu_utilization_percentage: 75
 prometheus_cpu:
   replica_demand:
     target_utilization_percentage: 75
+    averaging_window: 60s
+    observation_window: 1m
+    query_step: 15s
+    aggregation: average
   hot_pod_percentage:
     threshold_percentage: 100
+    averaging_window: 60s
+    observation_window: 1m
+    query_step: 15s
+    aggregation: average
 fallback:
   failureThreshold: 3
   replicas: 6
@@ -8488,3 +8496,13 @@ Shared tests passed (198), including real PromQL execution with promtool. AWS te
 passed (108). The same generated queries passed synthetic input checks on
 VictoriaMetrics v1.102.1, the AWS runner's version. Internal-lab tests passed 308 of
 309, with the existing package-latest-report fixture issue recorded in INFRA-440.
+
+Review follow-up uses 60s rates and a 1m average with a 15s step in the comparison.
+The startup regression confirms that prior container CPU still contributes briefly
+after Thread Stats becomes available and then ages out of both signals.
+
+Internal-lab saves Kubernetes SuccessfulRescale events under
+`diagnostics/hpa-events.jsonl` for each run. The Evidence Bundle preserves that
+file under `diagnostics/targets/<target>/`. Collection was verified against a
+temporary Kubernetes event on optilab. Shared and AWS suites passed (199 and
+108 tests). Internal-lab passed 309 of 310 with the existing packaging fixture issue.

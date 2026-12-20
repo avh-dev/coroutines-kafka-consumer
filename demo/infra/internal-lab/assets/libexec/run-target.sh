@@ -1305,18 +1305,26 @@ snapshot_run_images() {
   fi
 }
 
+HPA_EVENT_COLLECTOR_PID=""
+stop_target_observers() {
+  if [ -n "${HPA_EVENT_COLLECTOR_PID}" ]; then
+    kill "${HPA_EVENT_COLLECTOR_PID}" 2>/dev/null || true
+    wait "${HPA_EVENT_COLLECTOR_PID}" 2>/dev/null || true
+  fi
+  if [ -n "${IMAGE_OBSERVER_PID}" ]; then
+    kill "${IMAGE_OBSERVER_PID}" 2>/dev/null || true
+    wait "${IMAGE_OBSERVER_PID}" 2>/dev/null || true
+    unlink "${IMAGE_OBSERVER_READY}" 2>/dev/null || true
+  fi
+}
+
 if [ -f "${LAB_ROOT}/config/kubeconfig" ]; then
   IMAGE_OBSERVER_READY="${RESULTS_DIR}/runs/${RUN_ID}/.image-observer-ready"
   mkdir -p "$(dirname "${IMAGE_OBSERVATIONS}")"
   python3 "${LAB_ROOT}/helpers/observe-workload-images.py" "${RUN_ID}" "${IMAGE_OBSERVATIONS}" \
     --ready "${IMAGE_OBSERVER_READY}" &
   IMAGE_OBSERVER_PID=$!
-  stop_image_observer() {
-    kill "${IMAGE_OBSERVER_PID}" 2>/dev/null || true
-    wait "${IMAGE_OBSERVER_PID}" 2>/dev/null || true
-    unlink "${IMAGE_OBSERVER_READY}" 2>/dev/null || true
-  }
-  trap stop_image_observer EXIT
+  trap stop_target_observers EXIT
   for _ in $(seq 1 60); do
     [ ! -f "${IMAGE_OBSERVER_READY}" ] || break
     kill -0 "${IMAGE_OBSERVER_PID}" 2>/dev/null || break
@@ -1426,6 +1434,10 @@ LOAD_TEST_JOB_NAME="ckc-load-test-${RUN_ID,,}"
 THREAD_STATS_SNAPSHOT_PID_PATH="${PID_DIR}/thread-stats-${RUN_ID}.pid"
 mkdir -p "${RUN_AUDIT_DIR}" "${AUDIT_LIVE_DIR}" "${RUN_LOG_DIR}"
 : > "${RUN_EVENTS_FILE}"
+python3 "${LAB_ROOT}/helpers/collect-hpa-events.py" \
+  "${RUN_DIAGNOSTICS_DIR}/hpa-events.jsonl" "${ORCHESTRATION_STARTED_AT}" &
+HPA_EVENT_COLLECTOR_PID=$!
+trap stop_target_observers EXIT
 RUN_STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
 # Materialize load-generator defaults in evidence while retaining topic-level
