@@ -1188,6 +1188,33 @@ def chaos_card_dimensions(
     return width, header_height
 
 
+def chaos_card_frame(x: float, y: float, width: float, height: float, color: str) -> str:
+    return f'<rect x="{x:.1f}" y="{y:.1f}" width="{width:.1f}" height="{height}" rx="8" fill="white" stroke="{color}" stroke-opacity="0.72"/>'
+
+
+def compact_chaos_card(action: str, title: str, x: float, y: float, width: float) -> list[str]:
+    header = LoadCardHeader(41, [title], "", False)
+    return [
+        chaos_card_frame(x, y, width, header.height, ACTION_COLORS[action]),
+        action_icon(action, x + 5, y + 4),
+        # Fix the rendered advance to the same width used by card packing.
+        # Browser font substitution must not push the title outside its frame.
+        f'<text class="card-title" x="{x + header.title_offset:.1f}" y="{y + 23:.1f}" '
+        f'textLength="{width - header.title_offset - CARD_RIGHT_PADDING:.1f}" '
+        f'lengthAdjust="spacingAndGlyphs">{esc(title)}</text>',
+    ]
+
+
+def duration_arrow(start: float, end: float, y: float, color: str) -> str:
+    width = max(0.3, min(6.0, (end - start) / 3))
+    height = max(0.5, min(4.0, width * 2 / 3))
+    return (
+        f'<line data-duration-range="line" x1="{start:.1f}" y1="{y:.1f}" x2="{end:.1f}" y2="{y:.1f}" stroke="{color}" stroke-width="1.4" stroke-opacity="0.86"/>'
+        f'<circle data-duration-start="dot" cx="{start:.1f}" cy="{y:.1f}" r="{min(2.8, width):.1f}" fill="{color}"/>'
+        f'<path data-duration-arrow="end" d="M {end-width:.1f} {y-height:.1f} L {end:.1f} {y:.1f} L {end-width:.1f} {y+height:.1f}" fill="none" stroke="{color}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>'
+    )
+
+
 def pack_load_rows(
     spans: list[tuple[int, float, float]], *, gap: float = 0,
 ) -> list[list[int]]:
@@ -1619,7 +1646,6 @@ def load_profile_svg(report: ExperimentReport) -> str:
                 )
         load_path = smoothed_line_path(points)
 
-    chaos_fills = []
     chaos_overlays = []
     duration_markers = []
     chaos_markers = []
@@ -1642,28 +1668,15 @@ def load_profile_svg(report: ExperimentReport) -> str:
         icon_y = card_y + 4
         if duration is not None:
             range_y = range_y_positions[index]
-            arrow_width = max(0.3, min(6.0, (end_x - start_x) / 3))
-            arrow_height = max(0.5, min(4.0, arrow_width * 2 / 3))
-            chaos_fills.append(
-                f'<rect data-chaos-kind="interval" data-range-background="overlay" '
-                f'data-scenario-type="{esc(scenario.get("type"))}" '
-                f'x="{start_x:.1f}" y="{top}" width="{max(2, end_x-start_x):.1f}" height="{plot_height}" '
-                f'fill="{color}" fill-opacity="0.38" clip-path="url(#load-profile-area)"/>'
-            )
             chaos_overlays.extend(
                 [
-                    f'<line data-chaos-boundary="start" x1="{start_x:.1f}" y1="{top}" x2="{start_x:.1f}" y2="{axis_y}" stroke="{color}" stroke-width="0.8" stroke-opacity="0.72" clip-path="url(#load-profile-area)"/>',
-                    f'<line data-chaos-boundary="end" x1="{end_x:.1f}" y1="{top}" x2="{end_x:.1f}" y2="{axis_y}" stroke="{color}" stroke-width="0.8" stroke-opacity="0.72" clip-path="url(#load-profile-area)"/>',
+                    f'<line data-chaos-boundary="start" data-scenario-type="{esc(scenario.get("type"))}" x1="{start_x:.1f}" y1="{top}" x2="{start_x:.1f}" y2="{axis_y}" stroke="{color}" stroke-width="0.8" stroke-opacity="0.72" stroke-dasharray="4 4" clip-path="url(#load-profile-area)"/>',
+                    f'<line data-chaos-boundary="end" data-scenario-type="{esc(scenario.get("type"))}" x1="{end_x:.1f}" y1="{top}" x2="{end_x:.1f}" y2="{axis_y}" stroke="{color}" stroke-width="0.8" stroke-opacity="0.72" stroke-dasharray="4 4" clip-path="url(#load-profile-area)"/>',
                     f'<line data-chaos-connector="interval-start" data-scenario-type="{esc(scenario.get("type"))}" x1="{start_x:.1f}" y1="{axis_y}" x2="{start_x:.1f}" y2="{card_y:.1f}" stroke="{color}" stroke-width="1.2" stroke-opacity="0.76" stroke-dasharray="4 4"/>',
                     f'<line data-chaos-connector="interval-end" data-scenario-type="{esc(scenario.get("type"))}" x1="{end_x:.1f}" y1="{axis_y}" x2="{end_x:.1f}" y2="{range_y:.1f}" stroke="{color}" stroke-width="1.2" stroke-opacity="0.76" stroke-dasharray="4 4"/>',
                 ]
             )
-            dot_radius = min(2.8, arrow_width)
-            duration_markers.extend([
-                f'<line data-duration-range="line" data-scenario-type="{esc(scenario.get("type"))}" x1="{start_x:.1f}" y1="{range_y:.1f}" x2="{end_x:.1f}" y2="{range_y:.1f}" stroke="{color}" stroke-width="1.4" stroke-opacity="0.86"/>',
-                f'<circle data-duration-start="dot" data-scenario-type="{esc(scenario.get("type"))}" cx="{start_x:.1f}" cy="{range_y:.1f}" r="{dot_radius:.1f}" fill="{color}"/>',
-                f'<path data-duration-arrow="end" data-scenario-type="{esc(scenario.get("type"))}" d="M {end_x-arrow_width:.1f} {range_y-arrow_height:.1f} L {end_x:.1f} {range_y:.1f} L {end_x-arrow_width:.1f} {range_y+arrow_height:.1f}" fill="none" stroke="{color}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
-            ])
+            duration_markers.append(duration_arrow(start_x, end_x, range_y, color).replace('<line ', f'<line data-scenario-type="{esc(scenario.get("type"))}" ').replace('<circle ', f'<circle data-scenario-type="{esc(scenario.get("type"))}" ').replace('<path ', f'<path data-scenario-type="{esc(scenario.get("type"))}" '))
         else:
             point_y = y(load_at(at))
             chaos_overlays.extend([
@@ -1679,7 +1692,7 @@ def load_profile_svg(report: ExperimentReport) -> str:
         chaos_cards.extend(
             [
                 f'<g data-chaos-card="{esc(scenario.get("type"))}"><title>{esc(title)} at {esc(header.time)}</title>',
-                f'<rect x="{card_x:.1f}" y="{card_y:.1f}" width="{card_width:.1f}" height="{card_height}" rx="8" fill="white" stroke="{color}" stroke-opacity="0.72"/>',
+                chaos_card_frame(card_x, card_y, card_width, card_height, color),
                 action_icon(action, card_x + 5, icon_y),
                 *([service_icon(header_target, card_x + 38, icon_y, 30)] if header_target else []),
                 *load_card_header_svg(header, card_x, card_y),
@@ -1689,7 +1702,6 @@ def load_profile_svg(report: ExperimentReport) -> str:
             ]
         )
 
-    body.extend(chaos_fills)
     body.extend(chaos_overlays)
     body.extend(duration_markers)
     if points:

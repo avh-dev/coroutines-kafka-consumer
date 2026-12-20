@@ -11,9 +11,9 @@ from .latency_distribution import (
 )
 from .model import ExperimentReport, TargetReport
 from .prometheus import POD_SERIES_SOURCES, application_pod_samples, report_time_series_step
-from .svg import esc, estimated_text_width, horizontal_tick_seconds, nice_step, svg_document, wrap_svg_label
+from .svg import ACTION_COLORS, ACTION_LABELS, compact_chaos_card, CARD_RIGHT_PADDING, duration_arrow, pack_load_rows, esc, estimated_text_width, horizontal_tick_seconds, nice_step, svg_document, wrap_svg_label
 from .theme import (
-    ABOVE_SLA_FILL, CHAOS_COLORS, E2E_TARGET, PROCESSED, PROCESSED_FILL, PUBLISHED, REPLICAS,
+    ABOVE_SLA_FILL, E2E_TARGET, PROCESSED, PROCESSED_FILL, PUBLISHED, REPLICAS,
     PANEL_BACKGROUND, PANEL_BORDER, PANEL_BORDER_WIDTH, PANEL_RADIUS, PLOT_BACKGROUND, PLOT_GRID,
     TEXT_PRIMARY, TEXT_SECONDARY, TOPIC_PALETTE, topic_line_color, topic_palette,
 )
@@ -171,38 +171,39 @@ def simplify_flow(
     return {key: [points[index] for index in indices] for key, points in flow.items()}
 
 
-def chaos_events(target: TargetReport) -> list[tuple[float, str, str]]:
+def chaos_intervals(target: TargetReport) -> list[tuple[float, float, str]]:
+    """Use recorded execution only; sequence children already include each repetition."""
     attempts = {}
-    markers = []
-    for event in target.events:
+    active = {}
+    intervals = []
+    duration_types = {"stubs_degradation", "network_degradation", "service_outage", "service_crash"}
+    for event in sorted(target.events, key=lambda event: event.get("at_seconds") or 0):
         at = event.get("at_seconds")
-        if event.get("source") != "chaos" or at is None or not event.get("timestamp"):
-            continue
-        if event.get("type") in {"delay", "sequence"}:
+        kind = event.get("type")
+        if event.get("source") != "chaos" or at is None or not event.get("timestamp") or kind in {"sequence", "delay"}:
             continue
         details = event.get("details") or {}
-        title = event.get("title") or event.get("type") or "Chaos action"
-        key = (title, *(details.get(field) for field in (
-            "phase", "scheduledAtSeconds", "sequence", "iteration", "step",
-        )))
+        key = (kind, details.get("target"), *(details.get(field) for field in
+               ("phase", "scheduledAtSeconds", "sequence", "iteration", "step")))
         status = event.get("status")
         if status == "started":
             attempts[key] = at
-        elif status in {"completed", "success", "failed", "interrupted"}:
-            start = attempts.pop(key, at)
-            if status in {"failed", "interrupted"}:
-                error = event.get("error")
-                markers.append((start, "Failed" if status == "failed" else "Unconfirmed",
-                                f"{title} · {error}" if error else title))
-            else:
-                phase = details.get("phase")
-                markers.append((start, "Recovered" if phase == "end" else "Applied", title))
-                if details.get("sequence") and event.get("type") in {
-                    "stubs_degradation", "network_degradation", "service_outage", "service_crash",
-                }:
-                    markers.append((at, "Recovered", title))
-    markers.extend((second, "Unconfirmed", key[0]) for key, second in attempts.items())
-    return sorted(markers)
+            continue
+        if status not in {"completed", "success", "failed", "interrupted"}:
+            continue
+        start = attempts.pop(key, None)
+        if start is None:
+            continue
+        if kind in duration_types and not details.get("sequence"):
+            identity = (kind, details.get("target"))
+            if details.get("phase") == "start":
+                active[identity] = start
+            elif details.get("phase") == "end" and identity in active:
+                intervals.append((active.pop(identity), at, kind))
+        else:
+            intervals.append((start, at, kind))
+    # Missing terminal evidence has no known duration: do not invent an end.
+    return sorted(intervals)
 
 
 def axis_scale(maximum: float, ticks: int = 3) -> tuple[float, float]:
@@ -313,12 +314,36 @@ def render_target_timeline(
     axis_label_width = estimated_text_width(f"{max(flow_scale[0], histogram_scale[0]):,.0f}", LABEL_FONT_SIZE)
     left = max(108, math.ceil(content_left + axis_label_width + SECTION_GAP))
     right = width - 104
+    from .analyze import CHAOS_ACTIONS
+
+    intervals = chaos_intervals(target)
+    observed = target.audit_timeline.get("observed_until_second")
+    extent = max(1, observed if observed is not None else max(
+        (second for series in flow.values() for second, _ in series), default=1))
+    intervals = [(max(0, start), min(extent, end), kind) for start, end, kind in intervals
+                 if end >= 0 and start <= extent]
+    spans = []
+    cards = []
+    for index, (start, end, kind) in enumerate(intervals):
+        action = CHAOS_ACTIONS.get(kind, "chaos")
+        title = {"degradation": "Stub degradation"}.get(action, ACTION_LABELS[action])
+        card_width = 41 + estimated_text_width(title, LABEL_FONT_SIZE) * 1.1 + CARD_RIGHT_PADDING
+        # As in the plan: the icon center is 19 px from the card's left edge.
+        card_x = min(right - card_width, max(content_left, left + (right-left)*start/extent - 19))
+        cards.append((card_x, card_width, title))
+        spans.append((index, card_x, card_x + card_width))
+    interval_rows = pack_load_rows([(index, start, end) for index, (start, end, _) in enumerate(intervals)])
+    card_rows = pack_load_rows(spans, gap=10)
+    arrow_offsets = {index: 3 + row * 17 for row, indices in enumerate(interval_rows) for index in indices}
+    cards_offset = max(arrow_offsets.values(), default=-17) + 17
+    card_offsets = {index: cards_offset + row * 46 for row, indices in enumerate(card_rows) for index in indices}
+    event_height = max(card_offsets.values()) + 36 + PANEL_PADDING if card_offsets else 0
     flow_panel_top = panel_inset
     flow_legend_y = flow_panel_top + HEADER_BASELINE + HEADER_TO_CONTENT
     flow_top, flow_height = flow_legend_y + 50, 232
     flow_bottom = flow_top + flow_height
     axis_footer = 64
-    flow_panel_bottom = flow_bottom + axis_footer
+    flow_panel_bottom = flow_bottom + axis_footer + event_height
     latency_panel_top = flow_panel_bottom + SECTION_GAP
     topic_height = 114
     topic_spacing = topic_height + 46
@@ -336,15 +361,7 @@ def render_target_timeline(
             *(point["second"] + 1 for data in latency_data.values() for point in data.get("points", [])),
         ])
     total = max(1, observed_end)
-    events = [event for event in chaos_events(target) if 0 <= event[0] <= observed_end]
-    event_labels = events[:8]
-    event_rows = math.ceil(len(event_labels) / 2)
-    events_top = bottom + axis_footer + 25
     latency_panel_bottom = bottom + axis_footer
-    if events:
-        latency_panel_bottom = events_top + event_rows * 24 + PANEL_PADDING
-        if len(events) > len(event_labels):
-            latency_panel_bottom += 24
 
     distribution_top = latency_panel_bottom + SECTION_GAP
     has_distribution = distribution is not None and distribution.assessed > 0
@@ -422,13 +439,6 @@ def render_target_timeline(
             'stroke-linecap="round" stroke-linejoin="round"/>'
         )
 
-    def chaos_symbol(px: float, py: float, outcome: str) -> str:
-        color = CHAOS_COLORS[outcome]
-        if outcome == "Failed":
-            return f'<path d="M{px - 4:.2f},{py - 4}l8,8m-8,0l8,-8" stroke="{color}" stroke-width="2"/>'
-        fill = color if outcome in {"Applied", "Recovered"} else "white"
-        return f'<path d="M{px:.2f},{py - 5}l5,5 -5,5 -5,-5z" fill="{fill}" stroke="{color}"/>'
-
     badge_size, badge_gap = 18, 6
     swatch_width, swatch_gap = 22, 12
 
@@ -501,6 +511,7 @@ def render_target_timeline(
         "<style>"
         f".panel-title{{font-size:{PANEL_FONT_SIZE}px;font-weight:600;fill:{TEXT_PRIMARY}}}"
         f".topic-title,.legend-title{{font-size:16px;font-weight:600;fill:{TEXT_PRIMARY}}}"
+        f'[data-chaos-card] .card-title{{font-size:{LABEL_FONT_SIZE}px;font-weight:700}}'
         f".legend-label,.axis-label{{font-size:{LABEL_FONT_SIZE}px;font-weight:400;fill:{TEXT_SECONDARY}}}"
         f".histogram-max{{font-size:{HISTOGRAM_MAX_FONT_SIZE}px;font-weight:400;fill:{PANEL_BORDER}}}"
         '.throughput-key,.panel-title[textLength]{font-family:"Noto Sans",Arial,sans-serif}'
@@ -596,17 +607,25 @@ def render_target_timeline(
         body.append(label((left + right) / 2, axis_bottom + 45, f"Elapsed time · {time_unit}", anchor="middle"))
         body.append("</g>")
 
-    def plot_markers(px: float, color: str, dash: str) -> list[str]:
-        return [line(px, top, px, top + plot_height, color, dash) for top, plot_height in plot_regions]
-
-    for second, outcome, title in events:
-        px = x(second)
-        body.extend([
-            f'<g data-event="{outcome}" data-second="{second:g}"><title>{esc(outcome)} · {esc(title)} · {second:g} s</title>',
-            *plot_markers(px, CHAOS_COLORS[outcome], "3 4"),
-            chaos_symbol(px, flow_top, outcome),
+    chaos_cards = []
+    for index, (start, end, kind) in enumerate(intervals):
+        arrow_y = flow_bottom + axis_footer + arrow_offsets[index]
+        card_y = flow_bottom + axis_footer + card_offsets[index]
+        action = CHAOS_ACTIONS.get(kind, "chaos")
+        color = ACTION_COLORS[action]
+        card_x, card_width, title = cards[index]
+        body.append(f'<g data-chaos-interval="{esc(kind)}" data-start="{start:g}" data-end="{end:g}">')
+        for second in {start, end}:
+            body.append(line(x(second), flow_top, x(second), card_y if second == start else arrow_y, color, "4 4"))
+        body.append(duration_arrow(x(start), x(end), arrow_y, color))
+        body.append("</g>")
+        chaos_cards.extend([
+            f'<g data-chaos-card="{esc(kind)}">',
+            *compact_chaos_card(action, title, card_x, card_y, card_width),
             "</g>",
         ])
+    # Paint every badge after every connector so its white frame masks all guides.
+    body.extend(chaos_cards)
     has_flow = False
     for key, color, weight in (
         ("processed", PROCESSED, PROCESSED_STROKE_WIDTH),
@@ -671,23 +690,6 @@ def render_target_timeline(
             body.append(label(left + 10, panel_top + 24, message, "legend-label"))
         body.append("</g>")
 
-    if events:
-        body.append(line(content_left, events_top - 19, width - content_left, events_top - 19, PLOT_GRID))
-        body.append(label(content_left, events_top, "Chaos · event journal", "legend-title"))
-        for index, (second, outcome, title) in enumerate(event_labels):
-            px = content_left + (width / 2 - 8) * (index % 2)
-            py = events_top + 24 + 24 * (index // 2)
-            text = f"{second:,.1f} s · {outcome} · {title}"
-            if estimated_text_width(text, LABEL_FONT_SIZE) > 486:
-                while estimated_text_width(text + "…", LABEL_FONT_SIZE) > 486:
-                    text = text[:-1]
-                text = text.rstrip() + "…"
-            body.extend((chaos_symbol(px + 5, py - 4, outcome), label(px + 17, py, text, "legend-label")))
-        if len(events) > len(event_labels):
-            body.append(label(
-                content_left, events_top + 24 + event_rows * 24,
-                f"{len(events) - len(event_labels):,} more markers shown on the timeline", "legend-label",
-            ))
     body.extend([
         panel("latency-distribution", distribution_top, distribution_bottom),
         heading(distribution_top, "Delayed messages distribution", audit_title_advance=338.32),

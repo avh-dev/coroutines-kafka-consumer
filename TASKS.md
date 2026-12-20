@@ -658,6 +658,7 @@
 | [INFRA-438](#infra-438) | Add full experiment names and redesign the experiment report header. | DONE |
 | [INFRA-439](#infra-439) | Compare Spring Kafka and CKC autoscaling under an HTTP downstream slowdown at 3,000 TPS. | DONE |
 | [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | DONE |
+| [INFRA-441](#infra-441) | Show actual chaos intervals with compact cards in experiment timelines. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8425,3 +8426,18 @@ are covered by automated tests; this smoke validates the fully drained lifecycle
 Pre-merge validation: audit, shared orchestration, AWS, report, bundle, and Bash syntax checks.
 The earlier full internal-lab suite exposed an unrelated package-latest-report fixture
 that selects existing checkout results instead of its temporary AWS fixture.
+
+<a id="infra-441"></a>
+### INFRA-441 - Simplify chaos intervals in experiment timelines
+
+_Date: 2026-12-20_
+
+Reuse planned timeline frames, icons, arrows and first-free-level packing for actual chaos execution.
+Expand recorded sequence children and repetitions; omit pauses, parent containers and the old marker legend.
+Place all arrows above compact bold labels, paint cards above dashed guides, and preserve text and panel padding.
+Remove interval fills from the planned load chart; preserve experiment evidence and metric calculations.
+The reviewed smoke report is under `.tmp/infra-441/smoke/selected/report.md`.
+
+Pre-merge checks: 20 shared report tests and 108 AWS tests pass; internal-lab passes 308 of 309 tests,
+including all 68 report tests. The known package-latest-report fixture failure selects existing local
+smoke results instead of its temporary AWS fixture, as recorded in INFRA-440.
