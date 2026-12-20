@@ -449,7 +449,7 @@ def build_deployment(result_root: Path, report_dir: Path, destination: Path, rep
     target_names = target_names_by_run(result_root)
     for run_dir in run_directories(result_root):
         target = destination / "targets" / target_names.get(run_dir.name, run_dir.name)
-        for name in ("run-metadata.json", "run-status.json"):
+        for name in ("run-metadata.json", "run-status.json", "final-delivery.json", "consumer-drain.json"):
             copy_portable(run_dir / name, target / "definition" / name, replacements)
         copy_portable_tree(run_dir / "generated", target / "kubernetes", replacements, suffixes={".yaml", ".yml"})
         copy_portable(run_dir / "logs/runner/session.log", target / "execution.log", replacements)

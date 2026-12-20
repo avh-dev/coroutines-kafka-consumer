@@ -947,5 +947,116 @@ class AuditAnalyzerFairnessTest(unittest.TestCase):
         self.assertEqual(100, fairness["record_age"]["processed"]["max_ms"])
 
 
+class FinalDeliveryTest(unittest.TestCase):
+    def tearDown(self):
+        analyzer.FINAL_DELIVERY_EVIDENCE.clear()
+
+    def evidence(self, commit=2):
+        analyzer.FINAL_DELIVERY_EVIDENCE.update({
+            "shutdown_completed": True, "shutdown_started_ms": 2000,
+            "topic_semantics": {"order.events.v1": "at_least_once", "cauldron.events.v1": "freshness_first"},
+            "drain": {"status": "TIMEOUT", "timeout_seconds": 60},
+            "committed_offsets": {"order.events.v1": {"0": commit}},
+        })
+
+    def test_loss_and_tail_coexist(self):
+        self.evidence()
+        audit = analyze([f"P|1|0|{offset}|1000|1000|k{offset}" for offset in range(4)] + ["C|1|0|0|1500|k0"])["audit"]
+        self.assertEqual(1, audit["totals"]["lost_messages"])
+        self.assertEqual(2, audit["totals"]["remaining_after_drain_timeout"])
+        self.assertEqual(3, audit["totals"]["missing_terminal"])
+
+    def test_shutdown_completion_and_replay_remove_remainder(self):
+        self.evidence()
+        totals = analyze(["P|1|0|2|1000|1000|k", "H|1|0|2|1500|k|assignment_ended", "C|1|0|2|2200|k"])["audit"]["totals"]
+        self.assertEqual(0, totals["lost_messages"])
+        self.assertEqual(0, totals["remaining_after_drain_timeout"])
+        self.assertEqual(1, totals["processed_during_shutdown"])
+
+    def test_historical_tail_is_not_declared_lost(self):
+        audit = analyze(["P|1|0|0|1000|1000|a", "C|1|0|0|1100|a", "P|1|0|1|1000|1000|b"])["audit"]
+        self.assertIsNone(audit["totals"]["lost_messages"])
+        self.assertEqual({"tails": 1, "internal_gaps": 0}, audit["topics"]["order.events.v1"]["missing_partitions"]["0"])
+
+    def test_only_timeout_classifies_uncommitted_missing(self):
+        self.evidence()
+        analyzer.FINAL_DELIVERY_EVIDENCE["drain"]["status"] = "IDLE"
+        totals = analyze(["P|1|0|2|1000|1000|a"])["audit"]["totals"]
+        self.assertIsNone(totals["remaining_after_drain_timeout"])
+
+    def test_allowed_drop_is_not_missing(self):
+        self.evidence()
+        totals = analyze(["P|3|0|2|1000|1000|a", "D|3|0|2|1200|a|stale"])["audit"]["totals"]
+        self.assertEqual(0, totals["lost_messages"])
+        self.assertEqual(1, totals["dropped"])
+
+    def test_committed_freshness_first_missing_is_not_loss_or_invented_drop(self):
+        self.evidence()
+        analyzer.FINAL_DELIVERY_EVIDENCE["committed_offsets"]["cauldron.events.v1"] = {"0": 10}
+        audit = analyze(["P|3|0|8|1000|1000|a"])["audit"]
+        self.assertEqual(0, audit["totals"]["lost_messages"])
+        self.assertEqual(0, audit["totals"]["dropped"])
+        self.assertEqual(1, audit["totals"]["unclassified_missing_terminal"])
+
+    def test_tail_boundary_uses_terminal_offset_even_when_commit_is_behind(self):
+        self.evidence(commit=8)
+        topic = analyze(["P|1|0|8|1000|1000|a", "P|1|0|9|1000|1000|b", "C|1|0|9|1500|b"])["audit"]["topics"]["order.events.v1"]
+        self.assertEqual({"tails": 0, "internal_gaps": 1}, topic["missing_partitions"]["0"])
+        self.assertEqual(0, topic["lost_messages"])
+        self.assertEqual(1, topic["remaining_after_drain_timeout"])
+
+    def test_confirmed_loss_survives_unknown_remainder(self):
+        self.evidence()
+        analyzer.FINAL_DELIVERY_EVIDENCE["drain"]["status"] = "IDLE"
+        totals = analyze(["P|1|0|1|1000|1000|a", "P|1|0|2|1000|1000|b"])["audit"]["totals"]
+        self.assertEqual(1, totals["lost_messages"])
+        self.assertTrue(totals["lost_messages_complete"])
+        self.assertIsNone(totals["remaining_after_drain_timeout"])
+
+    def test_unknown_partition_or_topic_does_not_hide_confirmed_counts(self):
+        self.evidence()
+        totals = analyze(["P|1|0|1|1000|1000|a", "P|1|0|2|1000|1000|b", "P|1|1|8|1000|1000|c", "P|2|0|3|1000|1000|d"])["audit"]["totals"]
+        self.assertEqual(1, totals["lost_messages"])
+        self.assertEqual(1, totals["remaining_after_drain_timeout"])
+        self.assertFalse(totals["lost_messages_complete"])
+        self.assertFalse(totals["remaining_after_drain_timeout_complete"])
+        self.assertEqual(2, totals["unclassified_missing_terminal"])
+
+    def test_contract_comes_from_target_metadata(self):
+        result = analyzer.topic_delivery_semantics({
+            "application": {"processing_modes": {"order": "AT_LEAST_ONCE_UNORDERED"}},
+            "run_plan": {"topics": [{"kafka_topic": "order.events.v1", "processing_mode": "FRESHNESS_FIRST_DROP_OLDEST"}]},
+        })
+        self.assertEqual({"order.events.v1": "freshness_first"}, result)
+
+
+    def test_explicit_topic_contract_precedes_processing_mode(self):
+        result = analyzer.topic_delivery_semantics({"run_plan": {"topics": [
+            {"kafka_topic": "order.events.v1", "contract": {"delivery": "at_least_once"}},
+            {"kafka_topic": "cauldron.events.v1", "processing_mode": "AT_LEAST_ONCE_UNORDERED",
+             "contract": {"delivery": "not_guaranteed", "semantics": "freshness_first"}},
+        ]}})
+        self.assertEqual({"order.events.v1": "at_least_once", "cauldron.events.v1": "freshness_first"}, result)
+
+
+    def test_cli_loads_target_contract_and_final_offsets_together(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "run-metadata.json").write_text(json.dumps({
+                "application": {"processing_modes": {"telemetry": "FRESHNESS_FIRST_DROP_OLDEST"}},
+            }))
+            (root / "final-delivery.json").write_text(json.dumps({
+                "shutdown_completed": True, "committed_offsets": {"cauldron.events.v1": {"0": 10}},
+                "drain": {"status": "TIMEOUT"},
+            }))
+            (root / "audit.log").write_text("P|3|0|8|1000|1000|a\n")
+            result = subprocess.run([sys.executable, analyzer.__file__, "--input-file", str(root / "audit.log"),
+                                     "--metadata-file", str(root / "run-metadata.json")], capture_output=True, text=True, check=True)
+            totals = yaml.safe_load(result.stdout)["audit"]["totals"]
+            self.assertEqual(0, totals["lost_messages"])
+            self.assertEqual(0, totals["dropped"])
+            self.assertEqual(1, totals["unclassified_missing_terminal"])
+
+
 if __name__ == "__main__":
     unittest.main()

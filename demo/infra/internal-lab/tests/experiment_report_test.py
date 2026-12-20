@@ -3809,7 +3809,7 @@ class ExperimentReportTest(unittest.TestCase):
         self.assertEqual(2, len(lost_rows))
         self.assertIn("<strong>cauldron.events.v1</strong> · Lost messages", lost_rows[1])
         for row in lost_rows:
-            self.assertTrue(row.endswith('<td><span class="no-issues">0</span></td><td><span class="audit-anomaly">177</span></td></tr>'))
+            self.assertTrue(row.endswith('<td><span class="no-issues">0</span></td><td><span title="Delivery evidence or processing contract unavailable for exact classification">N/A</span></td></tr>'))
         second.delivery["missing_terminal"] = 0
         second.topic_evidence["cauldron.events.v1"].update(missing_terminal=0, dropped=0)
         second.topic_evidence["order.events.v1"]["e2e_latency"]["exceeded"] = 0

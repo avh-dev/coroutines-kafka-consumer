@@ -2120,7 +2120,7 @@ if [ "${RUN_INTERRUPTED}" -eq 0 ] && [ "${WAIT_FOR_CONSUMER_DRAIN}" -eq 1 ]; the
   echo "Waiting for demo consumer lag to drain before audit collection."
   progress_step "draining" "draining consumer lag"
   DRAIN_WAIT_EXIT_CODE=0
-  python3 "${LAB_ROOT}/helpers/wait-consumer-drain.py" \
+  CONSUMER_DRAIN_REPORT="${RUN_DIR}/consumer-drain.json" python3 "${LAB_ROOT}/helpers/wait-consumer-drain.py" \
     --prometheus-url "http://127.0.0.1:30090" \
     --kafka-implementation "${LAB_KAFKA_IMPLEMENTATION}" \
     --apache-kafka-container "${APACHE_KAFKA_ADMIN_CONTAINER}" \
@@ -2134,18 +2134,22 @@ if [ "${RUN_INTERRUPTED}" -eq 0 ] && [ "${WAIT_FOR_CONSUMER_DRAIN}" -eq 1 ]; the
   fi
   if [ "${DRAIN_WAIT_EXIT_CODE}" -ne 0 ]; then
     if [ "${CONSUMER_DRAIN_REQUIRED}" = "true" ]; then
-      if [ "${AUDIT_LOG_ENABLED}" = "true" ]; then
-        echo "Consumer drain failed; finalizing audit log for failed run."
-        finalize_audit_log || true
-      fi
-      write_run_status "failed" "${DRAIN_WAIT_EXIT_CODE}"
-      exit "${DRAIN_WAIT_EXIT_CODE}"
+      echo "Consumer drain failed; preserving final shutdown and audit evidence before failing the target."
+    else
+      echo "Consumer lag did not drain within ${CONSUMER_DRAIN_TIMEOUT_SECONDS}s; continuing because consumer_drain_required=false."
     fi
-    echo "Consumer lag did not drain within ${CONSUMER_DRAIN_TIMEOUT_SECONDS}s; continuing because consumer_drain_required=false."
   fi
 elif [ "${RUN_INTERRUPTED}" -eq 1 ]; then
   finish_cancelled
 fi
+
+delivery_container="${APACHE_KAFKA_ADMIN_CONTAINER}"
+if [ "${LAB_KAFKA_IMPLEMENTATION}" = "redpanda" ]; then
+  delivery_container="ckc-perf-redpanda"
+fi
+python3 "${LAB_ROOT}/helpers/finalize-delivery.py" \
+  --groups "${CONSUMER_GROUPS}" --container "${delivery_container}" \
+  --implementation "${LAB_KAFKA_IMPLEMENTATION}" --run-dir "${RUN_DIR}"
 
 archive_analyzed_audit_log() {
   gzip -1 "${RUN_AUDIT_LOG_FILE}"
@@ -2224,6 +2228,10 @@ fi
 
 if [ "${RUN_INTERRUPTED}" -eq 1 ]; then
   finish_cancelled
+fi
+if [ "${DRAIN_WAIT_EXIT_CODE:-0}" -ne 0 ] && [ "${CONSUMER_DRAIN_REQUIRED}" = "true" ]; then
+  write_run_status "failed" "${DRAIN_WAIT_EXIT_CODE}"
+  exit "${DRAIN_WAIT_EXIT_CODE}"
 fi
 write_run_status "completed" 0
 trap - INT TERM

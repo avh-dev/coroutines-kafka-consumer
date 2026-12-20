@@ -330,7 +330,8 @@ def wait_for_consumer_drain(
 ) -> bool:
     group_regex = exact_group_regex(consumer_groups or ["ckc-demo"])
     expression = f'sum(kafka_consumergroup_lag{{consumergroup=~"{group_regex}"}})'
-    deadline = time.monotonic() + timeout_seconds
+    started = time.monotonic()
+    deadline = started + timeout_seconds
     observations: list[dict[str, Any]] = []
     tracker = ConsumerDrainTracker(stable_seconds=poll_seconds, idle_seconds=idle_seconds)
     drain_started = False
@@ -349,13 +350,16 @@ def wait_for_consumer_drain(
             "idle_seconds": round(tracker.idle_for(now), 3),
         })
         if outcome == DRAINED or (now >= deadline and lag is not None and lag <= 0):
-            report_path.write_text(json_dump({"status": "DRAINED", "query": expression, "observations": observations}) + "\n", encoding="utf-8")
+            report_path.write_text(json_dump({"status": "DRAINED", "query": expression, "timeout_seconds": timeout_seconds, "elapsed_seconds": now - started, "last_lag": lag, "observations": observations}) + "\n", encoding="utf-8")
             if drain_started:
                 emit_run_phase("consumer_drain_finished", status="DRAINED", lag=lag)
             return True
         if outcome == IDLE:
             report_path.write_text(json_dump({
                 "status": "IDLE",
+                "timeout_seconds": timeout_seconds,
+                "elapsed_seconds": now - started,
+                "last_lag": lag,
                 "query": expression,
                 "processing_query": PROCESSING_TOTAL_QUERY,
                 "idle_threshold_seconds": idle_seconds,
@@ -369,7 +373,7 @@ def wait_for_consumer_drain(
                 emit_run_phase("consumer_drain_finished", status="IDLE", lag=lag)
             return False
         if now >= deadline:
-            report_path.write_text(json_dump({"status": "TIMEOUT", "query": expression, "observations": observations}) + "\n", encoding="utf-8")
+            report_path.write_text(json_dump({"status": "TIMEOUT", "query": expression, "timeout_seconds": timeout_seconds, "elapsed_seconds": now - started, "last_lag": lag, "observations": observations}) + "\n", encoding="utf-8")
             if drain_started:
                 emit_run_phase("consumer_drain_finished", status="TIMEOUT", lag=lag)
             if required:
@@ -1457,14 +1461,30 @@ def main() -> None:
         # of replacing the useful Kubernetes reason with a controller timeout.
         wait_for_job(job_name, active_deadline_seconds + 30, run_dir)
         emit_run_phase("workload_finished")
-        wait_for_consumer_drain(
-            metrics_url,
-            run_dir / "consumer-drain.json",
-            as_int(load_test.get("consumer_drain_timeout_seconds"), 300),
-            as_bool(load_test.get("consumer_drain_required"), True),
-            as_int(load_test.get("consumer_drain_idle_seconds"), 60),
-            consumer_groups=active_consumer_groups,
-        )
+        try:
+            wait_for_consumer_drain(
+                metrics_url,
+                run_dir / "consumer-drain.json",
+                as_int(load_test.get("consumer_drain_timeout_seconds"), 300),
+                as_bool(load_test.get("consumer_drain_required"), True),
+                as_int(load_test.get("consumer_drain_idle_seconds"), 60),
+                consumer_groups=active_consumer_groups,
+            )
+        finally:
+            from experiment_orchestration.final_delivery import command, finalize
+            def describe_final_group(group):
+                pod = "ckc-final-offsets"
+                command(["kubectl", "-n", "ckc-app", "delete", "pod", pod, "--ignore-not-found=true"])
+                result = command(["kubectl", "-n", "ckc-app", "run", pod, "--restart=Never", "--attach=true",
+                    "--image=docker.io/bitnamilegacy/kafka:4.0.0-debian-12-r10", "--command", "--",
+                    "bash", "-c", 'printf "security.protocol=%s\\n" "$1" > /tmp/client.properties; exec /opt/bitnami/kafka/bin/kafka-consumer-groups.sh --command-config /tmp/client.properties "${@:2}"', "bash",
+                    as_str(lab_context.get("kafka_security_protocol"), "PLAINTEXT"), "--bootstrap-server",
+                    as_str(lab_context.get("kafka_bootstrap"), ""), "--describe", "--group", group])
+                command(["kubectl", "-n", "ckc-app", "delete", "pod", pod, "--ignore-not-found=true"])
+                return result
+            drain_path = run_dir / "consumer-drain.json"
+            finalize("ckc-app", active_consumer_groups, run_dir / "final-delivery.json", describe_final_group,
+                     json.loads(drain_path.read_text()) if drain_path.exists() else {})
         telemetry_settle_seconds = as_int(load_test.get("telemetry_settle_seconds"), 65)
         if telemetry_settle_seconds > 0:
             time.sleep(telemetry_settle_seconds)
