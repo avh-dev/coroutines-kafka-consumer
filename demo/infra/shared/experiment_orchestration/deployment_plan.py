@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -421,25 +422,18 @@ def _prometheus_duration(value: Any, field: str) -> str:
     return text
 
 
-def _combined_autoscaler(
+def _prometheus_cpu_trigger(
     name: str,
     namespace: str,
-    values: Mapping[str, Any],
+    hot_pod: Mapping[str, Any],
     resources: Mapping[str, Any],
-    metrics_url: str | None,
-) -> dict[str, Any] | None:
-    if not values.get("enabled"):
-        return None
-    hot_pod = values.get("hot_pod_cpu") or values.get("hotPodCpu") or {}
-    if not hot_pod or not hot_pod.get("enabled", True):
-        return _hpa(name, namespace, values)
-    if not metrics_url:
-        raise ValueError("hot-pod CPU autoscaling requires an autoscaling metrics URL")
+    metrics_url: str,
+) -> tuple[dict[str, Any], str | None]:
     strategy = str(_hpa_value(hot_pod, "strategy", "strategy", "hot_pod_percentage")).strip().lower()
     if strategy not in {"hot_pod_percentage", "replica_demand"}:
         raise ValueError("hot-pod CPU autoscaling strategy must be hot_pod_percentage or replica_demand")
     threshold = float(_hpa_value(hot_pod, "threshold_percentage", "thresholdPercentage", 100))
-    if threshold <= 0:
+    if not math.isfinite(threshold) or threshold <= 0:
         raise ValueError("hot-pod CPU autoscaling threshold must be positive")
     averaging_window = _prometheus_duration(
         _hpa_value(hot_pod, "averaging_window", "averagingWindow", "30s"), "averaging_window"
@@ -459,28 +453,33 @@ def _combined_autoscaler(
     if aggregation not in {"max", "average"}:
         raise ValueError("hot-pod CPU autoscaling aggregation must be max or average")
     cpu_request = _cpu_cores(((resources.get("requests") or {}).get("cpu")))
-    # Kubernetes resource names are DNS labels. Keeping the hyphen literal avoids
-    # invalid PromQL string escapes such as \"\\-\" in the generated query.
-    pod_pattern = f"{name}-.+"
-    container_cpu = (
-        "sum by (pod) (rate(container_cpu_usage_seconds_total"
-        f'{{namespace="{namespace}", container="demo", pod=~"{pod_pattern}"}}[{averaging_window}]))'
-    )
+    if cpu_request <= 0:
+        raise ValueError("Prometheus CPU autoscaling requires a positive CPU request")
+    legacy_pattern = f"{name}-.+"
+    # Deployment pods have one ReplicaSet suffix and one pod suffix.
+    pod_pattern = f"{name}-[a-z0-9]+-[a-z0-9]+"
+    match = "on (namespace, pod)"
+    diagnostics = None
     if source == "thread_stats_excluding_jit":
-        thread_stats_cpu = (
-            "sum by (pod) (rate(thread_stats_cpu_seconds_total"
-            f'{{namespace="{namespace}", pod=~"{pod_pattern}", group!="native-jit"}}[{averaging_window}]))'
+        selector = f'namespace="{namespace}", pod=~"{pod_pattern}"'
+        container_cpu = (
+            "sum by (namespace, pod) (rate(container_cpu_usage_seconds_total"
+            f'{{{selector}, container="demo"}}[{averaging_window}]))'
         )
-        if strategy == "replica_demand":
-            # A new JVM needs two Thread Stats samples before rate() is useful.
-            # Keep missing data missing: zero would invite a false scale-down.
-            cpu_signal = thread_stats_cpu.replace("sum by (pod)", "sum", 1)
-        else:
-            # Thread Stats is the primary source. A temporarily unavailable
-            # actuator scrape falls back per pod, not for the whole deployment.
-            cpu_signal = f"(({thread_stats_cpu}) or on (pod) ({container_cpu}))"
+        thread_cpu = (
+            "sum by (namespace, pod) (rate(thread_stats_cpu_seconds_total"
+            f'{{{selector}, group!="native-jit"}}[{averaging_window}]))'
+        )
+        inventory = f'(kube_pod_status_phase{{{selector}, phase="Running"}} == 1)'
+        combined_cpu = f'({thread_cpu} or {match} {container_cpu})'
+        missing = f'({inventory} unless {match} {combined_cpu})'
+        cpu_signal = f'(({combined_cpu} and {match} {inventory}) unless on () group({missing}))'
+        diagnostics = f'(({container_cpu} unless {match} {thread_cpu}) and {match} {inventory})'
     else:
-        cpu_signal = container_cpu
+        cpu_signal = (
+            "sum by (pod) (rate(container_cpu_usage_seconds_total"
+            f'{{namespace="{namespace}", container="demo", pod=~"{legacy_pattern}"}}[{averaging_window}]))'
+        )
     window_function = "avg_over_time" if aggregation == "average" else "max_over_time"
     if strategy == "replica_demand":
         target_utilization = float(_hpa_value(
@@ -493,13 +492,71 @@ def _combined_autoscaler(
         # Sum rates first, then smooth deployment CPU including its real history
         # across replica changes. rate() still runs before aggregation so each
         # underlying counter's resets are handled independently.
-        total_cpu = cpu_signal if source == "thread_stats_excluding_jit" else f"sum({cpu_signal})"
+        total_cpu = f"sum({cpu_signal})"
         query = f"{window_function}(({total_cpu})[{observation_window}:{query_step}])"
         metric_threshold = f"{requested_cpu_at_target:g}"
     else:
         normalized_signal = f"(100 * {cpu_signal} / {cpu_request:g})"
-        query = f"max({window_function}(({normalized_signal})[{observation_window}:{query_step}]))"
+        pod_cpu = f"{window_function}(({normalized_signal})[{observation_window}:{query_step}])"
+        if diagnostics is not None:
+            pod_cpu = f"({pod_cpu} and {match} {inventory})"
+        query = f"max({pod_cpu})"
         metric_threshold = f"{threshold:g}"
+    if diagnostics is not None:
+        # A window can still contain old samples when the current fleet is incomplete.
+        query = f"({query}) and on () sum({cpu_signal})"
+    return {
+        "type": "prometheus",
+        "name": "total-effective-cpu" if strategy == "replica_demand" else "hot-pod-cpu",
+        "metricType": "AverageValue" if strategy == "replica_demand" else "Value",
+        "metadata": {
+            "serverAddress": metrics_url.rstrip("/"),
+            "query": query,
+            "threshold": metric_threshold,
+            "activationThreshold": "0",
+            "ignoreNullValues": "false",
+        },
+    }, diagnostics
+
+
+def _combined_autoscaler(
+    name: str,
+    namespace: str,
+    values: Mapping[str, Any],
+    resources: Mapping[str, Any],
+    metrics_url: str | None,
+) -> dict[str, Any] | None:
+    if not values.get("enabled"):
+        return None
+    legacy = values.get("hot_pod_cpu") or values.get("hotPodCpu") or {}
+    signals = values.get("prometheus_cpu")
+    if signals is not None and not isinstance(signals, Mapping):
+        raise ValueError("HPA prometheus_cpu must be an object")
+    if signals is not None and legacy.get("enabled", bool(legacy)):
+        raise ValueError("HPA prometheus_cpu conflicts with hot_pod_cpu")
+    active = []
+    if signals is None:
+        if legacy and legacy.get("enabled", True):
+            active.append(legacy)
+    else:
+        for strategy, settings in signals.items():
+            if strategy not in {"replica_demand", "hot_pod_percentage"} or not isinstance(settings, Mapping):
+                raise ValueError(f"Invalid HPA prometheus_cpu signal: {strategy!r}")
+            if settings.get("enabled", True):
+                active.append({"source": "thread_stats_excluding_jit", **settings, "strategy": strategy})
+
+    fallback = values.get("fallback")
+    replace_cpu = active and _hpa_value(legacy, "replace_cpu_trigger", "replaceCpuTrigger", False)
+    cpu_enabled = values.get("cpu_trigger_enabled", not replace_cpu)
+    if not active:
+        if fallback is not None:
+            raise ValueError("KEDA fallback requires an enabled Prometheus CPU signal")
+        if not cpu_enabled:
+            raise ValueError("Autoscaling requires at least one enabled CPU signal")
+        return _hpa(name, namespace, values)
+    if not metrics_url:
+        raise ValueError("Prometheus CPU autoscaling requires an autoscaling metrics URL")
+    hot_pod = legacy if signals is None else values
     behavior = _default_hpa_behavior(values)
     if not uses_kubernetes_scaling_policy(values):
         scale_up = hot_pod.get("scale_up") or hot_pod.get("scaleUp") or {}
@@ -529,38 +586,51 @@ def _combined_autoscaler(
                     "periodSeconds": int(_hpa_value(scale_down, "period_seconds", "periodSeconds", 60)),
                 }],
             }
-    triggers: list[dict[str, Any]] = []
-    if not bool(_hpa_value(hot_pod, "replace_cpu_trigger", "replaceCpuTrigger", False)):
-        triggers.append({
-            "type": "cpu",
-            "metricType": "Utilization",
-            "metadata": {"value": str(int(_hpa_value(
-                values, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70
-            )))},
-        })
-    triggers.append({
-        "type": "prometheus",
-        "name": "total-effective-cpu" if strategy == "replica_demand" else "hot-pod-cpu",
-        "metricType": "AverageValue" if strategy == "replica_demand" else "Value",
-        "metadata": {
-            "serverAddress": metrics_url.rstrip("/"),
-            "query": query,
-            "threshold": metric_threshold,
-            "activationThreshold": "0",
-            "ignoreNullValues": "false",
-        },
-    })
+    triggers = []
+    annotations = {}
+    if cpu_enabled:
+        cpu = _hpa(name, namespace, values)["spec"]["metrics"][0]
+        resource = cpu.get("containerResource") or cpu["resource"]
+        metadata = {"value": str(resource["target"]["averageUtilization"])}
+        if cpu["type"] == "ContainerResource":
+            metadata["containerName"] = resource["container"]
+        triggers.append({"type": "cpu", "metricType": "Utilization", "metadata": metadata})
+    for settings in active:
+        trigger, diagnostics = _prometheus_cpu_trigger(name, namespace, settings, resources, metrics_url)
+        triggers.append(trigger)
+        if diagnostics:
+            annotations[f"ckc.dev/{trigger['name']}-container-fallback-query"] = diagnostics
+    minimum = int(_hpa_value(values, "min_replicas", "minReplicas", 1))
+    maximum = int(_hpa_value(values, "max_replicas", "maxReplicas", 1))
+    fallback_spec = {}
+    if fallback is not None:
+        if not isinstance(fallback, Mapping):
+            raise ValueError("KEDA fallback must be an object")
+        failures = _hpa_value(fallback, "failure_threshold", "failureThreshold", None)
+        replicas = fallback.get("replicas")
+        mode = fallback.get("behavior", "static")
+        if type(failures) is not int or failures < 0:
+            raise ValueError("KEDA fallback failureThreshold must be a non-negative integer")
+        if type(replicas) is not int or not max(1, minimum) <= replicas <= maximum:
+            raise ValueError("KEDA fallback replicas must be within the configured replica limits")
+        if mode not in {"static", "currentReplicas", "currentReplicasIfHigher", "currentReplicasIfLower"}:
+            raise ValueError(f"Unknown KEDA fallback behavior: {mode!r}")
+        fallback_spec = {"fallback": {"failureThreshold": failures, "replicas": replicas, "behavior": mode}}
     return {
         "apiVersion": "keda.sh/v1alpha1",
         "kind": "ScaledObject",
-        "metadata": _metadata(name, namespace, {"ckc.dev/component": "application"}),
+        "metadata": {
+            **_metadata(name, namespace, {"ckc.dev/component": "application"}),
+            **({"annotations": annotations} if annotations else {}),
+        },
         "spec": {
             "scaleTargetRef": {"name": name},
             "pollingInterval": int(_hpa_value(hot_pod, "polling_interval_seconds", "pollingIntervalSeconds", 15)),
-            "minReplicaCount": int(_hpa_value(values, "min_replicas", "minReplicas", 1)),
-            "maxReplicaCount": int(_hpa_value(values, "max_replicas", "maxReplicas", 1)),
+            "minReplicaCount": minimum,
+            "maxReplicaCount": maximum,
             "advanced": {"horizontalPodAutoscalerConfig": {"behavior": behavior}},
             "triggers": triggers,
+            **fallback_spec,
         },
     }
 

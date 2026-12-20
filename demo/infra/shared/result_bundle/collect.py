@@ -35,6 +35,13 @@ TARGET_RESOURCE_METRICS = {
     "kube_pod_container_resource_requests",
     "kube_pod_container_resource_limits",
     "kube_pod_status_ready",
+    "kube_pod_status_phase",
+    "ckc_scaledobject_condition",
+    "kube_horizontalpodautoscaler_status_target_metric",
+    "kube_horizontalpodautoscaler_spec_target_metric",
+    "kube_horizontalpodautoscaler_status_desired_replicas",
+    "kube_deployment_status_replicas",
+    "thread_stats_cpu_seconds_total",
     "kube_pod_container_status_restarts_total",
     "up",
 }

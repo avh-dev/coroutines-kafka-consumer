@@ -659,6 +659,7 @@
 | [INFRA-439](#infra-439) | Compare Spring Kafka and CKC autoscaling under an HTTP downstream slowdown at 3,000 TPS. | DONE |
 | [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | DONE |
 | [INFRA-441](#infra-441) | Show actual chaos intervals with compact cards in experiment timelines. | DONE |
+| [INFRA-442](#infra-442) | Combine independent KEDA CPU signals and handle missing metrics. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8441,3 +8442,37 @@ The reviewed smoke report is under `.tmp/infra-441/smoke/selected/report.md`.
 Pre-merge checks: 20 shared report tests and 108 AWS tests pass; internal-lab passes 308 of 309 tests,
 including all 68 report tests. The known package-latest-report fixture failure selects existing local
 smoke results instead of its temporary AWS fixture, as recorded in INFRA-440.
+
+<a id="infra-442"></a>
+### INFRA-442 - Make KEDA CPU signals resilient
+
+_Date: 2026-12-20_
+
+Combine total and hottest-pod CPU signals with optional Kubernetes CPU.
+Use per-pod container CPU when Thread Stats is missing, and configure KEDA fallback.
+
+Starting values under `application.hpa` for the combined comparison:
+
+```yaml
+enabled: true
+min_replicas: 1
+max_replicas: 12
+cpu_trigger_enabled: false
+target_cpu_utilization_percentage: 75
+prometheus_cpu:
+  replica_demand:
+    target_utilization_percentage: 75
+  hot_pod_percentage:
+    threshold_percentage: 100
+fallback:
+  failureThreshold: 3
+  replicas: 6
+  behavior: currentReplicasIfHigher
+```
+
+Each Prometheus signal accepts `enabled`, `averaging_window`, `observation_window`,
+`query_step`, and `aggregation`. Defaults are 30s, 2m, 15s, and `max`. The built-in CPU
+threshold applies when `cpu_trigger_enabled` is true. The report exposes per-trigger
+container CPU substitution queries. Use saved HPA target/current metrics and the
+`SuccessfulRescale` events to attribute replica changes, and
+`ckc_scaledobject_condition{condition="Fallback"}` to identify KEDA fallback.

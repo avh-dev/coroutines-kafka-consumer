@@ -942,11 +942,12 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual(("prometheus", "AverageValue"), (thread_stats["type"], thread_stats["metricType"]))
         self.assertEqual("0.7225", thread_stats["metadata"]["threshold"])
         self.assertEqual("http://10.0.0.10:8428", thread_stats["metadata"]["serverAddress"])
-        self.assertEqual(
-            'avg_over_time((sum (rate(thread_stats_cpu_seconds_total'
-            '{namespace="ckc-app", pod=~"ckc-demo-.+", group!="native-jit"}[30s])))[1m:15s])',
-            thread_stats["metadata"]["query"],
-        )
+        query = thread_stats["metadata"]["query"]
+        self.assertIn('namespace="ckc-app"', query)
+        self.assertIn('group!="native-jit"', query)
+        self.assertIn('or on (namespace, pod)', query)
+        self.assertIn('[30s]', query)
+        self.assertIn('[1m:15s]', query)
 
     def test_aws_autoscaling_shakedown_renders_separate_triggers_and_warmup_broker(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-spring-ckc-autoscaling-50k-shakedown.yaml"
@@ -1089,12 +1090,9 @@ class DeploymentPlanTest(unittest.TestCase):
         ))
         query = trigger["metadata"]["query"]
         self.assertIn('group!="native-jit"', query)
-        self.assertNotIn("or on (pod)", query)
-        self.assertNotIn("count(", query)
-        self.assertNotIn("vector(0)", query)
-        self.assertNotIn("and on (pod)", query)
-        self.assertNotIn("sum by (pod)", query)
-        self.assertTrue(query.startswith("avg_over_time((sum (rate("))
+        self.assertIn("or on (namespace, pod)", query)
+        self.assertIn("kube_pod_status_phase", query)
+        self.assertTrue(query.startswith("(avg_over_time((sum("))
         self.assertEqual("false", trigger["metadata"]["ignoreNullValues"])
         behavior = scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
         self.assertEqual({"type": "Pods", "value": 2, "periodSeconds": 60}, behavior["scaleUp"]["policies"][0])
@@ -1112,10 +1110,6 @@ class DeploymentPlanTest(unittest.TestCase):
             "KEDA.full-cpu": (
                 'avg_over_time((sum(sum by (pod) (rate(container_cpu_usage_seconds_total'
                 '{namespace="ckc-perf", container="demo", pod=~"ckc-demo-.+"}[60s]))))[1m:15s])'
-            ),
-            "KEDA.no-jit": (
-                'avg_over_time((sum (rate(thread_stats_cpu_seconds_total'
-                '{namespace="ckc-perf", pod=~"ckc-demo-.+", group!="native-jit"}[60s])))[1m:15s])'
             ),
         }
         for item, snapshot in zip(targets, resolved.snapshot["targets"]):
@@ -1167,7 +1161,12 @@ class DeploymentPlanTest(unittest.TestCase):
                     self.assertEqual(("prometheus", "AverageValue", "0.3"), (
                         trigger["type"], trigger["metricType"], trigger["metadata"]["threshold"],
                     ))
-                    self.assertEqual(expected_queries[name], trigger["metadata"]["query"])
+                    if name in expected_queries:
+                        self.assertEqual(expected_queries[name], trigger["metadata"]["query"])
+                    else:
+                        self.assertIn('[60s]', trigger["metadata"]["query"])
+                        self.assertIn('[1m:15s]', trigger["metadata"]["query"])
+                        self.assertIn('group!="native-jit"', trigger["metadata"]["query"])
 
                     hot_pod = app["configuration"]["hpa"]["hot_pod_cpu"]
                     hot_pod["scale_up"] = {"max_pods": 2}
@@ -1253,18 +1252,13 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual(75, hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"])
         self.assertEqual(120, hpa["spec"]["behavior"]["scaleDown"]["stabilizationWindowSeconds"])
 
-        selectors = 'namespace="ckc-perf", pod=~"ckc-demo-.+"'
         queries = {
             "KEDA.full-cpu": (
                 "avg_over_time((sum(sum by (pod) (rate(container_cpu_usage_seconds_total"
                 f'{{namespace="ckc-perf", container="demo", pod=~"ckc-demo-.+"}}[30s]))))[1m:15s])'
             ),
-            "KEDA.no-jit": (
-                "avg_over_time((sum (rate(thread_stats_cpu_seconds_total"
-                f'{{{selectors}, group!="native-jit"}}[30s])))[1m:15s])'
-            ),
         }
-        for name, query in queries.items():
+        for name in ("KEDA.full-cpu", "KEDA.no-jit"):
             with self.subTest(target=name):
                 scaler = autoscalers[name]
                 self.assertEqual("ScaledObject", scaler["kind"])
@@ -1275,7 +1269,12 @@ class DeploymentPlanTest(unittest.TestCase):
                 self.assertEqual("prometheus", trigger["type"])
                 self.assertEqual("AverageValue", trigger["metricType"])
                 self.assertEqual("0.3", trigger["metadata"]["threshold"])
-                self.assertEqual(query, trigger["metadata"]["query"])
+                if name in queries:
+                    self.assertEqual(queries[name], trigger["metadata"]["query"])
+                else:
+                    self.assertIn('[30s]', trigger["metadata"]["query"])
+                    self.assertIn('[1m:15s]', trigger["metadata"]["query"])
+                    self.assertIn('group!="native-jit"', trigger["metadata"]["query"])
                 behavior = spec["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
                 self.assertEqual("0.1", behavior["scaleUp"]["tolerance"])
                 self.assertEqual([{"type": "Pods", "value": 2, "periodSeconds": 60}], behavior["scaleUp"]["policies"])

@@ -571,6 +571,9 @@ def render_autoscaling_details(autoscaler: Autoscaler, *, metrics_server: bool) 
             lines.extend(["", f"{fence}promql", query.rstrip("\n"), fence, ""])
         else:
             lines.append("<p>Query unavailable</p>")
+        if fallback_query := trigger.get("container_fallback_query"):
+            lines.append("<p>Pods using container CPU because Thread Stats is missing</p>")
+            lines.extend(["", "```promql", fallback_query, "```", ""])
     for trigger in kafka_triggers:
         threshold = trigger.get("threshold")
         activation = trigger.get("activation_threshold")

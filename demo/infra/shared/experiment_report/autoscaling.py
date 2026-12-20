@@ -50,6 +50,7 @@ class Autoscaler:
 CPU_METRIC_JOBS = {
     "container_cpu_usage_seconds_total": ("kubernetes-cadvisor", "kubernetes_cadvisor"),
     "thread_stats_cpu_seconds_total": ("ckc-demo", "ckc_demo"),
+    "kube_pod_status_phase": ("ckc-warmup-kafka-state", "ckc-workload-state"),
 }
 PROMQL_STRING = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)""")
 PROMQL_DURATION = r"(?:[0-9]+(?:ms|[smhdwy]))+"
@@ -159,6 +160,7 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
             }
         else:
             triggers = spec.get("triggers") or []
+            annotations = (document.get("metadata") or {}).get("annotations") or {}
             prometheus = []
             kafka = []
             cpu = None
@@ -197,6 +199,9 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
                     "activation_threshold": metadata.get("activationThreshold"),
                     "ignore_null_values": metadata.get("ignoreNullValues"),
                     "query": query,
+                    "container_fallback_query": annotations.get(
+                        f"ckc.dev/{trigger.get('name')}-container-fallback-query"
+                    ),
                     "settings": promql_settings(query, scrape_config or {}) if query else {},
                 })
             result[deployment] = {
@@ -205,6 +210,7 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
                 "min_replicas": spec.get("minReplicaCount"),
                 "max_replicas": spec.get("maxReplicaCount"),
                 "polling_interval": spec.get("pollingInterval"),
+                "fallback": spec.get("fallback"),
                 "built_in_cpu": cpu is not None,
                 "cpu_trigger": cpu,
                 "prometheus_triggers": prometheus,
@@ -263,7 +269,12 @@ def describe_autoscaler(
     # Deployment planning uses Kafka lag for per-topic workloads and Prometheus for a shared deployment.
     cpu = cpu if not name and evidence.get("kind") != "HPA" else {}
     lag = lag if name and evidence.get("kind") != "HPA" else {}
-    kind = evidence.get("kind") or ("KEDA" if cpu or lag else "HPA")
+    signals = {
+        strategy: settings
+        for strategy, settings in (hpa.get("prometheus_cpu") or {}).items()
+        if settings.get("enabled", True)
+    } if not name and evidence.get("kind") != "HPA" else {}
+    kind = evidence.get("kind") or ("KEDA" if cpu or signals or lag else "HPA")
     settings: dict[str, str] = {}
 
     def add(label: str, setting: Any, suffix: str = "") -> None:
@@ -292,7 +303,29 @@ def describe_autoscaler(
     prometheus_metric = None
     scale_down_window = value(hpa, "scale_down_stabilization_window_seconds", "scaleDownStabilizationWindowSeconds")
 
-    if cpu:
+    if signals:
+        if not hpa.get("cpu_trigger_enabled", True):
+            resource_metric = None
+            targets.clear()
+        labels = ["Kubernetes CPU"] if resource_metric else []
+        for strategy, config in signals.items():
+            total = strategy == "replica_demand"
+            label = "Total CPU" if total else "Hottest-pod CPU"
+            if config.get("source", "thread_stats_excluding_jit") == "thread_stats_excluding_jit":
+                label += " excluding JIT"
+            labels.append(label)
+            threshold = value(config, "target_utilization_percentage", "targetUtilizationPercentage", 75) if total else (
+                value(config, "threshold_percentage", "thresholdPercentage", 100)
+            )
+            targets[label] = f"{threshold}% of request"
+            if not evidence:
+                add(f"{label} rate window", value(config, "averaging_window", "averagingWindow", "30s"))
+                window = value(config, "observation_window", "observationWindow", "2m")
+                add(f"{label} observation window", f"{window} ({config.get('aggregation', 'max')})")
+                add(f"{label} query step", value(config, "query_step", "queryStep", "15s"))
+        signal = " + ".join(labels)
+        add("KEDA polling interval", value(hpa, "polling_interval_seconds", "pollingIntervalSeconds", 15), "s")
+    elif cpu:
         replace = value(cpu, "replace_cpu_trigger", "replaceCpuTrigger", False)
         replica_demand = cpu.get("strategy") == "replica_demand"
         thread_stats = cpu.get("source") == "thread_stats_excluding_jit"
@@ -364,18 +397,18 @@ def describe_autoscaler(
             stabilization = default_window if snake == "scale_up" or scale_down_window is None else scale_down_window
             if kind == "KEDA" and not kubernetes_default:
                 policy = value(cpu or hpa, snake, camel) or {}
-                if cpu:
+                if cpu or signals:
                     defaults = (2, 60, 0) if snake == "scale_up" else (1, 60, stabilization)
                 else:
                     down_window = 600 if scale_down_window is None else scale_down_window
                     defaults = (2, 60, 30) if snake == "scale_up" else (1, 300, down_window)
-                if not cpu or snake == "scale_up" or policy:
+                if not (cpu or signals) or snake == "scale_up" or policy:
                     pods_limit = value(policy, "max_pods", "maxPods", defaults[0])
                     period = value(policy, "period_seconds", "periodSeconds", defaults[1])
                     unit = "pod" if pods_limit == 1 else "pods"
                     policy_label = f"{pods_limit} {unit} / {period}s"
                 stabilization = value(policy, "stabilization_window_seconds", "stabilizationWindowSeconds", defaults[2])
-                if cpu and snake == "scale_up":
+                if (cpu or signals) and snake == "scale_up":
                     tolerance = policy.get("tolerance", 0)
         add(f"{label} policy", policy_label)
         add(f"{label} stabilization", stabilization, "s")
@@ -397,10 +430,12 @@ def describe_autoscaler(
             targets["Target CPU"] = f"{utilization}% of request"
     prometheus_triggers = evidence.get("prometheus_triggers") or []
     has_resource_cpu = any(metric.get("resource") == "cpu" for metric in resource_metrics)
-    if cpu_signal := prometheus_cpu_signal(prometheus_triggers):
+    if not signals and (cpu_signal := prometheus_cpu_signal(prometheus_triggers)):
         autoscaler.signal = f"Kubernetes CPU + {cpu_signal}" if has_resource_cpu else cpu_signal
     for trigger in prometheus_triggers:
         threshold = trigger.get("threshold")
+        if signals:
+            continue
         if trigger.get("name") == "total-effective-cpu" and cpu_request_cores:
             if (cores := cpu_cores(str(threshold))) is not None:
                 label = "Prometheus target CPU" if has_resource_cpu else "Target CPU"
@@ -411,6 +446,12 @@ def describe_autoscaler(
     if len(kafka_triggers) == 1 and (threshold := kafka_triggers[0].get("threshold")) is not None:
         targets["Target lag"] = f"{threshold} messages"
     add("KEDA polling interval", evidence.get("polling_interval"), "s")
+    fallback = evidence.get("fallback") if evidence else hpa.get("fallback")
+    if fallback:
+        add("KEDA fallback failure threshold", value(fallback, "failure_threshold", "failureThreshold"))
+        add("KEDA fallback replicas", fallback.get("replicas"))
+        add("KEDA fallback behavior", fallback.get("behavior", "static"))
+        add("KEDA fallback condition metric", 'ckc_scaledobject_condition{condition="Fallback"}')
     return autoscaler
 
 
