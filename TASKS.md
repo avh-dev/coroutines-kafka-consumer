@@ -661,7 +661,7 @@
 | [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | DONE |
 | [INFRA-441](#infra-441) | Show actual chaos intervals with compact cards in experiment timelines. | DONE |
 | [INFRA-442](#infra-442) | Combine independent KEDA CPU signals and handle missing metrics. | DONE |
-| [INFRA-443](#infra-443) | Calibrate Spring Kafka at 4,000 TPS and compare autoscaling under HTTP slowdown at 3,000 TPS. | IN_PROGRESS |
+| [INFRA-443](#infra-443) | Compare four autoscaling strategies under HTTP slowdown at 3,000 TPS after Spring Kafka calibration. | IN_PROGRESS |
 | [INFRA-444](#infra-444) | Combine per-topic Thread Stats CPU signals with Kafka lag in KEDA and reports. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
@@ -8515,16 +8515,22 @@ temporary Kubernetes event on optilab. Shared and AWS suites passed (199 and
 
 _Date: 2026-12-20_
 
-Register the Spring Kafka calibration and the three-target Spring Kafka and CKC comparison.
+Register the Spring Kafka calibration and the initial three-target Spring Kafka and CKC comparison.
 In the first 18-minute calibration, CPU drove all three deployments to their replica limits before the slowdown.
 In the 40-minute calibration with 600-second scale-down stabilization, Kafka lag triggered scale-out for order and batch.
 Add a 35-minute CPU-only calibration starting with one pod per topic at 400m CPU and 80% target utilization.
 The first CPU-only run reached all replica limits during ramp-up and sustained 4,000 TPS through the slowdown.
 Increase order and batch HTTP delays, use 8 and 6 pollers per pod, and allow five replicas each.
 Use 160 and 120 partitions so each poller gets five partitions at four replicas and four at five replicas.
-The second CPU-only calibration reached 5/5/3 replicas before the slowdown. Compare all three targets at 3,000 TPS with a one-second E2E target.
-Use Spring HPA at 80% CPU, Spring KEDA at 150% CPU with order/batch/telemetry lag thresholds of 1,600/1,500/1,800, and CKC with JIT-filtered CPU signals and fallback.
-Increase flavour, registry and ETA delays from 18/6/4 ms to 86/41/7 ms for minutes 25–35 of each 40-minute run.
+The second CPU-only calibration reached 5/5/3 replicas before the slowdown. Use its 3,000 TPS ramp samples at 615–735 s (run 20261221T082531Z) to size the comparison.
+At 1,241/1,158/601 records per second, processing averaged 9.13/7.56/10.47 ms and HTTP call rates per record were 0.270/0.423/1.000.
+Increasing flavour/registry/ETA from 18/6/4 ms to 86/41/7 ms implies about 34.1/25.9/8.1 busy pollers, up from 11.3/8.7/6.3.
+The measured CPU excluding JIT was 2.25 cores. At 320m per pod, seven to eight combined pods with 4/3/2 pollers should have baseline headroom and risk backlog during the slowdown.
+Compare with 80/60/27 pollers per combined pod, 8/6/6 per dedicated lag-scaled pod (40/30/18 at maximum), and CKC with one dispatcher thread.
+Use BATCH for Spring order and batch. Target 300 records per replica for each lifecycle topic and retain 1,800 for telemetry with five-second auto-commit.
+All four targets use Thread Stats at 80% total and 100% hottest pod with 400m requested CPU. Measure against a one-second E2E target throughout the run, slow HTTP during minutes 25–35 and cool down for five minutes.
+Validate peak poller capacity at the shared HPA maximum while keeping initial replicas and partition sizing unchanged.
+All six ScaledObjects passed Kubernetes server dry-run. The four-target load experiment is pending.
 
 <a id="demo-120"></a>
 ### DEMO-120 - Configure Spring Kafka lifecycle acknowledgements

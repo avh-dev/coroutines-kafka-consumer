@@ -666,23 +666,23 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]] |
             if value is not None and knob not in knobs and knob != "partitions":
                 raise ValueError(f"Profile {args.profile!r} does not allow manual {topic_name} {knob} overrides for {mode}")
 
-        capacity_replicas = int(getattr(args, "topic_capacity_replicas", {}).get(topic_name, replica_count))
+        sizing_replicas = int(getattr(args, "topic_capacity_replicas", {}).get(topic_name, replica_count))
         if "partitions" in knobs:
-            partitions = round_up_to_multiple(max(MIN_PARTITIONS, required), capacity_replicas)
+            partitions = round_up_to_multiple(max(MIN_PARTITIONS, required), sizing_replicas)
         else:
-            partitions = round_up_to_multiple(max(MIN_PARTITIONS, capacity_replicas), capacity_replicas)
+            partitions = round_up_to_multiple(max(MIN_PARTITIONS, sizing_replicas), sizing_replicas)
         if "workers" in knobs:
-            worker_concurrency = max(1, math.ceil(required / capacity_replicas))
+            worker_concurrency = max(1, math.ceil(required / sizing_replicas))
         else:
             worker_concurrency = 1
         if "pollers" in knobs:
-            poll_loop_concurrency = max(1, math.ceil(partitions / capacity_replicas))
+            poll_loop_concurrency = max(1, math.ceil(partitions / sizing_replicas))
         else:
             poll_loop_concurrency = 1
 
         manual_fields: dict[str, int] = {}
         if overrides["pollers"] is not None and overrides["partitions"] is None and "partitions" in knobs:
-            partitions = overrides["pollers"] * capacity_replicas
+            partitions = overrides["pollers"] * sizing_replicas
             poll_loop_concurrency = overrides["pollers"]
             manual_fields["pollers"] = overrides["pollers"]
             manual_fields["partitions"] = partitions
@@ -690,7 +690,7 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]] |
             partitions = overrides["partitions"]
             manual_fields["partitions"] = partitions
             if "pollers" in knobs and overrides["pollers"] is None:
-                poll_loop_concurrency = max(1, math.ceil(partitions / capacity_replicas))
+                poll_loop_concurrency = max(1, math.ceil(partitions / sizing_replicas))
         if overrides["workers"] is not None:
             worker_concurrency = overrides["workers"]
             manual_fields["workers"] = worker_concurrency
@@ -698,12 +698,17 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]] |
             poll_loop_concurrency = overrides["pollers"]
             manual_fields["pollers"] = poll_loop_concurrency
         if "pollers" in knobs and overrides["partitions"] is not None and overrides["pollers"] is not None:
-            minimum_partitions = overrides["pollers"] * capacity_replicas
+            minimum_partitions = overrides["pollers"] * sizing_replicas
             if partitions < minimum_partitions:
                 raise ValueError(
                     f"{topic_name} partitions must be at least pollers * replicas for {args.profile}: "
-                    f"{partitions} < {overrides['pollers']} * {capacity_replicas}"
+                    f"{partitions} < {overrides['pollers']} * {sizing_replicas}"
                 )
+        # Keep initial sizing unchanged. A shared HPA can add pollers during the
+        # ramp, but active consumers at peak are still bounded by partitions.
+        capacity_replicas = sizing_replicas
+        if args.hpa_enabled == "true" and args.hpa_max_replicas is not None:
+            capacity_replicas = int(args.hpa_max_replicas)
         if planning_headroom_percent > 0 and "partitions" in knobs and "pollers" in knobs:
             aggregate_pollers = poll_loop_concurrency * capacity_replicas
             available_parallelism = min(partitions, aggregate_pollers)

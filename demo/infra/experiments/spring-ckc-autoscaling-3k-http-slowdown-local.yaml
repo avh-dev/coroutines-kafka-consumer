@@ -2,10 +2,10 @@ schema_version: 2
 name: spring-ckc-autoscaling-3k-http-slowdown-local
 full-name: Spring Kafka and CKC autoscaling under HTTP slowdown at 3,000 TPS
 description: >-
-  Compare Spring Kafka with an 80% CPU target, Spring Kafka with Kafka lag and a 150% CPU target,
-  and CKC with JIT-filtered CPU signals. Ramp to 3,000 TPS in 15 minutes and hold for 20 minutes.
-  Increase HTTP delays from minute 25 to minute 35, then restore them during a five-minute cool-down.
-  Measure lag, replica counts and the share of messages exceeding one second end to end.
+  Compare two Spring Kafka poller counts, independent Spring Kafka deployments with Kafka lag scaling,
+  and CKC. Every target scales on total and hottest-pod CPU excluding JIT. Ramp to 3,000 TPS in 15 minutes,
+  hold for 20 minutes and cool down for five minutes. Slow HTTP calls from minute 25 to minute 35.
+  Measure lag, resource use and the share of messages exceeding one second end to end.
 workload:
   stubs:
     error_rate_percent: 0
@@ -70,127 +70,17 @@ workload:
     batch: {kafka_topic: batch.events.v1, traffic_percent: 40, max_e2e_latency_ms: 1000}
     telemetry: {kafka_topic: cauldron.events.v1, traffic_percent: 20, max_e2e_latency_ms: 1000}
 targets:
-- name: Spring.HPA.cpu
-  annotation_label: Spring Kafka · per-topic CPU 80% · local
+- name: Spring.CPU.reserve
+  annotation_label: Spring Kafka · CPU excluding JIT · 80/60/27 pollers
   implementation: spring-kafka
-  application:
-    deployment_mode: per_topic
-    placement: worker
-    resources:
-      requests: {cpu: 400m, memory: 512Mi}
-      limits: {memory: 1280Mi}
-    java_options: -Xms256m -Xmx768m -Xss256k -XX:+UseSerialGC
-    workloads:
-      order:
-        replicas: 1
-        group_id: ckc-demo-order
-        hpa:
-          enabled: true
-          min_replicas: 1
-          max_replicas: 5
-          target_cpu_utilization_percentage: 80
-          scaling_policy: kubernetes_default
-          scale_down_stabilization_window_seconds: 600
-      batch:
-        replicas: 1
-        group_id: ckc-demo-batch
-        hpa:
-          enabled: true
-          min_replicas: 1
-          max_replicas: 5
-          target_cpu_utilization_percentage: 80
-          scaling_policy: kubernetes_default
-          scale_down_stabilization_window_seconds: 600
-      telemetry:
-        replicas: 1
-        group_id: ckc-demo-telemetry
-        hpa:
-          enabled: true
-          min_replicas: 1
-          max_replicas: 3
-          target_cpu_utilization_percentage: 80
-          scaling_policy: kubernetes_default
-          scale_down_stabilization_window_seconds: 600
-  runtime: &spring_runtime
-    env:
-      DEMO_CONSUMER_PROCESSING_ENABLED: true
-      AUDIT_LOG_ENABLED: true
-      METRICS_IMPLEMENTATION: MICROMETER
-      KAFKA_CLIENT_METRICS_ENABLED: false
-      SPRING_KAFKA_LISTENER_METRICS_ENABLED: false
-      JDK_HTTP_CLIENT_EXECUTOR: DEFAULT
-      MODEL_SYNC_HTTP_CLIENT: JDK
-      KAFKA_CONSUMER_FETCH_MIN_BYTES: 8192
-      KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 200
-      KAFKA_CONSUMER_MAX_POLL_RECORDS: 500
-      KAFKA_CONSUMER_FETCH_MAX_BYTES: 52428800
-      KAFKA_CONSUMER_MAX_PARTITION_FETCH_BYTES: 1048576
-      TELEMETRY_KAFKA_CONSUMER_FETCH_MIN_BYTES: 8192
-      TELEMETRY_KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 200
-    # Baseline planning inputs. Both deployment limits and partition skew matter.
-    planning_latency: {order_ms: 9.19, batch_ms: 7.67, telemetry_ms: 10.77}
-    planning_headroom_percent: 50
-    parallelism: [partitions, pollers]
-    topics:
-      order: {partitions: 160, pollers: 8, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
-      batch: {partitions: 120, pollers: 6, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
-      telemetry: {partitions: 54, pollers: 6, processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED}
-- name: Spring.KEDA.lag
-  annotation_label: Spring Kafka · per-topic Kafka lag and CPU 150% · local
-  implementation: spring-kafka
-  application:
-    deployment_mode: per_topic
-    placement: worker
-    resources:
-      requests: {cpu: 400m, memory: 512Mi}
-      limits: {memory: 1280Mi}
-    java_options: -Xms256m -Xmx768m -Xss256k -XX:+UseSerialGC
-    workloads:
-      order:
-        replicas: 1
-        group_id: ckc-demo-order
-        hpa:
-          enabled: true
-          min_replicas: 1
-          max_replicas: 5
-          target_cpu_utilization_percentage: 150
-          scaling_policy: kubernetes_default
-          scale_down_stabilization_window_seconds: 600
-          kafka_lag: {enabled: true, lag_threshold: 1600}
-      batch:
-        replicas: 1
-        group_id: ckc-demo-batch
-        hpa:
-          enabled: true
-          min_replicas: 1
-          max_replicas: 5
-          target_cpu_utilization_percentage: 150
-          scaling_policy: kubernetes_default
-          scale_down_stabilization_window_seconds: 600
-          kafka_lag: {enabled: true, lag_threshold: 1500}
-      telemetry:
-        replicas: 1
-        group_id: ckc-demo-telemetry
-        hpa:
-          enabled: true
-          min_replicas: 1
-          max_replicas: 3
-          target_cpu_utilization_percentage: 150
-          scaling_policy: kubernetes_default
-          scale_down_stabilization_window_seconds: 600
-          kafka_lag: {enabled: true, lag_threshold: 1800}
-  runtime: *spring_runtime
-- name: CKC.KEDA.no-jit
-  annotation_label: CKC · KEDA CPU excluding JIT · local
-  implementation: ckc
-  application:
+  application: &combined_app
     placement: worker
     replicas: 1
-    resources:
+    resources: &consumer_resources
       requests: {cpu: 400m, memory: 512Mi}
       limits: {memory: 1280Mi}
-    java_options: -Xms256m -Xmx768m -Xss256k -XX:+UseSerialGC
-    hpa:
+    java_options: &consumer_java -Xms256m -Xmx768m -Xss256k -XX:+UseSerialGC
+    hpa: &cpu_scaling
       enabled: true
       min_replicas: 1
       max_replicas: 12
@@ -215,6 +105,87 @@ targets:
         failureThreshold: 3
         replicas: 6
         behavior: currentReplicasIfHigher
+  runtime: &spring_runtime
+    env:
+      SPRING_KAFKA_LIFECYCLE_ACK_MODE: BATCH
+      KAFKA_CONSUMER_COMMIT_INTERVAL_MS: 5000  # Kafka auto-commit for telemetry.
+      DEMO_CONSUMER_PROCESSING_ENABLED: true
+      AUDIT_LOG_ENABLED: true
+      METRICS_IMPLEMENTATION: MICROMETER
+      KAFKA_CLIENT_METRICS_ENABLED: false
+      SPRING_KAFKA_LISTENER_METRICS_ENABLED: false
+      JDK_HTTP_CLIENT_EXECUTOR: DEFAULT
+      MODEL_SYNC_HTTP_CLIENT: JDK
+      KAFKA_CONSUMER_FETCH_MIN_BYTES: 8192
+      KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 200
+      KAFKA_CONSUMER_MAX_POLL_RECORDS: 500
+      KAFKA_CONSUMER_FETCH_MAX_BYTES: 52428800
+      KAFKA_CONSUMER_MAX_PARTITION_FETCH_BYTES: 1048576
+      TELEMETRY_KAFKA_CONSUMER_FETCH_MIN_BYTES: 8192
+      TELEMETRY_KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 200
+    # Baseline planning inputs. Both deployment limits and partition skew matter.
+    planning_latency: {order_ms: 9.13, batch_ms: 7.56, telemetry_ms: 10.47}
+    planning_headroom_percent: 50
+    parallelism: [partitions, pollers]
+    # Half of the partition count on every pod.
+    topics:
+      order: {partitions: 160, pollers: 80, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
+      batch: {partitions: 120, pollers: 60, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
+      telemetry: {partitions: 54, pollers: 27, processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED}
+- name: Spring.CPU.economy
+  annotation_label: Spring Kafka · CPU excluding JIT · 4/3/2 pollers
+  implementation: spring-kafka
+  application: *combined_app
+  runtime:
+    <<: *spring_runtime
+    # At eight pods, 32/24/16 pollers cover the estimated 11/9/6 baseline.
+    # The slowdown needs about 34/26/8 busy pollers before allowing for skew.
+    topics:
+      order: {partitions: 160, pollers: 4, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
+      batch: {partitions: 120, pollers: 3, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
+      telemetry: {partitions: 54, pollers: 2, processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED}
+- name: Spring.KEDA.lag
+  annotation_label: Spring Kafka · per-topic CPU excluding JIT and Kafka lag
+  implementation: spring-kafka
+  application:
+    deployment_mode: per_topic
+    placement: worker
+    resources: *consumer_resources
+    java_options: *consumer_java
+    workloads:
+      order:
+        replicas: 1
+        group_id: ckc-demo-order
+        hpa: &topic_scaling
+          <<: *cpu_scaling
+          max_replicas: 5
+          scale_down_stabilization_window_seconds: 600
+          # Two fallback replicas per topic give six across the three deployments.
+          fallback: {failureThreshold: 3, replicas: 2, behavior: currentReplicasIfHigher}
+          kafka_lag: {enabled: true, lag_threshold: 300}
+      batch:
+        replicas: 1
+        group_id: ckc-demo-batch
+        hpa: *topic_scaling
+      telemetry:
+        replicas: 1
+        group_id: ckc-demo-telemetry
+        hpa:
+          <<: *topic_scaling
+          max_replicas: 3
+          # Telemetry still uses five-second Kafka auto-commit.
+          kafka_lag: {enabled: true, lag_threshold: 1800}
+  runtime:
+    <<: *spring_runtime
+    # Dedicated pods reach 40/30/18 pollers across the three deployments.
+    topics:
+      order: {partitions: 160, pollers: 8, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
+      batch: {partitions: 120, pollers: 6, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
+      telemetry: {partitions: 54, pollers: 6, processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED}
+- name: CKC.KEDA.no-jit
+  annotation_label: CKC · CPU excluding JIT · one dispatcher thread
+  implementation: ckc
+  application: *combined_app
   runtime:
     env:
       DEMO_CONSUMER_PROCESSING_ENABLED: true
