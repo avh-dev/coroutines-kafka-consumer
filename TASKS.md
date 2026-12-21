@@ -8515,6 +8515,7 @@ _Date: 2026-12-20_
 
 Register the Spring Kafka calibration and the three-target Spring Kafka and CKC comparison.
 In the first 18-minute calibration, CPU drove all three deployments to their replica limits before the slowdown.
-Repeat calibration with the comparison's 40-minute load profile and a 600-second scale-down stabilization window.
-Review Spring Kafka replicas and lag during slowdown and recovery before running the comparison.
+In the 40-minute calibration with 600-second scale-down stabilization, Kafka lag triggered scale-out for order and batch.
+Add a 35-minute CPU-only calibration starting with one pod per topic at 400m CPU and 80% target utilization.
+Check the ramp, lag during the five-minute slowdown, and the one-second E2E target before running the comparison.
 Use the combined CPU signals and KEDA fallback for the CKC comparison target.
