@@ -89,6 +89,7 @@ targets:
       scaling_policy: kubernetes_default
       polling_interval_seconds: 15
       prometheus_cpu:
+        startup_grace_period: 90s
         replica_demand:
           target_utilization_percentage: 80
           averaging_window: 60s

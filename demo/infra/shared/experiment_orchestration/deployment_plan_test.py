@@ -1128,9 +1128,10 @@ class DeploymentPlanTest(unittest.TestCase):
         ))
         query = trigger["metadata"]["query"]
         self.assertIn('group!="native-jit"', query)
-        self.assertIn("or on (namespace, pod)", query)
+        self.assertNotIn("container_cpu_usage_seconds_total", query)
+        self.assertIn("container_start_time_seconds", query)
         self.assertIn("kube_pod_status_phase", query)
-        self.assertTrue(query.startswith("(avg_over_time((sum("))
+        self.assertIn("avg_over_time((sum(", query)
         self.assertEqual("false", trigger["metadata"]["ignoreNullValues"])
         behavior = scaler["spec"]["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
         self.assertEqual({"type": "Pods", "value": 2, "periodSeconds": 60}, behavior["scaleUp"]["policies"][0])

@@ -35,7 +35,10 @@ class WarmupTransportLifecycleTest(unittest.TestCase):
         self.assertIsNotNone(allowed("kube_horizontalpodautoscaler_spec_target_metric;"))
         self.assertIsNotNone(allowed("kube_horizontalpodautoscaler_status_target_metric;"))
         self.assertIsNone(allowed("kube_pod_status_ready;ckc-demo-stubs-abc-123"))
-        self.assertIsNone(allowed("kube_pod_created;ckc-demo-abc-123"))
+        self.assertIsNotNone(allowed("kube_pod_created;ckc-demo-abc-123"))
+        self.assertIsNotNone(allowed("kube_deployment_created;"))
+        self.assertIsNotNone(allowed("kube_deployment_spec_replicas;"))
+        self.assertIsNotNone(allowed("kube_deployment_status_replicas_ready;"))
 
     def test_both_preparation_paths_write_target_specific_stub_evidence(self) -> None:
         script = RUN_TARGET.read_text(encoding="utf-8")
@@ -54,7 +57,7 @@ class WarmupTransportLifecycleTest(unittest.TestCase):
         stubs_apply = script.index('kubectl apply -f "${PROJECT_MANIFEST}" -l ckc.dev/component=stubs')
         stubs_prepare = script.index('"${LAB_ROOT}/libexec/configure-stubs.sh" "${STUB_SETTINGS_JSON}"')
         fallback = script.index("applications will start and use cold fallback")
-        application_apply = script.index('kubectl apply -f "${PROJECT_MANIFEST}" -l ckc.dev/component=application')
+        application_apply = script.index('/experiment_orchestration/apply_workload.py')
 
         self.assertLess(broker_apply, ready)
         self.assertLess(ready, stubs_apply)

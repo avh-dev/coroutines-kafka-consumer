@@ -50,7 +50,11 @@ class Autoscaler:
 CPU_METRIC_JOBS = {
     "container_cpu_usage_seconds_total": ("kubernetes-cadvisor", "kubernetes_cadvisor"),
     "thread_stats_cpu_seconds_total": ("ckc-demo", "ckc_demo"),
-    "kube_pod_status_phase": ("ckc-warmup-kafka-state", "ckc-workload-state"),
+    "container_start_time_seconds": ("kubernetes-cadvisor", "kubernetes_cadvisor"),
+    **dict.fromkeys((
+        "kube_pod_status_phase", "kube_pod_created", "kube_deployment_created",
+        "kube_deployment_spec_replicas", "kube_deployment_status_replicas_ready",
+    ), ("ckc-warmup-kafka-state", "ckc-workload-state")),
 }
 PROMQL_STRING = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)""")
 PROMQL_DURATION = r"(?:[0-9]+(?:ms|[smhdwy]))+"
@@ -213,6 +217,7 @@ def read_autoscaling_evidence(manifest: Path, scrape_config: dict[str, Any] | No
                 "min_replicas": spec.get("minReplicaCount"),
                 "max_replicas": spec.get("maxReplicaCount"),
                 "polling_interval": spec.get("pollingInterval"),
+                "cpu_startup_grace_period": annotations.get("ckc.dev/cpu-startup-grace-period"),
                 "fallback": spec.get("fallback"),
                 "hpa_name": hpa_config.get("name") or f"keda-hpa-{object_metadata.get('name', deployment)}",
                 "built_in_cpu": cpu is not None,
@@ -280,7 +285,7 @@ def describe_autoscaler(
     signals = {
         strategy: settings
         for strategy, settings in (hpa.get("prometheus_cpu") or {}).items()
-        if settings.get("enabled", True)
+        if isinstance(settings, dict) and settings.get("enabled", True)
     } if use_prometheus else {}
     kind = evidence.get("kind") or ("KEDA" if cpu or signals or lag else "HPA")
     settings: dict[str, str] = {}
@@ -455,6 +460,10 @@ def describe_autoscaler(
     kafka_triggers = evidence.get("kafka_triggers") or []
     if len(kafka_triggers) == 1 and (threshold := kafka_triggers[0].get("threshold")) is not None:
         targets["Target lag"] = f"{threshold} messages"
+    startup_grace = evidence.get("cpu_startup_grace_period") if evidence else None
+    if not evidence and signals:
+        startup_grace = (hpa.get("prometheus_cpu") or {}).get("startup_grace_period")
+    add("CPU startup grace period", startup_grace)
     add("KEDA polling interval", evidence.get("polling_interval"), "s")
     fallback = evidence.get("fallback") if evidence else hpa.get("fallback")
     if fallback:

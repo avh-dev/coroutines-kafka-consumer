@@ -663,6 +663,7 @@
 | [INFRA-442](#infra-442) | Combine independent KEDA CPU signals and handle missing metrics. | DONE |
 | [INFRA-443](#infra-443) | Compare four autoscaling strategies under HTTP slowdown at 3,000 TPS after Spring Kafka calibration. | IN_PROGRESS |
 | [INFRA-444](#infra-444) | Combine per-topic Thread Stats CPU signals with Kafka lag in KEDA and reports. | DONE |
+| [INFRA-445](#infra-445) | Exclude pod startup from KEDA Thread Stats CPU signals. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8548,3 +8549,17 @@ _Date: 2026-12-21_
 Use each topic deployment's CPU request and pod selector for both Thread Stats triggers.
 Keep lag, fallback and optional Metrics Server CPU in the same ScaledObject and report their settings.
 Preserve existing per-topic scaling defaults for experiments without Prometheus CPU signals.
+
+<a id="infra-445"></a>
+### INFRA-445 - Exclude pod startup from KEDA CPU scaling
+
+_Date: 2026-12-21_
+
+Exclude warming containers from both Thread Stats CPU signals and keep the current replica count as the scale-down floor during warmup.
+Preserve KEDA fallback for missing metrics after warmup and keep Kafka lag and Metrics Server CPU independent.
+Use a 90-second grace period in the four-target comparison and add a CKC-only calibration at 3,000 TPS.
+
+Wait for the new Deployment's first state scrape before registering CPU ScaledObjects. Continue with KEDA fallback enabled if the state scrape times out.
+Validate both CPU queries with promtool and VictoriaMetrics v1.102.1 and validate the calibration and comparison ScaledObjects with server dry-run.
+Replay CKC metrics from experiment `20261221T120056Z`. The two startup peaks of 327.12% and 191.74% both become the neutral 100% signal. The replay uses historical deployment status and pod readiness to reconstruct replica inputs.
+On an isolated optilab workload, KEDA holds one replica during cold startup and scales to two fallback replicas after sustained Thread Stats loss or loss of the Prometheus endpoint.

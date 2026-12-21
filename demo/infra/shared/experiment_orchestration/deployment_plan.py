@@ -422,13 +422,55 @@ def _prometheus_duration(value: Any, field: str) -> str:
     return text
 
 
+DEFAULT_CPU_STARTUP_GRACE = "90s"
+
+
+def _thread_stats_cpu_queries(
+    name: str, namespace: str, averaging_window: str, startup_grace: str,
+) -> tuple[str, str, str, str, str]:
+    selector = f'namespace="{namespace}", pod=~"{name}-[a-z0-9]+-[a-z0-9]+"'
+    deployment = f'namespace="{namespace}", deployment="{name}"'
+    match = "on (namespace, pod)"
+    pod_phases = f'kube_pod_status_phase{{{selector}, phase=~"Pending|Running"}}'
+    deployment_created = f'max(kube_deployment_created{{{deployment}}})'
+    created = f'max by (namespace, pod) (kube_pod_created{{{selector}}})'
+    old_pods = f'({created} < on () group_left {deployment_created})'
+    inventory = f'(group by (namespace, pod) ({pod_phases} == 1) unless {match} {old_pods})'
+    running = f'(kube_pod_status_phase{{{selector}, phase="Running"}} == 1)'
+    started = f'max by (namespace, pod) (container_start_time_seconds{{{selector}, container="demo"}})'
+    # Pod creation bounds the wait for cAdvisor's first sample. A container
+    # restart in the same pod takes its age from the new cAdvisor start time.
+    age = f'(time() - ({started} or {match} {created}))'
+    warming = f'({inventory} and {match} ({age} < {startup_grace}))'
+    counters = f'thread_stats_cpu_seconds_total{{{selector}, group!="native-jit"}}'
+    rates = f'sum by (namespace, pod) (rate({counters}[{averaging_window}]))'
+    cpu = (
+        f'({rates} and {match} {counters} and {match} {running}'
+        f' and {match} {inventory} and {match} (time() - {started} >= {startup_grace}))'
+    )
+    missing = f'group({inventory} unless {match} {warming} unless {match} {cpu})'
+    desired_metric = f'kube_deployment_spec_replicas{{{deployment}}}'
+    # Both environments scrape workload state every 15 seconds. Bound the
+    # lifetime of cached state during an exporter or remote-write outage.
+    replicas = f'max({desired_metric} and (time() - timestamp({desired_metric}) < 45))'
+    ready = f'max(kube_deployment_status_replicas_ready{{{deployment}}})'
+    bootstrap = (
+        f'(group(time() - {deployment_created} < {startup_grace})'
+        f' unless on () group({inventory}))'
+    )
+    creating = f'({replicas} > (count({inventory}) or vector(0)))'
+    hold = f'(group({warming}) or {bootstrap} or ({creating} and on () group({inventory})))'
+    return cpu, missing, replicas, ready, hold
+
+
 def _prometheus_cpu_trigger(
     name: str,
     namespace: str,
     hot_pod: Mapping[str, Any],
     resources: Mapping[str, Any],
     metrics_url: str,
-) -> tuple[dict[str, Any], str | None]:
+    startup_grace: str,
+) -> dict[str, Any]:
     strategy = str(_hpa_value(hot_pod, "strategy", "strategy", "hot_pod_percentage")).strip().lower()
     if strategy not in {"hot_pod_percentage", "replica_demand"}:
         raise ValueError("hot-pod CPU autoscaling strategy must be hot_pod_percentage or replica_demand")
@@ -455,30 +497,15 @@ def _prometheus_cpu_trigger(
     cpu_request = _cpu_cores(((resources.get("requests") or {}).get("cpu")))
     if cpu_request <= 0:
         raise ValueError("Prometheus CPU autoscaling requires a positive CPU request")
-    legacy_pattern = f"{name}-.+"
-    # Deployment pods have one ReplicaSet suffix and one pod suffix.
-    pod_pattern = f"{name}-[a-z0-9]+-[a-z0-9]+"
-    match = "on (namespace, pod)"
-    diagnostics = None
-    if source == "thread_stats_excluding_jit":
-        selector = f'namespace="{namespace}", pod=~"{pod_pattern}"'
-        container_cpu = (
-            "sum by (namespace, pod) (rate(container_cpu_usage_seconds_total"
-            f'{{{selector}, container="demo"}}[{averaging_window}]))'
+    thread_stats = source == "thread_stats_excluding_jit"
+    if thread_stats:
+        cpu_signal, missing, replicas, ready, hold = _thread_stats_cpu_queries(
+            name, namespace, averaging_window, startup_grace,
         )
-        thread_cpu = (
-            "sum by (namespace, pod) (rate(thread_stats_cpu_seconds_total"
-            f'{{{selector}, group!="native-jit"}}[{averaging_window}]))'
-        )
-        inventory = f'(kube_pod_status_phase{{{selector}, phase="Running"}} == 1)'
-        combined_cpu = f'({thread_cpu} or {match} {container_cpu})'
-        missing = f'({inventory} unless {match} {combined_cpu})'
-        cpu_signal = f'(({combined_cpu} and {match} {inventory}) unless on () group({missing}))'
-        diagnostics = f'(({container_cpu} unless {match} {thread_cpu}) and {match} {inventory})'
     else:
         cpu_signal = (
             "sum by (pod) (rate(container_cpu_usage_seconds_total"
-            f'{{namespace="{namespace}", container="demo", pod=~"{legacy_pattern}"}}[{averaging_window}]))'
+            f'{{namespace="{namespace}", container="demo", pod=~"{name}-.+"}}[{averaging_window}]))'
         )
     window_function = "avg_over_time" if aggregation == "average" else "max_over_time"
     if strategy == "replica_demand":
@@ -494,17 +521,36 @@ def _prometheus_cpu_trigger(
         # underlying counter's resets are handled independently.
         total_cpu = f"sum({cpu_signal})"
         query = f"{window_function}(({total_cpu})[{observation_window}:{query_step}])"
+        if thread_stats:
+            # At the grace boundary the current instant can precede the first
+            # eligible sample on the observation window's subquery grid.
+            # Require currently eligible CPU even when the window has history.
+            query = f"(({query} or {total_cpu}) and on () group({cpu_signal}))"
         metric_threshold = f"{requested_cpu_at_target:g}"
     else:
         normalized_signal = f"(100 * {cpu_signal} / {cpu_request:g})"
         pod_cpu = f"{window_function}(({normalized_signal})[{observation_window}:{query_step}])"
-        if diagnostics is not None:
-            pod_cpu = f"({pod_cpu} and {match} {inventory})"
+        if thread_stats:
+            pod_cpu = (
+                f"(({pod_cpu} or on (namespace, pod) {normalized_signal})"
+                f" and on (namespace, pod) {cpu_signal})"
+            )
         query = f"max({pod_cpu})"
         metric_threshold = f"{threshold:g}"
-    if diagnostics is not None:
-        # A window can still contain old samples when the current fleet is incomplete.
-        query = f"({query}) and on () sum({cpu_signal})"
+    if thread_stats:
+        if strategy == "replica_demand":
+            neutral = f"({replicas} * {metric_threshold})"
+            scale_up_floor = neutral
+        else:
+            neutral = f"vector({metric_threshold})"
+            # For Value metrics HPA multiplies the ratio by the ready pod count
+            # outside its tolerance. Suppress any result that would scale down.
+            scale_up_floor = f"({metric_threshold} * clamp_min({replicas} / ({ready} > 0), 1))"
+        floor = f"(({scale_up_floor} and on () {hold}) or (vector(-Inf) unless on () {hold}))"
+        query = (
+            f"(({query} >= on () {floor}) or ({neutral} and on () {hold}))"
+            f" and on () {replicas} unless on () {missing}"
+        )
     return {
         "type": "prometheus",
         "name": "total-effective-cpu" if strategy == "replica_demand" else "hot-pod-cpu",
@@ -516,7 +562,7 @@ def _prometheus_cpu_trigger(
             "activationThreshold": "0",
             "ignoreNullValues": "false",
         },
-    }, diagnostics
+    }
 
 
 def _cpu_autoscaler(
@@ -535,12 +581,18 @@ def _cpu_autoscaler(
     if signals is not None and legacy.get("enabled", bool(legacy)):
         raise ValueError("HPA prometheus_cpu conflicts with hot_pod_cpu")
     active = []
+    startup_grace = DEFAULT_CPU_STARTUP_GRACE
     if signals is None:
         if legacy and legacy.get("enabled", True):
             active.append(legacy)
     else:
         strategies = ("replica_demand", "hot_pod_percentage")
+        startup_grace = _prometheus_duration(
+            signals.get("startup_grace_period", startup_grace), "startup_grace_period",
+        )
         for strategy, settings in signals.items():
+            if strategy == "startup_grace_period":
+                continue
             if strategy not in strategies or not isinstance(settings, Mapping):
                 raise ValueError(f"Invalid HPA prometheus_cpu signal: {strategy!r}")
         for strategy in strategies:
@@ -599,10 +651,9 @@ def _cpu_autoscaler(
             metadata["containerName"] = resource["container"]
         triggers.append({"type": "cpu", "metricType": "Utilization", "metadata": metadata})
     for settings in active:
-        trigger, diagnostics = _prometheus_cpu_trigger(name, namespace, settings, resources, metrics_url)
-        triggers.append(trigger)
-        if diagnostics:
-            annotations[f"ckc.dev/{trigger['name']}-container-fallback-query"] = diagnostics
+        triggers.append(_prometheus_cpu_trigger(name, namespace, settings, resources, metrics_url, startup_grace))
+        if str(settings.get("source", "")).strip().lower() == "thread_stats_excluding_jit":
+            annotations["ckc.dev/cpu-startup-grace-period"] = startup_grace
     minimum = int(_hpa_value(values, "min_replicas", "minReplicas", 1))
     maximum = int(_hpa_value(values, "max_replicas", "maxReplicas", 1))
     fallback_spec = {}
@@ -623,7 +674,10 @@ def _cpu_autoscaler(
         "apiVersion": "keda.sh/v1alpha1",
         "kind": "ScaledObject",
         "metadata": {
-            **_metadata(name, namespace, {"ckc.dev/component": "application"}),
+            **_metadata(name, namespace, {
+                "ckc.dev/component": "application",
+                **({"ckc.dev/thread-stats-autoscaling": "true"} if annotations else {}),
+            }),
             **({"annotations": annotations} if annotations else {}),
         },
         "spec": {

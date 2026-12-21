@@ -442,7 +442,8 @@ if [[ -n "${WARMUP_KAFKA_READY_PID}" ]]; then
   WARMUP_KAFKA_READY_PID=""
 fi
 
-kubectl apply -f "${PROJECT_MANIFEST}" -l ckc.dev/component=application
+python3 "${LAB_ROOT}/helpers/experiment_orchestration/apply_workload.py" "${PROJECT_MANIFEST}" \
+  --selector ckc.dev/component=application --metrics-url http://127.0.0.1:30090
 
 mapfile -t APPLICATION_DEPLOYMENTS < <(
   kubectl -n ckc-perf get deployment -l ckc.dev/component=application -o name | sort
