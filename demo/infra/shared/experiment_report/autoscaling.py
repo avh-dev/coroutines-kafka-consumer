@@ -258,7 +258,8 @@ def autoscalers(target: TargetReport) -> list[Autoscaler]:
         deployment = f"ckc-demo-{name}" if name else "ckc-demo"
         evidence = target.autoscaling_evidence.get(deployment) or {}
         if evidence or hpa.get("enabled"):
-            requests = ((workload or {}).get("resources") or {}).get("requests") or {}
+            resources = (workload or {}).get("resources") or configuration.get("resources") or {}
+            requests = resources.get("requests") or {}
             result.append(describe_autoscaler(name, hpa, cpu_cores(requests.get("cpu")), evidence))
     return result
 
@@ -270,14 +271,17 @@ def describe_autoscaler(
     lag = value(hpa, "kafka_lag", "kafkaLag") or {}
     cpu = cpu if cpu.get("enabled", True) else {}
     lag = lag if lag.get("enabled", True) else {}
-    # Deployment planning uses Kafka lag for per-topic workloads and Prometheus for a shared deployment.
-    cpu = cpu if not name and evidence.get("kind") != "HPA" else {}
+    # Older per-topic manifests could ignore Prometheus settings. Trust saved triggers.
+    use_prometheus = evidence.get("kind") != "HPA" and (
+        not name or not evidence or bool(evidence.get("prometheus_triggers"))
+    )
+    cpu = cpu if use_prometheus else {}
     lag = lag if name and evidence.get("kind") != "HPA" else {}
     signals = {
         strategy: settings
         for strategy, settings in (hpa.get("prometheus_cpu") or {}).items()
         if settings.get("enabled", True)
-    } if not name and evidence.get("kind") != "HPA" else {}
+    } if use_prometheus else {}
     kind = evidence.get("kind") or ("KEDA" if cpu or signals or lag else "HPA")
     settings: dict[str, str] = {}
 
@@ -364,8 +368,8 @@ def describe_autoscaler(
         add("KEDA polling interval", value(cpu, "polling_interval_seconds", "pollingIntervalSeconds", 15), "s")
         add("Activation threshold", 0)
         add("Ignore missing metric values", "No")
-    elif lag:
-        signal = "Kubernetes CPU + Kafka lag"
+    if lag:
+        signal += " + Kafka lag"
         threshold = value(lag, "lag_threshold", "lagThreshold", 1000)
         targets["Target lag"] = f"{threshold} messages"
         add("Trigger", "Kafka (consumer-lag, AverageValue)")
@@ -436,6 +440,8 @@ def describe_autoscaler(
     has_resource_cpu = any(metric.get("resource") == "cpu" for metric in resource_metrics)
     if not signals and (cpu_signal := prometheus_cpu_signal(prometheus_triggers)):
         autoscaler.signal = f"Kubernetes CPU + {cpu_signal}" if has_resource_cpu else cpu_signal
+        if lag:
+            autoscaler.signal += " + Kafka lag"
     for trigger in prometheus_triggers:
         threshold = trigger.get("threshold")
         if signals:

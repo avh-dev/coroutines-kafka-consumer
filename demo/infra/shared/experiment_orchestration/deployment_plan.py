@@ -519,7 +519,7 @@ def _prometheus_cpu_trigger(
     }, diagnostics
 
 
-def _combined_autoscaler(
+def _cpu_autoscaler(
     name: str,
     namespace: str,
     values: Mapping[str, Any],
@@ -638,7 +638,7 @@ def _combined_autoscaler(
     }
 
 
-def _scaled_object(
+def _topic_autoscaler(
     name: str,
     namespace: str,
     values: Mapping[str, Any],
@@ -647,12 +647,15 @@ def _scaled_object(
     group: str,
     kafka_bootstrap: str,
     kafka_tls: bool,
+    resources: Mapping[str, Any],
+    metrics_url: str | None,
 ) -> dict[str, Any] | None:
-    if not values.get("enabled"):
+    autoscaler = _cpu_autoscaler(name, namespace, values, resources, metrics_url)
+    if autoscaler is None:
         return None
     kafka_lag = values.get("kafka_lag") or values.get("kafkaLag") or {}
     if not kafka_lag or not kafka_lag.get("enabled", True):
-        return _hpa(name, namespace, values)
+        return autoscaler
     if not kafka_bootstrap:
         raise ValueError("KEDA Kafka lag autoscaling requires Kafka bootstrap servers")
     lag_threshold = int(_hpa_value(kafka_lag, "lag_threshold", "lagThreshold", 1000))
@@ -668,6 +671,27 @@ def _scaled_object(
     ))
     if offset_reset_policy not in {"earliest", "latest"}:
         raise ValueError("KEDA Kafka offsetResetPolicy must be earliest or latest")
+    lag_trigger = {
+        "type": "kafka",
+        "name": "consumer-lag",
+        "metricType": "AverageValue",
+        "metadata": {
+            "bootstrapServers": kafka_bootstrap,
+            "consumerGroup": group,
+            "topic": topic,
+            "lagThreshold": str(lag_threshold),
+            "activationLagThreshold": str(activation_lag_threshold),
+            "offsetResetPolicy": offset_reset_policy,
+            "allowIdleConsumers": "false",
+            "fullMetadata": "false",
+            **({"tls": "enable"} if kafka_tls else {}),
+        },
+    }
+    if autoscaler["kind"] == "ScaledObject":
+        autoscaler["spec"]["triggers"].append(lag_trigger)
+        return autoscaler
+
+    # Preserve the original scaling policies for Kafka lag with built-in CPU.
     if uses_kubernetes_scaling_policy(values):
         behavior = _default_hpa_behavior(values)
     else:
@@ -715,22 +739,7 @@ def _scaled_object(
                         values, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70
                     )))},
                 },
-                {
-                    "type": "kafka",
-                    "name": "consumer-lag",
-                    "metricType": "AverageValue",
-                    "metadata": {
-                        "bootstrapServers": kafka_bootstrap,
-                        "consumerGroup": group,
-                        "topic": topic,
-                        "lagThreshold": str(lag_threshold),
-                        "activationLagThreshold": str(activation_lag_threshold),
-                        "offsetResetPolicy": offset_reset_policy,
-                        "allowIdleConsumers": "false",
-                        "fullMetadata": "false",
-                        **({"tls": "enable"} if kafka_tls else {}),
-                    },
-                },
+                lag_trigger,
             ],
         },
     }
@@ -1159,7 +1168,7 @@ def render_project_manifests(plan: Mapping[str, Any], bindings: DeploymentBindin
         ])
         hpa_values = copy.deepcopy(configuration.get("hpa") or {})
         hpa_values.update(values.get("hpa") or {})
-        application_hpa = _combined_autoscaler(
+        application_hpa = _cpu_autoscaler(
             "ckc-demo",
             bindings.application_namespace,
             hpa_values,
@@ -1211,10 +1220,12 @@ def render_project_manifests(plan: Mapping[str, Any], bindings: DeploymentBindin
             topic = topics.get(workload_name)
             if not topic:
                 raise ValueError(f"Deployment plan does not contain the Kafka topic for {workload_name}")
-            autoscaler = _scaled_object(
+            autoscaler = _topic_autoscaler(
                 deployment_name, bindings.application_namespace, workload.get("hpa") or {},
                 topic=topic,
                 group=group_id,
+                resources=workload.get("resources") or resources,
+                metrics_url=bindings.autoscaling_metrics_url,
                 kafka_bootstrap=bindings.kafka_bootstrap,
                 kafka_tls=bindings.kafka_security_protocol.strip().upper() in {"SSL", "SASL_SSL"},
             )

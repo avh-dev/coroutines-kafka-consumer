@@ -662,6 +662,7 @@
 | [INFRA-441](#infra-441) | Show actual chaos intervals with compact cards in experiment timelines. | DONE |
 | [INFRA-442](#infra-442) | Combine independent KEDA CPU signals and handle missing metrics. | DONE |
 | [INFRA-443](#infra-443) | Calibrate Spring Kafka at 4,000 TPS and compare autoscaling under HTTP slowdown at 3,000 TPS. | IN_PROGRESS |
+| [INFRA-444](#infra-444) | Combine per-topic Thread Stats CPU signals with Kafka lag in KEDA and reports. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8532,3 +8533,12 @@ _Date: 2026-12-21_
 
 Use Spring Kafka's default BATCH acknowledgement for order and batch in the spring-kafka profile.
 Keep TIME selectable for reproducing earlier measurements. Preserve telemetry auto-commit.
+
+<a id="infra-444"></a>
+### INFRA-444 - Combine per-topic CPU and Kafka lag triggers
+
+_Date: 2026-12-21_
+
+Use each topic deployment's CPU request and pod selector for both Thread Stats triggers.
+Keep lag, fallback and optional Metrics Server CPU in the same ScaledObject and report their settings.
+Preserve existing per-topic scaling defaults for experiments without Prometheus CPU signals.

@@ -1649,6 +1649,61 @@ class DeploymentPlanTest(unittest.TestCase):
         )["metadata"]["name"]
         self.assertNotEqual(name, other_name)
 
+    def test_per_topic_thread_stats_and_lag_use_the_workload_cpu_request_and_selector(self) -> None:
+        from experiment_report.autoscaling import describe_autoscaler, read_autoscaling_evidence
+
+        _, plan, _ = self.materialize("internal-lab")
+        hpa = {
+            "enabled": True, "min_replicas": 1, "max_replicas": 5,
+            "cpu_trigger_enabled": False, "scaling_policy": "kubernetes_default",
+            "prometheus_cpu": {
+                "replica_demand": {"target_utilization_percentage": 80},
+                "hot_pod_percentage": {"threshold_percentage": 100},
+            },
+            "kafka_lag": {"lag_threshold": 350},
+            "fallback": {"failureThreshold": 3, "replicas": 3, "behavior": "currentReplicasIfHigher"},
+        }
+        plan["application"]["generated_values"]["resources"]["requests"]["cpu"] = "400m"
+        workloads = {name: {"hpa": hpa} for name in ("order", "batch", "telemetry")}
+        workloads["batch"]["resources"] = {"requests": {"cpu": "500m"}}
+        workloads["telemetry"]["hpa"] = {**hpa, "cpu_trigger_enabled": True}
+        plan["application"]["configuration"] = {
+            "deployment_mode": "per_topic", "workloads": workloads, "resources": {"requests": {"cpu": "400m"}},
+        }
+        manifests = render_project_manifests(plan, DeploymentBindings(
+            "test", "demo", "stubs", "load", "kafka:9094", "redis", "audit",
+            kafka_security_protocol="SSL", autoscaling_metrics_url="http://prometheus:9090",
+        ))
+        path = Path(self.temp.name) / "manifest.yaml"
+        path.write_text(yaml.safe_dump_all(manifests), encoding="utf-8")
+        evidence = read_autoscaling_evidence(path)
+        scalers = [m for m in manifests if m["kind"] == "ScaledObject"]
+        self.assertEqual(3, len(scalers))
+        for scaler in scalers:
+            deployment = scaler["metadata"]["name"]
+            topic = deployment.removeprefix("ckc-demo-")
+            spec = scaler["spec"]
+            self.assertEqual(hpa["fallback"], spec["fallback"])
+            triggers = spec["triggers"]
+            if topic == "telemetry":
+                self.assertEqual("cpu", triggers[0]["type"])
+                triggers = triggers[1:]
+            total, hot, lag = triggers
+            self.assertEqual("0.4" if topic == "batch" else "0.32", total["metadata"]["threshold"])
+            self.assertEqual("100", hot["metadata"]["threshold"])
+            for trigger in (total, hot):
+                self.assertIn(f'pod=~"{deployment}-[a-z0-9]+-[a-z0-9]+"', trigger["metadata"]["query"])
+            self.assertEqual("kafka", lag["type"])
+            self.assertEqual("enable", lag["metadata"]["tls"])
+            self.assertEqual(deployment, lag["metadata"]["consumerGroup"])
+            for source in ({}, evidence[deployment]):
+                report = describe_autoscaler(topic, workloads[topic]["hpa"], None, source)
+                self.assertIn("Total CPU excluding JIT", report.signal)
+                self.assertIn("Hottest-pod CPU excluding JIT", report.signal)
+                self.assertIn("Kafka lag", report.signal)
+                self.assertEqual("350 messages", report.targets["Target lag"])
+                self.assertEqual(topic == "telemetry", "Target CPU" in report.targets)
+
     def test_renders_independent_topic_deployments_and_native_kafka_lag_scalers(self) -> None:
         _, plan, _ = self.materialize("internal-lab")
         plan["application"]["configuration"] = {

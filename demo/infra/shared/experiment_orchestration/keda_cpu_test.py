@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from .deployment_plan import _combined_autoscaler
+from .deployment_plan import _cpu_autoscaler
 
 
 FALLBACK = {"failureThreshold": 3, "replicas": 6, "behavior": "currentReplicasIfHigher"}
@@ -17,7 +17,7 @@ STRATEGIES = ("replica_demand", "hot_pod_percentage")
 
 
 def scaler(values, namespace="ckc-perf"):
-    return _combined_autoscaler(
+    return _cpu_autoscaler(
         "ckc-demo", namespace, {"enabled": True, "max_replicas": 12, **values},
         {"requests": {"cpu": "400m"}}, "http://prometheus:9090",
     )
