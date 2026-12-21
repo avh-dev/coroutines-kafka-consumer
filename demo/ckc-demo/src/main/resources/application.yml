@@ -184,6 +184,7 @@ demo:
       max-poll-interval-ms: ${KAFKA_CONSUMER_MAX_POLL_INTERVAL_MS:300000}
       fetch-max-bytes: ${KAFKA_CONSUMER_FETCH_MAX_BYTES:52428800}
       max-partition-fetch-bytes: ${KAFKA_CONSUMER_MAX_PARTITION_FETCH_BYTES:1048576}
+      spring-lifecycle-ack-mode: ${SPRING_KAFKA_LIFECYCLE_ACK_MODE:BATCH}
       commit-interval-ms: ${KAFKA_CONSUMER_COMMIT_INTERVAL_MS:5000}
   topics:
     order-events: order.events.v1

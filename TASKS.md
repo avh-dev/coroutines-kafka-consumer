@@ -236,6 +236,7 @@
 | [DEMO-117](#demo-117) | Simplify application Thread Stats categories. | DONE |
 | [DEMO-118](#demo-118) | Use warm-up attempt results for demo metrics and library logs for audit evidence. | DONE |
 | [DEMO-119](#demo-119) | Use Thread Stats 0.5.0 starter configuration in CKC Demo. | DONE |
+| [DEMO-120](#demo-120) | Make Spring Kafka lifecycle commits configurable and default to BATCH. | DONE |
 | [INFRA-1](#infra-1) | Add AWS runner and load-lab scaffolding for reproducible cloud load and resiliency testing.                                                                                                          | DONE |
 | [INFRA-2](#infra-2) | Restructure AWS and shared observability assets, update local environment wiring, and align packaging scripts for demo services.                                                                    | DONE |
 | [INFRA-3](#infra-3) | Split lab lifecycle from test-run orchestration, move app/stubs deployment to Helm profiles, add MSK-backed minimal lab profile, and switch the AWS runner to a public-subnet SSM-only setup without NAT. | DONE |
@@ -8523,3 +8524,11 @@ Use 160 and 120 partitions so each poller gets five partitions at four replicas 
 The second CPU-only calibration reached 5/5/3 replicas before the slowdown. Compare all three targets at 3,000 TPS with a one-second E2E target.
 Use Spring HPA at 80% CPU, Spring KEDA at 150% CPU with order/batch/telemetry lag thresholds of 1,600/1,500/1,800, and CKC with JIT-filtered CPU signals and fallback.
 Increase flavour, registry and ETA delays from 18/6/4 ms to 86/41/7 ms for minutes 25–35 of each 40-minute run.
+
+<a id="demo-120"></a>
+### DEMO-120 - Configure Spring Kafka lifecycle acknowledgements
+
+_Date: 2026-12-21_
+
+Use Spring Kafka's default BATCH acknowledgement for order and batch in the spring-kafka profile.
+Keep TIME selectable for reproducing earlier measurements. Preserve telemetry auto-commit.
