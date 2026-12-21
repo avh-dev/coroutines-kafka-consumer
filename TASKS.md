@@ -660,7 +660,7 @@
 | [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | DONE |
 | [INFRA-441](#infra-441) | Show actual chaos intervals with compact cards in experiment timelines. | DONE |
 | [INFRA-442](#infra-442) | Combine independent KEDA CPU signals and handle missing metrics. | DONE |
-| [INFRA-443](#infra-443) | Calibrate Spring Kafka scaling and compare autoscalers under HTTP slowdown at 4,000 TPS. | IN_PROGRESS |
+| [INFRA-443](#infra-443) | Calibrate Spring Kafka at 4,000 TPS and compare autoscaling under HTTP slowdown at 3,000 TPS. | IN_PROGRESS |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8520,5 +8520,6 @@ Add a 35-minute CPU-only calibration starting with one pod per topic at 400m CPU
 The first CPU-only run reached all replica limits during ramp-up and sustained 4,000 TPS through the slowdown.
 Increase order and batch HTTP delays, use 8 and 6 pollers per pod, and allow five replicas each.
 Use 160 and 120 partitions so each poller gets five partitions at four replicas and four at five replicas.
-Check the ramp, lag during the five-minute slowdown, and the one-second E2E target before running the comparison.
-Use the combined CPU signals and KEDA fallback for the CKC comparison target.
+The second CPU-only calibration reached 5/5/3 replicas before the slowdown. Compare all three targets at 3,000 TPS with a one-second E2E target.
+Use Spring HPA at 80% CPU, Spring KEDA at 150% CPU with order/batch/telemetry lag thresholds of 1,600/1,500/1,800, and CKC with JIT-filtered CPU signals and fallback.
+Increase flavour, registry and ETA delays from 18/6/4 ms to 86/41/7 ms for minutes 25–35 of each 40-minute run.
