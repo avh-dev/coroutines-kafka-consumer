@@ -9,8 +9,8 @@ workload:
   stubs:
     error_rate_percent: 0
     eta: {percentiles: {p100: 4}}
-    flavour: {percentiles: {p100: 10}}
-    registry: {percentiles: {p100: 1}}
+    flavour: {percentiles: {p100: 18}}
+    registry: {percentiles: {p100: 6}}
     deployment:
       replicas: 4
       workers: 4
@@ -61,8 +61,8 @@ workload:
     type: stubs_degradation
     name: http-downstream-slowdown
     params:
-      flavour: {percentiles: {p100: 21}}
-      registry: {percentiles: {p100: 8}}
+      flavour: {percentiles: {p100: 62}}
+      registry: {percentiles: {p100: 28}}
       eta: {percentiles: {p100: 9}}
   topics:
     order: {kafka_topic: order.events.v1, traffic_percent: 40, max_e2e_latency_ms: 1000}
@@ -86,7 +86,7 @@ targets:
         hpa:
           enabled: true
           min_replicas: 1
-          max_replicas: 4
+          max_replicas: 5
           target_cpu_utilization_percentage: 80
           scaling_policy: kubernetes_default
           scale_down_stabilization_window_seconds: 600
@@ -96,7 +96,7 @@ targets:
         hpa:
           enabled: true
           min_replicas: 1
-          max_replicas: 4
+          max_replicas: 5
           target_cpu_utilization_percentage: 80
           scaling_policy: kubernetes_default
           scale_down_stabilization_window_seconds: 600
@@ -127,12 +127,12 @@ targets:
       TELEMETRY_KAFKA_CONSUMER_FETCH_MIN_BYTES: 8192
       TELEMETRY_KAFKA_CONSUMER_FETCH_MAX_WAIT_MS: 200
     # Baseline planning inputs. Both deployment limits and partition skew matter.
-    planning_latency: {order_ms: 7.0, batch_ms: 5.4, telemetry_ms: 10.4}
+    planning_latency: {order_ms: 9.19, batch_ms: 7.67, telemetry_ms: 10.77}
     planning_headroom_percent: 50
     parallelism: [partitions, pollers]
     topics:
-      order: {partitions: 60, pollers: 5, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
-      batch: {partitions: 48, pollers: 4, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
+      order: {partitions: 160, pollers: 8, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
+      batch: {partitions: 120, pollers: 6, processing_mode: AT_LEAST_ONCE_PARTITION_ORDERING}
       telemetry: {partitions: 54, pollers: 6, processing_mode: HARDCODED_FRESHNESS_FIRST_DROP_EXPIRED}
 environments:
   internal-lab:
