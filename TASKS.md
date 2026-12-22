@@ -665,6 +665,7 @@
 | [INFRA-443](#infra-443) | Compare four autoscaling strategies under HTTP slowdown at 3,000 TPS after Spring Kafka calibration. | IN_PROGRESS |
 | [INFRA-444](#infra-444) | Combine per-topic Thread Stats CPU signals with Kafka lag in KEDA and reports. | DONE |
 | [INFRA-445](#infra-445) | Exclude pod startup from KEDA Thread Stats CPU signals. | DONE |
+| [INFRA-446](#infra-446) | Use adaptive readiness probes in experiment deployments. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8575,3 +8576,13 @@ Expose adaptive readiness through Actuator probes across demo profiles.
 Preserve existing thread groups and CPU concentration metrics.
 Verify the probe states and diagnostic endpoints over Armeria HTTP.
 Verify both resolved artifacts against Maven Central.
+
+<a id="infra-446"></a>
+### INFRA-446 - Use adaptive readiness probes in experiment deployments
+
+_Date: 2026-12-22_
+
+Route the demo readiness and liveness probes to their dedicated Actuator endpoints in internal-lab and AWS.
+Keep the CKC consumer indicator in readiness for the Spring Boot starter profile and use overall health for the optional startup probe.
+Configure adaptive readiness through the experiment target runtime environment.
+Verify the rendered probes and environment in combined and per-topic deployments for both environments.

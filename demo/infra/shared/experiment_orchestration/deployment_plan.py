@@ -840,12 +840,16 @@ def _deployment(
     if resources:
         container["resources"] = copy.deepcopy(dict(resources))
     if probes:
-        for probe_name in ("readiness", "liveness", "startup"):
+        for probe_name, health_path in (
+            ("readiness", "/actuator/health/readiness"),
+            ("liveness", "/actuator/health/liveness"),
+            ("startup", "/actuator/health"),
+        ):
             probe = probes.get(probe_name)
             if not isinstance(probe, dict) or (probe_name == "startup" and not probe.get("enabled")):
                 continue
             container[f"{probe_name}Probe"] = {
-                "httpGet": {"path": "/actuator/health", "port": 8080},
+                "httpGet": {"path": health_path, "port": 8080},
                 **{
                     destination: int(probe[source])
                     for source, destination in (
@@ -1087,6 +1091,10 @@ def render_project_manifests(plan: Mapping[str, Any], bindings: DeploymentBindin
     })
     runtime_env = copy.deepcopy(runtime.get("env") or {})
     computed_env.update(runtime_env)
+    if profile == "ckc-spring-boot" and all(
+        str(computed_env.get(key, True)).lower() == "true" for key in ("CKC_ENABLED", "CKC_HEALTH_ENABLED")
+    ):
+        computed_env.setdefault("MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE", "readinessState,ckc")
     sync_profiles = {
         "spring-kafka", "spring-kafka-thread-pool", "spring-kafka-virtual-thread-pool",
         "confluent-parallel", "ckc-sync",

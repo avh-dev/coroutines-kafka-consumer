@@ -61,9 +61,9 @@ With `THREAD_STATS_METRICS_ENABLED=false`, observation and the
 `/actuator/threadstats` and `/actuator/threadstats/json` endpoints remain available.
 With `THREAD_STATS_ENABLED=false`, Actuator uses its standard readiness checks.
 
-Kubernetes must probe `/actuator/health/readiness` for adaptive readiness to
-affect pod readiness and CPU scaling. The experiment manifest generator
-currently uses `/actuator/health` for all three probes.
+The [experiment manifest generator](../infra/shared/experiment_orchestration/README.md#adaptive-readiness)
+uses the readiness endpoint for pod readiness and accepts these settings under
+the target's `runtime.env`.
 
 ## Local Environment
 

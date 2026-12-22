@@ -54,6 +54,39 @@ The resulting YAML is deterministic and can be archived as desired-state
 evidence. Helm is represented only by explicitly versioned third-party releases;
 custom application and load-test resources do not require a chart in this plan.
 
+## Adaptive readiness
+
+The demo deployments in internal-lab and AWS probe
+`/actuator/health/readiness` for readiness and `/actuator/health/liveness`
+for liveness. The optional startup probe uses `/actuator/health`.
+For `ckc-spring-boot`, the readiness group includes `readinessState` and the
+`ckc` consumer health indicator by default. Thread Stats adds its own check
+to the group when adaptive readiness is enabled.
+
+Set `THREAD_STATS_READINESS_ENABLED` under the target's `runtime.env` to enable
+Thread Stats adaptive readiness.
+
+```yaml
+runtime:
+  env:
+    THREAD_STATS_READINESS_ENABLED: true
+    THREAD_STATS_READINESS_START_AFTER: 60s
+    THREAD_STATS_READINESS_WINDOW: 30s
+    THREAD_STATS_READINESS_TIMEOUT: 240s
+```
+
+Only the enable flag is required. The durations shown are the demo defaults.
+These settings apply to every demo container of the target, including all
+three deployments in `per_topic` mode. During JVM observation the pod remains
+unready and its Kafka consumers can process records.
+
+Both environments wait for the initial rollout before starting the load
+generator. The initial pods complete adaptive readiness without experiment
+traffic, and the start of traffic can cause another JIT CPU spike. Pods added
+by autoscaling warm up while the experiment load is running.
+
+## Run an experiment
+
 Run the same canonical source through the repository entrypoint:
 
 ```bash
