@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 
 import yaml
@@ -67,6 +68,74 @@ class DeploymentPlanTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp.cleanup()
+
+    def test_demo_probes_and_adaptive_readiness_from_experiment_yaml(self) -> None:
+        settings = {
+            "THREAD_STATS_READINESS_ENABLED": True,
+            "THREAD_STATS_READINESS_START_AFTER": "45s",
+            "THREAD_STATS_READINESS_WINDOW": "20s",
+            "THREAD_STATS_READINESS_TIMEOUT": "120s",
+        }
+        for environment, mode, profile in product(
+            ("internal-lab", "aws"), ("combined", "per_topic"), ("ckc", "ckc-spring-boot"),
+        ):
+            with self.subTest(environment=environment, mode=mode, profile=profile):
+                root = Path(self.temp.name) / f"{environment}-{mode}-{profile}"
+                root.mkdir()
+                source = root / EXAMPLE.name
+                experiment = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+                target = experiment["targets"][0]
+                target["implementation"] = profile
+                target["runtime"]["env"].update(settings)
+                if mode == "per_topic":
+                    del target["application"]["hpa"]
+                    target["application"]["deployment_mode"] = mode
+                    target["application"]["workloads"] = {
+                        name: {"replicas": 1} for name in ("order", "batch", "telemetry")
+                    }
+                source.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+                resolved = resolve_experiment_definition(source, environment=environment)
+                materialized, = materialize_experiment(resolved, output_dir=root, repo_dir=REPO_ROOT)
+                plan = yaml.safe_load(materialized.deployment_plan_path.read_text(encoding="utf-8"))
+                if mode == "per_topic":
+                    plan["application"]["generated_values"]["probes"] = {
+                        "readiness": {"periodSeconds": 10},
+                        "liveness": {"periodSeconds": 15},
+                        "startup": {"enabled": True, "periodSeconds": 5},
+                    }
+                manifests = render_project_manifests(plan, DeploymentBindings(
+                    "readiness-test", "demo", "stubs", "load", "kafka:9092", "redis", "audit",
+                ))
+                deployments = [
+                    item["spec"]["template"]["spec"]["containers"][0]
+                    for item in manifests
+                    if item["kind"] == "Deployment"
+                    and item["metadata"].get("labels", {}).get("ckc.dev/component") == "application"
+                ]
+                self.assertEqual(1 if mode == "combined" else 3, len(deployments))
+                for container in deployments:
+                    for probe, path in (
+                        ("readinessProbe", "/actuator/health/readiness"),
+                        ("livenessProbe", "/actuator/health/liveness"),
+                    ):
+                        self.assertEqual({"path": path, "port": 8080}, container[probe]["httpGet"])
+                    if mode == "per_topic":
+                        self.assertEqual(
+                            {"httpGet": {"path": "/actuator/health", "port": 8080}, "periodSeconds": 5},
+                            container["startupProbe"],
+                        )
+                    else:
+                        self.assertNotIn("startupProbe", container)
+                    env = {item["name"]: item["value"] for item in container["env"] if "value" in item}
+                    self.assertEqual(
+                        {**settings, "THREAD_STATS_READINESS_ENABLED": "true"},
+                        {key: env[key] for key in settings},
+                    )
+                    readiness_include = "MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE"
+                    if profile == "ckc-spring-boot":
+                        self.assertEqual("readinessState,ckc", env[readiness_include])
+                    else:
+                        self.assertNotIn(readiness_include, env)
 
     def test_stub_services_expose_ready_pods_to_each_logical_client(self) -> None:
         for environment in ("internal-lab", "aws"):
