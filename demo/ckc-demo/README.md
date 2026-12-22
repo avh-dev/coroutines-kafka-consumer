@@ -33,6 +33,38 @@ The application is intended for functional checks and for comparing consumer imp
 External HTTP dependencies use separate base URL settings: `ETA_MODEL_BASE_URL`, `FLAVOUR_MODEL_BASE_URL`, and `REGISTRY_BASE_URL`.
 Local development may point all three to one stub process. Internal-lab and AWS experiments use separate headless Service names over the same stub deployment. With `MODEL_DISTRIBUTE_STUB_REQUESTS=true`, Armeria selects a ready stub pod for each request; lab JDK profiles use the existing `ckc-demo-stubs` ClusterIP Service.
 
+## Adaptive Readiness
+
+Thread Stats 0.6.0 provides adaptive readiness for every demo profile, including
+CKC and Spring Kafka. Enable it through the demo container environment for a
+specific experiment.
+
+| Environment variable | Default | Effect |
+| --- | --- | --- |
+| `THREAD_STATS_READINESS_ENABLED` | `false` | Include JVM warm-up in the Actuator readiness decision. |
+| `THREAD_STATS_READINESS_START_AFTER` | `60s` | Initial delay from Thread Stats monitor startup before intervals can count toward readiness. |
+| `THREAD_STATS_READINESS_WINDOW` | `30s` | Continuous measured window in which at least one other thread category uses more CPU than the JIT compilers. |
+| `THREAD_STATS_READINESS_TIMEOUT` | `240s` | Deadline from monitor startup. At the deadline the Thread Stats readiness check passes. |
+
+The timeout must be at least the initial delay plus the window. Observation starts
+with the Thread Stats monitor and uses its 15-second sampling interval. Compiler
+detection is independent of the exported `jit` / `native-jit` grouping.
+
+During the initial delay and observation, `/actuator/health/readiness` returns
+HTTP 503. After stabilization or timeout, it reflects the other readiness checks.
+`/actuator/health/liveness` and `/actuator/health` continue to report their own
+checks throughout. Adaptive readiness operates independently of Kafka consumer
+startup, partition assignment, and CKC warm-up. Consumers can process records
+while the JVM is warming up.
+
+With `THREAD_STATS_METRICS_ENABLED=false`, observation and the
+`/actuator/threadstats` and `/actuator/threadstats/json` endpoints remain available.
+With `THREAD_STATS_ENABLED=false`, Actuator uses its standard readiness checks.
+
+Kubernetes must probe `/actuator/health/readiness` for adaptive readiness to
+affect pod readiness and CPU scaling. The experiment manifest generator
+currently uses `/actuator/health` for all three probes.
+
 ## Local Environment
 
 Local Kafka, Redis, demo stubs, Prometheus, and Grafana are defined in `demo/infra/local-dev/README.md`.
@@ -106,6 +138,7 @@ The consumer profiles expose demo-only switches for consumer experiments:
 - Load-test producer `KAFKA_PRODUCER_LINGER_MS`, `KAFKA_PRODUCER_BATCH_SIZE`, `KAFKA_PRODUCER_COMPRESSION_TYPE`, and `KAFKA_PRODUCER_BUFFER_MEMORY` settings use the same optional `ORDER_`, `BATCH_`, and `TELEMETRY_` topic prefixes.
 
 - `DEMO_CONSUMER_PROCESSING_ENABLED=false` keeps consuming and deserializing records, but replaces the demo business handler with a small consumer-layer latency-only delay.
+- `SPRING_KAFKA_LIFECYCLE_ACK_MODE=BATCH` makes the `spring-kafka` profile commit order and batch offsets after processing each poll. Set it to `TIME` to reproduce earlier runs with `KAFKA_CONSUMER_COMMIT_INTERVAL_MS` (default 5000 ms). Telemetry uses Kafka auto-commit with that interval in both modes.
 - `PROCESSING_DISPATCHER_TYPE=AUTO` selects the dispatcher used by profiles that run work through a coroutine dispatcher. `AUTO` preserves each profile's default: fixed threads for `ckc`, `spring-kafka-coroutines-naive`, and `confluent-parallel-reactor`; `Dispatchers.IO` for `ckc-sync`. Supported explicit values are `DEFAULT`, `FIXED`, `IO`, and `VIRTUAL`, depending on profile.
 - `WORKER_DISPATCHER_THREADS=8` limits the shared fixed worker pool when `PROCESSING_DISPATCHER_TYPE=FIXED` or a profile's `AUTO` default resolves to fixed threads. Per-consumer `*_WORKER_CONCURRENCY` settings remain independent upper bounds.
 - `TELEMETRY_PROCESSING_MODE=FRESHNESS_FIRST_DROP_OLDEST` selects the CKC telemetry processing mode. `FRESHNESS_FIRST_REPLACE_PENDING_BY_KEY` is available for CKC telemetry runs when only the latest queued cauldron update per key should be retained.

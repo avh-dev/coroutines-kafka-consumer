@@ -25,6 +25,7 @@ WARMUP_METRICS = {
 }
 TARGET_RESOURCE_METRICS = {
     "container_cpu_usage_seconds_total",
+    "container_start_time_seconds",
     "container_cpu_cfs_throttled_periods_total",
     "container_cpu_cfs_periods_total",
     "container_memory_working_set_bytes",
@@ -35,6 +36,16 @@ TARGET_RESOURCE_METRICS = {
     "kube_pod_container_resource_requests",
     "kube_pod_container_resource_limits",
     "kube_pod_status_ready",
+    "kube_pod_status_phase",
+    "ckc_scaledobject_condition",
+    "kube_horizontalpodautoscaler_status_target_metric",
+    "kube_horizontalpodautoscaler_spec_target_metric",
+    "kube_horizontalpodautoscaler_status_desired_replicas",
+    "kube_deployment_status_replicas",
+    "kube_deployment_status_replicas_ready",
+    "kube_deployment_spec_replicas",
+    "kube_deployment_created",
+    "thread_stats_cpu_seconds_total",
     "kube_pod_container_status_restarts_total",
     "up",
 }

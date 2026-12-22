@@ -500,6 +500,7 @@ def render_autoscaling_details(autoscaler: Autoscaler, *, metrics_server: bool) 
     settings = {
         "Autoscaler": "Kubernetes HPA",
         "HPA configuration": "KEDA ScaledObject" if is_keda else "Direct",
+        "HPA name": evidence.get("hpa_name"),
         "Pods": autoscaler.pods,
         **autoscaler.targets,
         "Signal": autoscaler.signal,
@@ -559,6 +560,7 @@ def render_autoscaling_details(autoscaler: Autoscaler, *, metrics_server: bool) 
             "Source": "Prometheus",
             "Trigger name": trigger.get("name") or "Unnamed",
             "Metric target type": trigger.get("metric_type"),
+            "HPA metric": trigger.get("hpa_metric_name"),
             "Prometheus threshold": threshold,
             "Activation threshold": trigger.get("activation_threshold"),
             "Ignore missing metric values": {"true": "Yes", "false": "No"}.get(str(ignore_null).lower()),
@@ -571,6 +573,9 @@ def render_autoscaling_details(autoscaler: Autoscaler, *, metrics_server: bool) 
             lines.extend(["", f"{fence}promql", query.rstrip("\n"), fence, ""])
         else:
             lines.append("<p>Query unavailable</p>")
+        if fallback_query := trigger.get("container_fallback_query"):
+            lines.append("<p>Pods using container CPU because Thread Stats is missing</p>")
+            lines.extend(["", "```promql", fallback_query, "```", ""])
     for trigger in kafka_triggers:
         threshold = trigger.get("threshold")
         activation = trigger.get("activation_threshold")

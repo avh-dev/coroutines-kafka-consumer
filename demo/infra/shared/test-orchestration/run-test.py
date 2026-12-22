@@ -25,6 +25,7 @@ SHARED_INFRA = Path(__file__).resolve().parents[1]
 if str(SHARED_INFRA) not in sys.path:
     sys.path.insert(0, str(SHARED_INFRA))
 
+from experiment_orchestration.apply_workload import apply_workload
 from experiment_orchestration.definition_environment import normalized_chaos_steps, stub_settings_from_definition
 from experiment_orchestration.diagnostic_steps import normalize as normalize_diagnostic_steps
 from experiment_orchestration.deployment_plan import STUB_SERVICE_PORT, DeploymentBindings, render_project_manifests
@@ -1168,6 +1169,7 @@ def render_workload_manifest(
 
 def deploy_workloads(manifest_path: Path, warmup: dict[str, Any]) -> None:
     command = ["kubectl", "apply", "-f", str(manifest_path)]
+    selector = ""
     if warmup.get("enabled"):
         selector = "ckc.dev/component"
         timeout = warmup["bootstrap_timeout_seconds"] + warmup["prewarm_timeout_seconds"] + 300
@@ -1179,8 +1181,8 @@ def deploy_workloads(manifest_path: Path, warmup: dict[str, Any]) -> None:
             ])
         except SystemExit as error:
             raise RuntimeError("AWS preparation failed: dedicated warm-up Kafka did not become ready") from error
-        command.extend(["-l", f"{selector}!=warmup-kafka"])
-    run(command)
+        selector = f"{selector}!=warmup-kafka"
+    apply_workload(manifest_path, selector)
 
 
 def warmup_broker_pods() -> dict[str, Any]:

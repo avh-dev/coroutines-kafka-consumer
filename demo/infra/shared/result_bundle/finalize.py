@@ -325,7 +325,7 @@ Run `./start-grafana.sh` to open the dashboard with preserved metrics and logs. 
 - `restore/` — only the dashboard, Loki and metrics snapshots, and private restore implementation.
 - `deployment/` — resolved experiment inputs, generated Kubernetes resources, and execution logs.
 - `lab/` — environment construction commands and, for AWS, the exact Terraform sources and resolved inputs.
-- `diagnostics/` — stub preparation identity, raw Thread Stats snapshots, Kafka metadata, packet captures, capture metadata, and packet-analysis outputs.
+- `diagnostics/` — stub preparation identity, raw Thread Stats snapshots, Kafka metadata, HPA rescale events, packet captures, capture metadata, and packet-analysis outputs.
 """
 
 
@@ -464,6 +464,7 @@ def build_diagnostics(result_root: Path, destination: Path, replacements: dict[s
         target = destination / "targets" / target_names.get(run_dir.name, run_dir.name)
         diagnostics = run_dir / "diagnostics"
         copy_portable(diagnostics / "kafka-metadata.json", target / "kafka-metadata.json", replacements)
+        copy_portable(diagnostics / "hpa-events.jsonl", target / "hpa-events.jsonl", replacements)
         copy_portable(diagnostics / "stubs-preparation.json", target / "stubs-preparation.json", replacements)
         copy_portable(diagnostics / "warmup-scale-up.json", target / "warmup-scale-up.json", replacements)
         copy_portable_tree(diagnostics / "thread-stats", target / "thread-stats", replacements)

@@ -29,6 +29,9 @@ import kotlin.test.assertTrue
 @SpringBootTest(
     properties = [
         "demo.kafka.enabled=false",
+        "ORDER_PROCESSING_MODE=AT_LEAST_ONCE_PARTITION_ORDERING",
+        "BATCH_PROCESSING_MODE=AT_LEAST_ONCE_PARTITION_ORDERING",
+        "TELEMETRY_PROCESSING_MODE=FRESHNESS_FIRST_DROP_OLDEST",
         "SERVER_PORT=0",
         "spring.autoconfigure.exclude=com.linecorp.armeria.spring.ArmeriaAutoConfiguration," +
                 "com.linecorp.armeria.spring.actuate.ArmeriaSpringActuatorAutoConfiguration"
@@ -64,9 +67,30 @@ class SpringKafkaProfileContextTest(
     }
 
     @Test
-    fun `spring kafka lifecycle listeners use time based offset commits`() {
+    fun `lifecycle listeners commit after each poll by default`() {
+        val properties = applicationContext.getBean(DemoApplicationProperties::class.java)
+        val configuration = SpringKafkaProfileConfiguration()
+        val order = configuration.orderOrderConsumerFactory(properties, meterRegistry)
+        val batch = configuration.batchOrderConsumerFactory(properties, meterRegistry)
+        val telemetry = configuration.cauldronTelemetryConsumerFactory(properties, meterRegistry)
+        assertEquals(false, order.config()[ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG])
+        assertEquals(false, batch.config()[ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG])
+        assertEquals(true, telemetry.config()[ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG])
+        assertEquals(
+            ContainerProperties.AckMode.BATCH,
+            configuration.orderLifecycleListenerContainerFactory(order, properties).containerProperties.ackMode
+        )
+        assertEquals(
+            ContainerProperties.AckMode.BATCH,
+            configuration.batchLifecycleListenerContainerFactory(batch, properties).containerProperties.ackMode
+        )
+    }
+
+    @Test
+    fun `spring kafka lifecycle listeners support time based offset commits`() {
         val properties = DemoApplicationProperties().apply {
             consumers.kafkaClientMetricsEnabled = true
+            kafka.consumer.springLifecycleAckMode = DemoApplicationProperties.SpringLifecycleAckMode.TIME
             kafka.consumer.commitIntervalMs = 1_234
             kafka.consumer.fetchMinBytes = 8_192
             consumers.order.processingMode = ProcessingMode.AT_LEAST_ONCE_PARTITION_ORDERING

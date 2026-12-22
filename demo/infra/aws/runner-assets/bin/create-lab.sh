@@ -1331,16 +1331,6 @@ if [ "${DEDICATED_NODE_GROUPS}" = "true" ]; then
   deploy_cluster_autoscaler "${CLUSTER_AUTOSCALER_IMAGE}"
 fi
 deploy_kafka_exporter "${KAFKA_BOOTSTRAP}"
-# Reuse the checkout lab's namespace-scoped workload state collector.
-WORKLOAD_STATE_MANIFEST="${REPO_DIR}/demo/infra/internal-lab/assets/k8s/warmup-kafka-state.yaml"
-if [ "${DEDICATED_NODE_GROUPS}" = "true" ]; then
-  sed -e 's/ckc-perf/ckc-app/g' -e 's/ckc.dev\/role: controller/ckc.dev\/role: support/' "${WORKLOAD_STATE_MANIFEST}"
-else
-  sed -e 's/ckc-perf/ckc-app/g' -e '/^      nodeSelector:$/,+1d' "${WORKLOAD_STATE_MANIFEST}"
-fi | kubectl apply -f -
-kubectl -n ckc-app rollout status deployment/ckc-warmup-kafka-state --timeout=2m
-deploy_observability_agent "${REMOTE_WRITE_URL}" "${LOKI_WRITE_URL}"
-
 KEDA_VALUES_FILE="${HELM_EVIDENCE_DIR}/keda-values.yaml"
 if [ "${DEDICATED_NODE_GROUPS}" = "true" ]; then
   cat > "${KEDA_VALUES_FILE}" <<EOF
@@ -1352,6 +1342,17 @@ else
 fi
 printf '%s\n' 'helm upgrade --install keda kedacore/keda --version 2.21.0 --namespace keda --create-namespace -f keda-values.yaml' >> "${HELM_EVIDENCE_DIR}/commands.log"
 helm upgrade --install keda kedacore/keda --version 2.21.0 --namespace keda --create-namespace -f "${KEDA_VALUES_FILE}" --wait --timeout 10m
+
+# Reuse the checkout lab's namespace-scoped workload state collector.
+WORKLOAD_STATE_MANIFEST="${REPO_DIR}/demo/infra/internal-lab/assets/k8s/warmup-kafka-state.yaml"
+if [ "${DEDICATED_NODE_GROUPS}" = "true" ]; then
+  sed -e 's/ckc-perf/ckc-app/g' -e 's/ckc.dev\/role: controller/ckc.dev\/role: support/' "${WORKLOAD_STATE_MANIFEST}"
+else
+  sed -e 's/ckc-perf/ckc-app/g' -e '/^      nodeSelector:$/,+1d' "${WORKLOAD_STATE_MANIFEST}"
+fi | kubectl apply -f -
+kubectl -n ckc-app rollout status deployment/ckc-warmup-kafka-state --timeout=2m
+deploy_observability_agent "${REMOTE_WRITE_URL}" "${LOKI_WRITE_URL}"
+
 
 MSK_CLOUDWATCH_ENABLED=false
 MSK_CLOUDWATCH_CLUSTER_NAME=""

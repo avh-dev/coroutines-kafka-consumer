@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -421,25 +422,60 @@ def _prometheus_duration(value: Any, field: str) -> str:
     return text
 
 
-def _combined_autoscaler(
+DEFAULT_CPU_STARTUP_GRACE = "90s"
+
+
+def _thread_stats_cpu_queries(
+    name: str, namespace: str, averaging_window: str, startup_grace: str,
+) -> tuple[str, str, str, str, str]:
+    selector = f'namespace="{namespace}", pod=~"{name}-[a-z0-9]+-[a-z0-9]+"'
+    deployment = f'namespace="{namespace}", deployment="{name}"'
+    match = "on (namespace, pod)"
+    pod_phases = f'kube_pod_status_phase{{{selector}, phase=~"Pending|Running"}}'
+    deployment_created = f'max(kube_deployment_created{{{deployment}}})'
+    created = f'max by (namespace, pod) (kube_pod_created{{{selector}}})'
+    old_pods = f'({created} < on () group_left {deployment_created})'
+    inventory = f'(group by (namespace, pod) ({pod_phases} == 1) unless {match} {old_pods})'
+    running = f'(kube_pod_status_phase{{{selector}, phase="Running"}} == 1)'
+    started = f'max by (namespace, pod) (container_start_time_seconds{{{selector}, container="demo"}})'
+    # Pod creation bounds the wait for cAdvisor's first sample. A container
+    # restart in the same pod takes its age from the new cAdvisor start time.
+    age = f'(time() - ({started} or {match} {created}))'
+    warming = f'({inventory} and {match} ({age} < {startup_grace}))'
+    counters = f'thread_stats_cpu_seconds_total{{{selector}, group!="native-jit"}}'
+    rates = f'sum by (namespace, pod) (rate({counters}[{averaging_window}]))'
+    cpu = (
+        f'({rates} and {match} {counters} and {match} {running}'
+        f' and {match} {inventory} and {match} (time() - {started} >= {startup_grace}))'
+    )
+    missing = f'group({inventory} unless {match} {warming} unless {match} {cpu})'
+    desired_metric = f'kube_deployment_spec_replicas{{{deployment}}}'
+    # Both environments scrape workload state every 15 seconds. Bound the
+    # lifetime of cached state during an exporter or remote-write outage.
+    replicas = f'max({desired_metric} and (time() - timestamp({desired_metric}) < 45))'
+    ready = f'max(kube_deployment_status_replicas_ready{{{deployment}}})'
+    bootstrap = (
+        f'(group(time() - {deployment_created} < {startup_grace})'
+        f' unless on () group({inventory}))'
+    )
+    creating = f'({replicas} > (count({inventory}) or vector(0)))'
+    hold = f'(group({warming}) or {bootstrap} or ({creating} and on () group({inventory})))'
+    return cpu, missing, replicas, ready, hold
+
+
+def _prometheus_cpu_trigger(
     name: str,
     namespace: str,
-    values: Mapping[str, Any],
+    hot_pod: Mapping[str, Any],
     resources: Mapping[str, Any],
-    metrics_url: str | None,
-) -> dict[str, Any] | None:
-    if not values.get("enabled"):
-        return None
-    hot_pod = values.get("hot_pod_cpu") or values.get("hotPodCpu") or {}
-    if not hot_pod or not hot_pod.get("enabled", True):
-        return _hpa(name, namespace, values)
-    if not metrics_url:
-        raise ValueError("hot-pod CPU autoscaling requires an autoscaling metrics URL")
+    metrics_url: str,
+    startup_grace: str,
+) -> dict[str, Any]:
     strategy = str(_hpa_value(hot_pod, "strategy", "strategy", "hot_pod_percentage")).strip().lower()
     if strategy not in {"hot_pod_percentage", "replica_demand"}:
         raise ValueError("hot-pod CPU autoscaling strategy must be hot_pod_percentage or replica_demand")
     threshold = float(_hpa_value(hot_pod, "threshold_percentage", "thresholdPercentage", 100))
-    if threshold <= 0:
+    if not math.isfinite(threshold) or threshold <= 0:
         raise ValueError("hot-pod CPU autoscaling threshold must be positive")
     averaging_window = _prometheus_duration(
         _hpa_value(hot_pod, "averaging_window", "averagingWindow", "30s"), "averaging_window"
@@ -459,28 +495,18 @@ def _combined_autoscaler(
     if aggregation not in {"max", "average"}:
         raise ValueError("hot-pod CPU autoscaling aggregation must be max or average")
     cpu_request = _cpu_cores(((resources.get("requests") or {}).get("cpu")))
-    # Kubernetes resource names are DNS labels. Keeping the hyphen literal avoids
-    # invalid PromQL string escapes such as \"\\-\" in the generated query.
-    pod_pattern = f"{name}-.+"
-    container_cpu = (
-        "sum by (pod) (rate(container_cpu_usage_seconds_total"
-        f'{{namespace="{namespace}", container="demo", pod=~"{pod_pattern}"}}[{averaging_window}]))'
-    )
-    if source == "thread_stats_excluding_jit":
-        thread_stats_cpu = (
-            "sum by (pod) (rate(thread_stats_cpu_seconds_total"
-            f'{{namespace="{namespace}", pod=~"{pod_pattern}", group!="native-jit"}}[{averaging_window}]))'
+    if cpu_request <= 0:
+        raise ValueError("Prometheus CPU autoscaling requires a positive CPU request")
+    thread_stats = source == "thread_stats_excluding_jit"
+    if thread_stats:
+        cpu_signal, missing, replicas, ready, hold = _thread_stats_cpu_queries(
+            name, namespace, averaging_window, startup_grace,
         )
-        if strategy == "replica_demand":
-            # A new JVM needs two Thread Stats samples before rate() is useful.
-            # Keep missing data missing: zero would invite a false scale-down.
-            cpu_signal = thread_stats_cpu.replace("sum by (pod)", "sum", 1)
-        else:
-            # Thread Stats is the primary source. A temporarily unavailable
-            # actuator scrape falls back per pod, not for the whole deployment.
-            cpu_signal = f"(({thread_stats_cpu}) or on (pod) ({container_cpu}))"
     else:
-        cpu_signal = container_cpu
+        cpu_signal = (
+            "sum by (pod) (rate(container_cpu_usage_seconds_total"
+            f'{{namespace="{namespace}", container="demo", pod=~"{name}-.+"}}[{averaging_window}]))'
+        )
     window_function = "avg_over_time" if aggregation == "average" else "max_over_time"
     if strategy == "replica_demand":
         target_utilization = float(_hpa_value(
@@ -493,13 +519,99 @@ def _combined_autoscaler(
         # Sum rates first, then smooth deployment CPU including its real history
         # across replica changes. rate() still runs before aggregation so each
         # underlying counter's resets are handled independently.
-        total_cpu = cpu_signal if source == "thread_stats_excluding_jit" else f"sum({cpu_signal})"
+        total_cpu = f"sum({cpu_signal})"
         query = f"{window_function}(({total_cpu})[{observation_window}:{query_step}])"
+        if thread_stats:
+            # At the grace boundary the current instant can precede the first
+            # eligible sample on the observation window's subquery grid.
+            # Require currently eligible CPU even when the window has history.
+            query = f"(({query} or {total_cpu}) and on () group({cpu_signal}))"
         metric_threshold = f"{requested_cpu_at_target:g}"
     else:
         normalized_signal = f"(100 * {cpu_signal} / {cpu_request:g})"
-        query = f"max({window_function}(({normalized_signal})[{observation_window}:{query_step}]))"
+        pod_cpu = f"{window_function}(({normalized_signal})[{observation_window}:{query_step}])"
+        if thread_stats:
+            pod_cpu = (
+                f"(({pod_cpu} or on (namespace, pod) {normalized_signal})"
+                f" and on (namespace, pod) {cpu_signal})"
+            )
+        query = f"max({pod_cpu})"
         metric_threshold = f"{threshold:g}"
+    if thread_stats:
+        if strategy == "replica_demand":
+            neutral = f"({replicas} * {metric_threshold})"
+            scale_up_floor = neutral
+        else:
+            neutral = f"vector({metric_threshold})"
+            # For Value metrics HPA multiplies the ratio by the ready pod count
+            # outside its tolerance. Suppress any result that would scale down.
+            scale_up_floor = f"({metric_threshold} * clamp_min({replicas} / ({ready} > 0), 1))"
+        floor = f"(({scale_up_floor} and on () {hold}) or (vector(-Inf) unless on () {hold}))"
+        query = (
+            f"(({query} >= on () {floor}) or ({neutral} and on () {hold}))"
+            f" and on () {replicas} unless on () {missing}"
+        )
+    return {
+        "type": "prometheus",
+        "name": "total-effective-cpu" if strategy == "replica_demand" else "hot-pod-cpu",
+        "metricType": "AverageValue" if strategy == "replica_demand" else "Value",
+        "metadata": {
+            "serverAddress": metrics_url.rstrip("/"),
+            "query": query,
+            "threshold": metric_threshold,
+            "activationThreshold": "0",
+            "ignoreNullValues": "false",
+        },
+    }
+
+
+def _cpu_autoscaler(
+    name: str,
+    namespace: str,
+    values: Mapping[str, Any],
+    resources: Mapping[str, Any],
+    metrics_url: str | None,
+) -> dict[str, Any] | None:
+    if not values.get("enabled"):
+        return None
+    legacy = values.get("hot_pod_cpu") or values.get("hotPodCpu") or {}
+    signals = values.get("prometheus_cpu")
+    if signals is not None and not isinstance(signals, Mapping):
+        raise ValueError("HPA prometheus_cpu must be an object")
+    if signals is not None and legacy.get("enabled", bool(legacy)):
+        raise ValueError("HPA prometheus_cpu conflicts with hot_pod_cpu")
+    active = []
+    startup_grace = DEFAULT_CPU_STARTUP_GRACE
+    if signals is None:
+        if legacy and legacy.get("enabled", True):
+            active.append(legacy)
+    else:
+        strategies = ("replica_demand", "hot_pod_percentage")
+        startup_grace = _prometheus_duration(
+            signals.get("startup_grace_period", startup_grace), "startup_grace_period",
+        )
+        for strategy, settings in signals.items():
+            if strategy == "startup_grace_period":
+                continue
+            if strategy not in strategies or not isinstance(settings, Mapping):
+                raise ValueError(f"Invalid HPA prometheus_cpu signal: {strategy!r}")
+        for strategy in strategies:
+            settings = signals.get(strategy)
+            if settings is not None and settings.get("enabled", True):
+                active.append({"source": "thread_stats_excluding_jit", **settings, "strategy": strategy})
+
+    fallback = values.get("fallback")
+    replace_cpu = active and _hpa_value(legacy, "replace_cpu_trigger", "replaceCpuTrigger", False)
+    cpu_enabled = values.get("cpu_trigger_enabled", not replace_cpu)
+    if not active:
+        if fallback is not None:
+            raise ValueError("KEDA fallback requires an enabled Prometheus CPU signal")
+        if not cpu_enabled:
+            raise ValueError("Autoscaling requires at least one enabled CPU signal")
+        return _hpa(name, namespace, values)
+    if not metrics_url:
+        raise ValueError("Prometheus CPU autoscaling requires an autoscaling metrics URL")
+    hot_pod = legacy if signals is None else values
     behavior = _default_hpa_behavior(values)
     if not uses_kubernetes_scaling_policy(values):
         scale_up = hot_pod.get("scale_up") or hot_pod.get("scaleUp") or {}
@@ -529,43 +641,58 @@ def _combined_autoscaler(
                     "periodSeconds": int(_hpa_value(scale_down, "period_seconds", "periodSeconds", 60)),
                 }],
             }
-    triggers: list[dict[str, Any]] = []
-    if not bool(_hpa_value(hot_pod, "replace_cpu_trigger", "replaceCpuTrigger", False)):
-        triggers.append({
-            "type": "cpu",
-            "metricType": "Utilization",
-            "metadata": {"value": str(int(_hpa_value(
-                values, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70
-            )))},
-        })
-    triggers.append({
-        "type": "prometheus",
-        "name": "total-effective-cpu" if strategy == "replica_demand" else "hot-pod-cpu",
-        "metricType": "AverageValue" if strategy == "replica_demand" else "Value",
-        "metadata": {
-            "serverAddress": metrics_url.rstrip("/"),
-            "query": query,
-            "threshold": metric_threshold,
-            "activationThreshold": "0",
-            "ignoreNullValues": "false",
-        },
-    })
+    triggers = []
+    annotations = {}
+    if cpu_enabled:
+        cpu = _hpa(name, namespace, values)["spec"]["metrics"][0]
+        resource = cpu.get("containerResource") or cpu["resource"]
+        metadata = {"value": str(resource["target"]["averageUtilization"])}
+        if cpu["type"] == "ContainerResource":
+            metadata["containerName"] = resource["container"]
+        triggers.append({"type": "cpu", "metricType": "Utilization", "metadata": metadata})
+    for settings in active:
+        triggers.append(_prometheus_cpu_trigger(name, namespace, settings, resources, metrics_url, startup_grace))
+        if str(settings.get("source", "")).strip().lower() == "thread_stats_excluding_jit":
+            annotations["ckc.dev/cpu-startup-grace-period"] = startup_grace
+    minimum = int(_hpa_value(values, "min_replicas", "minReplicas", 1))
+    maximum = int(_hpa_value(values, "max_replicas", "maxReplicas", 1))
+    fallback_spec = {}
+    if fallback is not None:
+        if not isinstance(fallback, Mapping):
+            raise ValueError("KEDA fallback must be an object")
+        failures = _hpa_value(fallback, "failure_threshold", "failureThreshold", None)
+        replicas = fallback.get("replicas")
+        mode = fallback.get("behavior", "static")
+        if type(failures) is not int or failures < 0:
+            raise ValueError("KEDA fallback failureThreshold must be a non-negative integer")
+        if type(replicas) is not int or not max(1, minimum) <= replicas <= maximum:
+            raise ValueError("KEDA fallback replicas must be within the configured replica limits")
+        if mode not in {"static", "currentReplicas", "currentReplicasIfHigher", "currentReplicasIfLower"}:
+            raise ValueError(f"Unknown KEDA fallback behavior: {mode!r}")
+        fallback_spec = {"fallback": {"failureThreshold": failures, "replicas": replicas, "behavior": mode}}
     return {
         "apiVersion": "keda.sh/v1alpha1",
         "kind": "ScaledObject",
-        "metadata": _metadata(name, namespace, {"ckc.dev/component": "application"}),
+        "metadata": {
+            **_metadata(name, namespace, {
+                "ckc.dev/component": "application",
+                **({"ckc.dev/thread-stats-autoscaling": "true"} if annotations else {}),
+            }),
+            **({"annotations": annotations} if annotations else {}),
+        },
         "spec": {
             "scaleTargetRef": {"name": name},
             "pollingInterval": int(_hpa_value(hot_pod, "polling_interval_seconds", "pollingIntervalSeconds", 15)),
-            "minReplicaCount": int(_hpa_value(values, "min_replicas", "minReplicas", 1)),
-            "maxReplicaCount": int(_hpa_value(values, "max_replicas", "maxReplicas", 1)),
+            "minReplicaCount": minimum,
+            "maxReplicaCount": maximum,
             "advanced": {"horizontalPodAutoscalerConfig": {"behavior": behavior}},
             "triggers": triggers,
+            **fallback_spec,
         },
     }
 
 
-def _scaled_object(
+def _topic_autoscaler(
     name: str,
     namespace: str,
     values: Mapping[str, Any],
@@ -574,12 +701,15 @@ def _scaled_object(
     group: str,
     kafka_bootstrap: str,
     kafka_tls: bool,
+    resources: Mapping[str, Any],
+    metrics_url: str | None,
 ) -> dict[str, Any] | None:
-    if not values.get("enabled"):
+    autoscaler = _cpu_autoscaler(name, namespace, values, resources, metrics_url)
+    if autoscaler is None:
         return None
     kafka_lag = values.get("kafka_lag") or values.get("kafkaLag") or {}
     if not kafka_lag or not kafka_lag.get("enabled", True):
-        return _hpa(name, namespace, values)
+        return autoscaler
     if not kafka_bootstrap:
         raise ValueError("KEDA Kafka lag autoscaling requires Kafka bootstrap servers")
     lag_threshold = int(_hpa_value(kafka_lag, "lag_threshold", "lagThreshold", 1000))
@@ -595,6 +725,27 @@ def _scaled_object(
     ))
     if offset_reset_policy not in {"earliest", "latest"}:
         raise ValueError("KEDA Kafka offsetResetPolicy must be earliest or latest")
+    lag_trigger = {
+        "type": "kafka",
+        "name": "consumer-lag",
+        "metricType": "AverageValue",
+        "metadata": {
+            "bootstrapServers": kafka_bootstrap,
+            "consumerGroup": group,
+            "topic": topic,
+            "lagThreshold": str(lag_threshold),
+            "activationLagThreshold": str(activation_lag_threshold),
+            "offsetResetPolicy": offset_reset_policy,
+            "allowIdleConsumers": "false",
+            "fullMetadata": "false",
+            **({"tls": "enable"} if kafka_tls else {}),
+        },
+    }
+    if autoscaler["kind"] == "ScaledObject":
+        autoscaler["spec"]["triggers"].append(lag_trigger)
+        return autoscaler
+
+    # Preserve the original scaling policies for Kafka lag with built-in CPU.
     if uses_kubernetes_scaling_policy(values):
         behavior = _default_hpa_behavior(values)
     else:
@@ -642,22 +793,7 @@ def _scaled_object(
                         values, "target_cpu_utilization_percentage", "targetCPUUtilizationPercentage", 70
                     )))},
                 },
-                {
-                    "type": "kafka",
-                    "name": "consumer-lag",
-                    "metricType": "AverageValue",
-                    "metadata": {
-                        "bootstrapServers": kafka_bootstrap,
-                        "consumerGroup": group,
-                        "topic": topic,
-                        "lagThreshold": str(lag_threshold),
-                        "activationLagThreshold": str(activation_lag_threshold),
-                        "offsetResetPolicy": offset_reset_policy,
-                        "allowIdleConsumers": "false",
-                        "fullMetadata": "false",
-                        **({"tls": "enable"} if kafka_tls else {}),
-                    },
-                },
+                lag_trigger,
             ],
         },
     }
@@ -1086,7 +1222,7 @@ def render_project_manifests(plan: Mapping[str, Any], bindings: DeploymentBindin
         ])
         hpa_values = copy.deepcopy(configuration.get("hpa") or {})
         hpa_values.update(values.get("hpa") or {})
-        application_hpa = _combined_autoscaler(
+        application_hpa = _cpu_autoscaler(
             "ckc-demo",
             bindings.application_namespace,
             hpa_values,
@@ -1138,10 +1274,12 @@ def render_project_manifests(plan: Mapping[str, Any], bindings: DeploymentBindin
             topic = topics.get(workload_name)
             if not topic:
                 raise ValueError(f"Deployment plan does not contain the Kafka topic for {workload_name}")
-            autoscaler = _scaled_object(
+            autoscaler = _topic_autoscaler(
                 deployment_name, bindings.application_namespace, workload.get("hpa") or {},
                 topic=topic,
                 group=group_id,
+                resources=workload.get("resources") or resources,
+                metrics_url=bindings.autoscaling_metrics_url,
                 kafka_bootstrap=bindings.kafka_bootstrap,
                 kafka_tls=bindings.kafka_security_protocol.strip().upper() in {"SSL", "SASL_SSL"},
             )

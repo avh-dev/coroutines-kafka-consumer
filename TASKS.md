@@ -236,6 +236,8 @@
 | [DEMO-117](#demo-117) | Simplify application Thread Stats categories. | DONE |
 | [DEMO-118](#demo-118) | Use warm-up attempt results for demo metrics and library logs for audit evidence. | DONE |
 | [DEMO-119](#demo-119) | Use Thread Stats 0.5.0 starter configuration in CKC Demo. | DONE |
+| [DEMO-120](#demo-120) | Make Spring Kafka lifecycle commits configurable and default to BATCH. | DONE |
+| [DEMO-121](#demo-121) | Integrate Thread Stats 0.6.0 and adaptive readiness in CKC Demo. | DONE |
 | [INFRA-1](#infra-1) | Add AWS runner and load-lab scaffolding for reproducible cloud load and resiliency testing.                                                                                                          | DONE |
 | [INFRA-2](#infra-2) | Restructure AWS and shared observability assets, update local environment wiring, and align packaging scripts for demo services.                                                                    | DONE |
 | [INFRA-3](#infra-3) | Split lab lifecycle from test-run orchestration, move app/stubs deployment to Helm profiles, add MSK-backed minimal lab profile, and switch the AWS runner to a public-subnet SSM-only setup without NAT. | DONE |
@@ -659,6 +661,10 @@
 | [INFRA-439](#infra-439) | Compare Spring Kafka and CKC autoscaling under an HTTP downstream slowdown at 3,000 TPS. | DONE |
 | [INFRA-440](#infra-440) | Separate delivery losses from remaining messages after drain timeout. | DONE |
 | [INFRA-441](#infra-441) | Show actual chaos intervals with compact cards in experiment timelines. | DONE |
+| [INFRA-442](#infra-442) | Combine independent KEDA CPU signals and handle missing metrics. | DONE |
+| [INFRA-443](#infra-443) | Compare four autoscaling strategies under HTTP slowdown at 3,000 TPS after Spring Kafka calibration. | IN_PROGRESS |
+| [INFRA-444](#infra-444) | Combine per-topic Thread Stats CPU signals with Kafka lag in KEDA and reports. | DONE |
+| [INFRA-445](#infra-445) | Exclude pod startup from KEDA Thread Stats CPU signals. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8441,3 +8447,131 @@ The reviewed smoke report is under `.tmp/infra-441/smoke/selected/report.md`.
 Pre-merge checks: 20 shared report tests and 108 AWS tests pass; internal-lab passes 308 of 309 tests,
 including all 68 report tests. The known package-latest-report fixture failure selects existing local
 smoke results instead of its temporary AWS fixture, as recorded in INFRA-440.
+
+<a id="infra-442"></a>
+### INFRA-442 - Make KEDA CPU signals resilient
+
+_Date: 2026-12-20_
+
+Combine total and hottest-pod CPU signals with optional Kubernetes CPU.
+Use per-pod container CPU when Thread Stats is missing, and configure KEDA fallback.
+
+Starting values under `application.hpa` for the combined comparison:
+
+```yaml
+enabled: true
+min_replicas: 1
+max_replicas: 12
+cpu_trigger_enabled: false
+target_cpu_utilization_percentage: 75
+prometheus_cpu:
+  replica_demand:
+    target_utilization_percentage: 75
+    averaging_window: 60s
+    observation_window: 1m
+    query_step: 15s
+    aggregation: average
+  hot_pod_percentage:
+    threshold_percentage: 100
+    averaging_window: 60s
+    observation_window: 1m
+    query_step: 15s
+    aggregation: average
+fallback:
+  failureThreshold: 3
+  replicas: 6
+  behavior: currentReplicasIfHigher
+```
+
+Each Prometheus signal accepts `enabled`, `averaging_window`, `observation_window`,
+`query_step`, and `aggregation`. Defaults are 30s, 2m, 15s, and `max`. The built-in CPU
+threshold applies when `cpu_trigger_enabled` is true. The report exposes per-trigger
+container CPU substitution queries. Use saved HPA target/current metrics and the
+`SuccessfulRescale` events to attribute replica changes, and
+`ckc_scaledobject_condition{condition="Fallback"}` to identify KEDA fallback.
+
+Validation on optilab used a temporary deployment with synthetic Thread Stats samples
+and real cAdvisor and Kubernetes Metrics Server data. Both external metrics and the
+resource CPU metric appeared in the generated HPA. The outage scaled from one to six
+replicas, retained eight when manually raised during the outage, and returned to one
+after restoring the endpoint. The fallback condition was scraped before, during, and
+after the outage. A replica-demand-only check also reached six on an HTTP error.
+
+Shared tests passed (198), including real PromQL execution with promtool. AWS tests
+passed (108). The same generated queries passed synthetic input checks on
+VictoriaMetrics v1.102.1, the AWS runner's version. Internal-lab tests passed 308 of
+309, with the existing package-latest-report fixture issue recorded in INFRA-440.
+
+Review follow-up uses 60s rates and a 1m average with a 15s step in the comparison.
+The startup regression confirms that prior container CPU still contributes briefly
+after Thread Stats becomes available and then ages out of both signals.
+
+Internal-lab saves Kubernetes SuccessfulRescale events under
+`diagnostics/hpa-events.jsonl` for each run. The Evidence Bundle preserves that
+file under `diagnostics/targets/<target>/`. Collection was verified against a
+temporary Kubernetes event on optilab. Shared and AWS suites passed (199 and
+108 tests). Internal-lab passed 309 of 310 with the existing packaging fixture issue.
+
+<a id="infra-443"></a>
+### INFRA-443 - Calibrate and compare autoscaling under HTTP slowdown
+
+_Date: 2026-12-20_
+
+Register the Spring Kafka calibration and the initial three-target Spring Kafka and CKC comparison.
+In the first 18-minute calibration, CPU drove all three deployments to their replica limits before the slowdown.
+In the 40-minute calibration with 600-second scale-down stabilization, Kafka lag triggered scale-out for order and batch.
+Add a 35-minute CPU-only calibration starting with one pod per topic at 400m CPU and 80% target utilization.
+The first CPU-only run reached all replica limits during ramp-up and sustained 4,000 TPS through the slowdown.
+Increase order and batch HTTP delays, use 8 and 6 pollers per pod, and allow five replicas each.
+Use 160 and 120 partitions so each poller gets five partitions at four replicas and four at five replicas.
+The second CPU-only calibration reached 5/5/3 replicas before the slowdown. Use its 3,000 TPS ramp samples at 615–735 s (run 20261221T082531Z) to size the comparison.
+At 1,241/1,158/601 records per second, processing averaged 9.13/7.56/10.47 ms and HTTP call rates per record were 0.270/0.423/1.000.
+Increasing flavour/registry/ETA from 18/6/4 ms to 86/41/7 ms implies about 34.1/25.9/8.1 busy pollers, up from 11.3/8.7/6.3.
+The measured CPU excluding JIT was 2.25 cores. At 320m per pod, seven to eight combined pods with 4/3/2 pollers should have baseline headroom and risk backlog during the slowdown.
+Compare with 80/60/27 pollers per combined pod, 8/6/6 per dedicated lag-scaled pod (40/30/18 at maximum), and CKC with one dispatcher thread.
+Use BATCH for Spring order and batch. Target 300 records per replica for each lifecycle topic and retain 1,800 for telemetry with five-second auto-commit.
+All four targets use Thread Stats at 80% total and 100% hottest pod with 400m requested CPU. Measure against a one-second E2E target throughout the run, slow HTTP during minutes 25–35 and cool down for five minutes.
+Validate peak poller capacity at the shared HPA maximum while keeping initial replicas and partition sizing unchanged.
+All six ScaledObjects passed Kubernetes server dry-run. The four-target load experiment is pending.
+
+<a id="demo-120"></a>
+### DEMO-120 - Configure Spring Kafka lifecycle acknowledgements
+
+_Date: 2026-12-21_
+
+Use Spring Kafka's default BATCH acknowledgement for order and batch in the spring-kafka profile.
+Keep TIME selectable for reproducing earlier measurements. Preserve telemetry auto-commit.
+
+<a id="infra-444"></a>
+### INFRA-444 - Combine per-topic CPU and Kafka lag triggers
+
+_Date: 2026-12-21_
+
+Use each topic deployment's CPU request and pod selector for both Thread Stats triggers.
+Keep lag, fallback and optional Metrics Server CPU in the same ScaledObject and report their settings.
+Preserve existing per-topic scaling defaults for experiments without Prometheus CPU signals.
+
+<a id="infra-445"></a>
+### INFRA-445 - Exclude pod startup from KEDA CPU scaling
+
+_Date: 2026-12-21_
+
+Exclude warming containers from both Thread Stats CPU signals and keep the current replica count as the scale-down floor during warmup.
+Preserve KEDA fallback for missing metrics after warmup and keep Kafka lag and Metrics Server CPU independent.
+Use a 90-second grace period in the four-target comparison and add a CKC-only calibration at 3,000 TPS.
+
+Wait for the new Deployment's first state scrape before registering CPU ScaledObjects. Continue with KEDA fallback enabled if the state scrape times out.
+Validate both CPU queries with promtool and VictoriaMetrics v1.102.1 and validate the calibration and comparison ScaledObjects with server dry-run.
+Replay CKC metrics from experiment `20261221T120056Z`. The two startup peaks of 327.12% and 191.74% both become the neutral 100% signal. The replay uses historical deployment status and pod readiness to reconstruct replica inputs.
+On an isolated optilab workload, KEDA holds one replica during cold startup and scales to two fallback replicas after sustained Thread Stats loss or loss of the Prometheus endpoint.
+
+<a id="demo-121"></a>
+### DEMO-121 - Integrate Thread Stats adaptive readiness
+
+_Date: 2026-12-22_
+
+Upgrade the demo starter and Kafka Java agent to Thread Stats 0.6.0.
+Expose adaptive readiness through Actuator probes across demo profiles.
+Preserve existing thread groups and CPU concentration metrics.
+Verify the probe states and diagnostic endpoints over Armeria HTTP.
+Verify both resolved artifacts against Maven Central.

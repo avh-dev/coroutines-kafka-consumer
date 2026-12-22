@@ -114,6 +114,32 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual("JDK", values["env"]["modelSyncHttpClient"])
         self.assertEqual("DEFAULT", values["env"]["jdkHttpClientExecutor"])
 
+    def test_shared_hpa_checks_peak_capacity_without_changing_startup_replicas(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            definition_path, profiles_path = canonical_inputs(Path(directory))
+
+            def plan(maximum, partitions):
+                return plan_target(
+                    definition_path=definition_path, consumer_profiles_path=profiles_path,
+                    profile_name="spring-kafka", output_dir=Path(directory), repo_dir=REPO_ROOT,
+                    target={
+                        "application": {"replicas": 1, "hpa": {"enabled": True, "max_replicas": maximum}},
+                        "planning_latency": {"order_ms": 1, "batch_ms": 1, "telemetry_ms": 1},
+                        "planning_headroom_percent": 30,
+                        "order_partitions": partitions, "order_pollers": 4,
+                    },
+                )
+
+            result, values = plan(6, 20)
+            self.assertEqual(1, values["replicaCount"])
+            order = next(t for t in result["topics"] if t["name"] == "order")
+            self.assertEqual(6, order["capacity_replicas"])
+            self.assertEqual(4, order["poll_loop_concurrency"])
+            with self.assertRaisesRegex(ValueError, "planned capacity is insufficient"):
+                plan(4, 20)
+            with self.assertRaisesRegex(ValueError, "planned capacity is insufficient"):
+                plan(6, 16)
+
     def test_rejects_spring_pollers_below_headroom_capacity(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             definition_path, profiles_path = canonical_inputs(Path(directory))

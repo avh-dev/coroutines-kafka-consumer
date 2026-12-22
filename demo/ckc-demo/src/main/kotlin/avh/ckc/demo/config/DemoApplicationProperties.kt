@@ -25,6 +25,8 @@ data class DemoApplicationProperties(
         var consumer: KafkaConsumer = KafkaConsumer()
     )
 
+    enum class SpringLifecycleAckMode { BATCH, TIME }
+
     data class KafkaConsumer(
         var assignmentStrategy: String? = null,
         var fetchMinBytes: Int = 1,
@@ -33,7 +35,8 @@ data class DemoApplicationProperties(
         var maxPollIntervalMs: Int = 300_000,
         var fetchMaxBytes: Int = 50 * 1024 * 1024,
         var maxPartitionFetchBytes: Int = 1024 * 1024,
-        var commitIntervalMs: Int = 5_000
+        var commitIntervalMs: Int = 5_000,
+        var springLifecycleAckMode: SpringLifecycleAckMode = SpringLifecycleAckMode.BATCH
     )
 
     data class KafkaConsumerOverrides(

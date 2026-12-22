@@ -59,7 +59,7 @@ class SpringKafkaProfileConfiguration {
             setConcurrency(properties.consumers.order.pollLoopConcurrency)
             setCommonErrorHandler(demoProcessingErrorHandler(properties))
             containerProperties.setMicrometerEnabled(properties.springKafkaListenerMetricsEnabled)
-            configureTimeBasedCommits(properties)
+            configureLifecycleCommits(properties)
         }
 
     @Bean
@@ -88,7 +88,7 @@ class SpringKafkaProfileConfiguration {
             setConcurrency(properties.consumers.batch.pollLoopConcurrency)
             setCommonErrorHandler(demoProcessingErrorHandler(properties))
             containerProperties.setMicrometerEnabled(properties.springKafkaListenerMetricsEnabled)
-            configureTimeBasedCommits(properties)
+            configureLifecycleCommits(properties)
         }
 
     @Bean
@@ -152,10 +152,17 @@ class SpringKafkaProfileConfiguration {
         )
     }
 
-    private fun ConcurrentKafkaListenerContainerFactory<*, *>.configureTimeBasedCommits(
+    private fun ConcurrentKafkaListenerContainerFactory<*, *>.configureLifecycleCommits(
         properties: DemoApplicationProperties
     ) {
-        containerProperties.ackMode = ContainerProperties.AckMode.TIME
-        containerProperties.ackTime = properties.kafka.consumer.commitIntervalMs.toLong()
+        val consumer = properties.kafka.consumer
+        when (consumer.springLifecycleAckMode) {
+            DemoApplicationProperties.SpringLifecycleAckMode.BATCH ->
+                containerProperties.ackMode = ContainerProperties.AckMode.BATCH
+            DemoApplicationProperties.SpringLifecycleAckMode.TIME -> {
+                containerProperties.ackMode = ContainerProperties.AckMode.TIME
+                containerProperties.ackTime = consumer.commitIntervalMs.toLong()
+            }
+        }
     }
 }

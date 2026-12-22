@@ -16,6 +16,9 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["list", "watch"]
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    verbs: ["list", "watch"]
   - apiGroups: ["autoscaling"]
     resources: ["horizontalpodautoscalers"]
     verbs: ["list", "watch"]
@@ -29,6 +32,28 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: ckc-warmup-kafka-state
+subjects:
+  - kind: ServiceAccount
+    name: ckc-warmup-kafka-state
+    namespace: ckc-perf
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ckc-workload-state-crd-discovery
+rules:
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ckc-workload-state-crd-discovery
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ckc-workload-state-crd-discovery
 subjects:
   - kind: ServiceAccount
     name: ckc-warmup-kafka-state
@@ -58,7 +83,30 @@ spec:
             - --namespaces=ckc-perf
             - --resources=pods,deployments,horizontalpodautoscalers
             - --metric-labels-allowlist=pods=[ckc_run_id]
-            - --metric-allowlist=kube_pod_labels,kube_pod_created,kube_pod_container_resource_requests,kube_pod_container_resource_limits,kube_pod_status_ready,kube_pod_container_status_restarts_total,kube_deployment_status_replicas,kube_horizontalpodautoscaler_info,kube_horizontalpodautoscaler_spec_target_metric,kube_horizontalpodautoscaler_status_target_metric
+            - --metric-allowlist=ckc_scaledobject_condition,kube_pod_status_phase,kube_pod_labels,kube_pod_created,kube_pod_container_resource_requests,kube_pod_container_resource_limits,kube_pod_status_ready,kube_pod_container_status_restarts_total,kube_deployment_status_replicas,kube_deployment_status_replicas_ready,kube_deployment_spec_replicas,kube_deployment_created,kube_horizontalpodautoscaler_info,kube_horizontalpodautoscaler_spec_target_metric,kube_horizontalpodautoscaler_status_target_metric,kube_horizontalpodautoscaler_status_desired_replicas
+            - |
+              --custom-resource-state-config=
+              kind: CustomResourceStateMetrics
+              spec:
+                resources:
+                  - groupVersionKind:
+                      group: keda.sh
+                      version: v1alpha1
+                      kind: ScaledObject
+                    metricNamePrefix: ckc_scaledobject
+                    labelsFromPath:
+                      namespace: [metadata, namespace]
+                      scaledobject: [metadata, name]
+                    metrics:
+                      - name: condition
+                        help: KEDA ScaledObject status condition.
+                        each:
+                          type: Gauge
+                          gauge:
+                            path: [status, conditions]
+                            labelsFromPath:
+                              condition: [type]
+                            valueFrom: [status]
           ports:
             - name: metrics
               containerPort: 8080
