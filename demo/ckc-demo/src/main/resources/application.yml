@@ -30,6 +30,12 @@ thread-stats:
   metrics:
     enabled: ${THREAD_STATS_METRICS_ENABLED:true}
     category-order-prefix-enabled: true
+  readiness:
+    enabled: ${THREAD_STATS_READINESS_ENABLED:false}
+    auto-start: true
+    start-after: ${THREAD_STATS_READINESS_START_AFTER:60s}
+    window: ${THREAD_STATS_READINESS_WINDOW:30s}
+    timeout: ${THREAD_STATS_READINESS_TIMEOUT:240s}
   cpu-concentration:
     enabled: true
     thresholds: ["0.5", "0.9", "0.99"]
@@ -301,6 +307,10 @@ demo:
         max-partition-fetch-bytes: ${TELEMETRY_KAFKA_CONSUMER_MAX_PARTITION_FETCH_BYTES:${KAFKA_CONSUMER_MAX_PARTITION_FETCH_BYTES:1048576}}
 
 management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
   endpoints:
     web:
       exposure:

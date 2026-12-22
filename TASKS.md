@@ -237,6 +237,7 @@
 | [DEMO-118](#demo-118) | Use warm-up attempt results for demo metrics and library logs for audit evidence. | DONE |
 | [DEMO-119](#demo-119) | Use Thread Stats 0.5.0 starter configuration in CKC Demo. | DONE |
 | [DEMO-120](#demo-120) | Make Spring Kafka lifecycle commits configurable and default to BATCH. | DONE |
+| [DEMO-121](#demo-121) | Integrate Thread Stats 0.6.0 and adaptive readiness in CKC Demo. | DONE |
 | [INFRA-1](#infra-1) | Add AWS runner and load-lab scaffolding for reproducible cloud load and resiliency testing.                                                                                                          | DONE |
 | [INFRA-2](#infra-2) | Restructure AWS and shared observability assets, update local environment wiring, and align packaging scripts for demo services.                                                                    | DONE |
 | [INFRA-3](#infra-3) | Split lab lifecycle from test-run orchestration, move app/stubs deployment to Helm profiles, add MSK-backed minimal lab profile, and switch the AWS runner to a public-subnet SSM-only setup without NAT. | DONE |
@@ -8563,3 +8564,14 @@ Wait for the new Deployment's first state scrape before registering CPU ScaledOb
 Validate both CPU queries with promtool and VictoriaMetrics v1.102.1 and validate the calibration and comparison ScaledObjects with server dry-run.
 Replay CKC metrics from experiment `20261221T120056Z`. The two startup peaks of 327.12% and 191.74% both become the neutral 100% signal. The replay uses historical deployment status and pod readiness to reconstruct replica inputs.
 On an isolated optilab workload, KEDA holds one replica during cold startup and scales to two fallback replicas after sustained Thread Stats loss or loss of the Prometheus endpoint.
+
+<a id="demo-121"></a>
+### DEMO-121 - Integrate Thread Stats adaptive readiness
+
+_Date: 2026-12-22_
+
+Upgrade the demo starter and Kafka Java agent to Thread Stats 0.6.0.
+Expose adaptive readiness through Actuator probes across demo profiles.
+Preserve existing thread groups and CPU concentration metrics.
+Verify the probe states and diagnostic endpoints over Armeria HTTP.
+Verify both resolved artifacts against Maven Central.
