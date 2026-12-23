@@ -60,7 +60,8 @@ SOURCES = (
 )
 
 THREAD_CATEGORIES = (
-    "JIT compiler and GC threads have separate categories. Other includes service executors "
+    "JIT compiler and GC threads have separate categories. The JIT category includes c1, c2, "
+    "and other-compiler. Historical runs show native-jit. Other includes service executors "
     "and remaining native JVM threads."
 )
 CPU_NOTE = "CPU utilization over the Thread Stats observation interval, as a percentage of one core."

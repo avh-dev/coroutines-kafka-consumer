@@ -1013,7 +1013,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual("http://10.0.0.10:8428", thread_stats["metadata"]["serverAddress"])
         query = thread_stats["metadata"]["query"]
         self.assertIn('namespace="ckc-app"', query)
-        self.assertIn('group!="native-jit"', query)
+        self.assertIn('category!~"([0-9]+[.] )?jit"', query)
         self.assertIn('or on (namespace, pod)', query)
         self.assertIn('[30s]', query)
         self.assertIn('[1m:15s]', query)
@@ -1058,7 +1058,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual((1, 6), (scaler["spec"]["minReplicaCount"], scaler["spec"]["maxReplicaCount"]))
         self.assertEqual(("prometheus", "AverageValue"), (trigger["type"], trigger["metricType"]))
         self.assertEqual("0.5525", trigger["metadata"]["threshold"])
-        self.assertIn('group!="native-jit"', trigger["metadata"]["query"])
+        self.assertIn('category!~"([0-9]+[.] )?jit"', trigger["metadata"]["query"])
 
     def test_short_aws_ckc_qualification_uses_native_cpu_hpa_and_main_kafka_warmup(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hpa-50k-30m.yaml"
@@ -1196,7 +1196,7 @@ class DeploymentPlanTest(unittest.TestCase):
             trigger["type"], trigger["metricType"], trigger["metadata"]["threshold"],
         ))
         query = trigger["metadata"]["query"]
-        self.assertIn('group!="native-jit"', query)
+        self.assertIn('category!~"([0-9]+[.] )?jit"', query)
         self.assertNotIn("container_cpu_usage_seconds_total", query)
         self.assertIn("container_start_time_seconds", query)
         self.assertIn("kube_pod_status_phase", query)
@@ -1274,7 +1274,7 @@ class DeploymentPlanTest(unittest.TestCase):
                     else:
                         self.assertIn('[60s]', trigger["metadata"]["query"])
                         self.assertIn('[1m:15s]', trigger["metadata"]["query"])
-                        self.assertIn('group!="native-jit"', trigger["metadata"]["query"])
+                        self.assertIn('category!~"([0-9]+[.] )?jit"', trigger["metadata"]["query"])
 
                     hot_pod = app["configuration"]["hpa"]["hot_pod_cpu"]
                     hot_pod["scale_up"] = {"max_pods": 2}
@@ -1382,7 +1382,7 @@ class DeploymentPlanTest(unittest.TestCase):
                 else:
                     self.assertIn('[30s]', trigger["metadata"]["query"])
                     self.assertIn('[1m:15s]', trigger["metadata"]["query"])
-                    self.assertIn('group!="native-jit"', trigger["metadata"]["query"])
+                    self.assertIn('category!~"([0-9]+[.] )?jit"', trigger["metadata"]["query"])
                 behavior = spec["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
                 self.assertEqual("0.1", behavior["scaleUp"]["tolerance"])
                 self.assertEqual([{"type": "Pods", "value": 2, "periodSeconds": 60}], behavior["scaleUp"]["policies"])

@@ -63,7 +63,7 @@ class KedaCpuTest(unittest.TestCase):
                         self.assertIn(f'namespace="{namespace}"', trigger["metadata"]["query"])
 
     def test_report_lists_all_signals_and_fallback(self):
-        from experiment_report.autoscaling import describe_autoscaler, read_autoscaling_evidence
+        from experiment_report.autoscaling import describe_autoscaler, prometheus_cpu_signal, read_autoscaling_evidence
         from experiment_report.markdown import render_autoscaling_details
 
         hpa = {
@@ -90,6 +90,8 @@ class KedaCpuTest(unittest.TestCase):
                          "KEDA fallback replicas: 6"):
                 self.assertIn(text, details)
             if source:
+                self.assertEqual("Thread Stats CPU, excluding JIT", prometheus_cpu_signal(source["prometheus_triggers"]))
+                self.assertIn('category!~"([0-9]+[.] )?jit"', details)
                 self.assertIn("s1-prometheus", details)
                 self.assertIn("s2-prometheus", details)
                 self.assertNotIn("Pods using container CPU", details)
@@ -155,14 +157,14 @@ class KedaCpuTest(unittest.TestCase):
         def started(name, values="1+0x24"):
             return pod("container_start_time_seconds", name, values, ',container="demo"')
 
-        def cpu(name, values, group="worker"):
-            return pod("thread_stats_cpu_seconds_total", name, values, f',group="{group}"')
+        def cpu(name, values, group="worker", category="1. business"):
+            return pod("thread_stats_cpu_seconds_total", name, values, f',group="{group}",category="{category}"')
 
         old = [phase("a"), started("a")]
         young = [phase("b", "_x14 1+0x9"), started("b", "_x14 150+0x9")]
         restart = [
             phase("a"), started("a", "1+0x14 150+0x9"),
-            cpu("a", "0+2x14 0+40x8 322"), cpu("a", "0+20x24", "native-jit"),
+            cpu("a", "0+2x14 0+40x8 322"), cpu("a", "0+20x24", "native-jit", "6. jit"),
         ]
         tests = []
         cases = [
@@ -187,9 +189,21 @@ class KedaCpuTest(unittest.TestCase):
                 *old, *young, cpu("a", "0+6x24"),
             ], 200, (0.9, 100)),
             ("restart excludes the same pod even with historical CPU", 1, 1, "1+0x24", restart, 160, (0.3, 100)),
-            ("zero and JIT after grace", 1, 1, "1+0x24", [
-                *old, cpu("a", "0+0x24"), cpu("a", "0+10x24", "native-jit"),
+            ("legacy and split JIT after grace", 1, 1, "1+0x24", [
+                *old, cpu("a", "0+0x24"),
+                cpu("a", "0+10x24", "native-jit", "6. jit"),
+                cpu("a", "0+10x24", "c1", "6. jit"),
+                cpu("a", "0+10x24", "c2", "7. jit"),
+                cpu("a", "0+10x24", "other-compiler", "jit"),
             ], 200, (0, 0)),
+            ("non-JIT CPU with numbered and unnumbered categories", 1, 1, "1+0x24", [
+                *old, cpu("a", "0+1x24"),
+                cpu("a", "0+2x24", "native-gc", "7. gc"),
+                cpu("a", "0+1x24", "main", "other"),
+            ], 200, (0.4, 100)),
+            ("remaining JIT series do not mask missing application CPU", 1, 1, "1+0x24", [
+                *old, cpu("a", "0+1x18 stale _ _ _ _ _"), cpu("a", "0+10x24", "c2", "6. jit"),
+            ], 200, None),
             ("partial Thread Stats absence", 2, 2, "1+0x24", [
                 *old, *young, cpu("b", "_x14 0+1x9"),
             ], 240, None),

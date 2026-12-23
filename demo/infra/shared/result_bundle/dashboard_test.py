@@ -683,6 +683,8 @@ class DashboardTest(unittest.TestCase):
         panel = row["panels"][0]
 
         self.assertIn("JIT compiler and GC threads have separate categories", panel["description"])
+        self.assertIn("c1, c2, and other-compiler", panel["description"])
+        self.assertIn("Historical runs show native-jit", panel["description"])
         self.assertIn("Other includes service executors", panel["description"])
         self.assertIn("remaining native JVM threads", panel["description"])
 

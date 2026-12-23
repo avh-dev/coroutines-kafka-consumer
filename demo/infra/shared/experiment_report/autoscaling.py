@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from experiment_orchestration.contract import JIT_CATEGORY_PATTERN
+
 from .model import TargetReport
 from .warmup import cpu_cores
 
@@ -58,6 +60,9 @@ CPU_METRIC_JOBS = {
 }
 PROMQL_STRING = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)""")
 PROMQL_DURATION = r"(?:[0-9]+(?:ms|[smhdwy]))+"
+JIT_EXCLUSION = re.compile(
+    rf'\bcategory\s*!~\s*"{re.escape(JIT_CATEGORY_PATTERN)}"|\bgroup\s*!=\s*"native-jit"'
+)
 
 
 def promql_settings(query: str, scrape_config: dict[str, Any]) -> dict[str, str]:
@@ -120,7 +125,7 @@ def prometheus_cpu_signal(triggers: list[dict[str, Any]]) -> str | None:
             continue
         metrics = promql_settings(query, {}).get("Prometheus metrics", "").split(", ")
         if "thread_stats_cpu_seconds_total" in metrics:
-            if re.search(r'\bgroup\s*!=\s*"native-jit"', query):
+            if JIT_EXCLUSION.search(query):
                 return "Thread Stats CPU, excluding JIT"
             return "Thread Stats CPU"
         if "container_cpu_usage_seconds_total" in metrics:

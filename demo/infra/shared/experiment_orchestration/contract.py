@@ -16,6 +16,7 @@ from .workload import deep_merge, load_yaml, validate_resolved_test
 
 
 SCHEMA_VERSION = 2
+JIT_CATEGORY_PATTERN = r"([0-9]+[.] )?jit"
 WARMUP_KAFKA_CONTROL_TOPIC = "ckc.traffic-warmup.v6.control"
 WARMUP_KAFKA_DESTINATION_TOPICS = (
     "ckc.traffic-warmup.v6.order.events",

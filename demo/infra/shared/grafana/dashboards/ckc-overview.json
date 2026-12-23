@@ -7233,7 +7233,7 @@
         "spec": {
           "id": 180,
           "title": "Warmup Kafka CPU Usage by Group",
-          "description": "CPU utilization over the Thread Stats observation interval, as a percentage of one core. JIT compiler and GC threads have separate categories. Other includes service executors and remaining native JVM threads.",
+          "description": "CPU utilization over the Thread Stats observation interval, as a percentage of one core. JIT compiler and GC threads have separate categories. The JIT category includes c1, c2, and other-compiler. Historical runs show native-jit. Other includes service executors and remaining native JVM threads.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -21728,7 +21728,7 @@
         "spec": {
           "id": 89,
           "title": "CPU Usage by Group",
-          "description": "CPU utilization over the Thread Stats observation interval, as a percentage of one core. JIT compiler and GC threads have separate categories. Other includes service executors and remaining native JVM threads.",
+          "description": "CPU utilization over the Thread Stats observation interval, as a percentage of one core. JIT compiler and GC threads have separate categories. The JIT category includes c1, c2, and other-compiler. Historical runs show native-jit. Other includes service executors and remaining native JVM threads.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -22681,7 +22681,7 @@
         "spec": {
           "id": 96,
           "title": "Kafka CPU Usage by Group",
-          "description": "CPU utilization over the Thread Stats observation interval, as a percentage of one core. JIT compiler and GC threads have separate categories. Other includes service executors and remaining native JVM threads.",
+          "description": "CPU utilization over the Thread Stats observation interval, as a percentage of one core. JIT compiler and GC threads have separate categories. The JIT category includes c1, c2, and other-compiler. Historical runs show native-jit. Other includes service executors and remaining native JVM threads.",
           "links": [],
           "data": {
             "kind": "QueryGroup",

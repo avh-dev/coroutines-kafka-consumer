@@ -11,7 +11,7 @@ from typing import Any, Mapping
 
 import yaml
 
-from .contract import WARMUP_KAFKA_CONTROL_TOPIC, uses_kubernetes_scaling_policy
+from .contract import JIT_CATEGORY_PATTERN, WARMUP_KAFKA_CONTROL_TOPIC, uses_kubernetes_scaling_policy
 from .definition import ResolvedExperiment, ResolvedTarget
 
 
@@ -442,7 +442,7 @@ def _thread_stats_cpu_queries(
     # restart in the same pod takes its age from the new cAdvisor start time.
     age = f'(time() - ({started} or {match} {created}))'
     warming = f'({inventory} and {match} ({age} < {startup_grace}))'
-    counters = f'thread_stats_cpu_seconds_total{{{selector}, group!="native-jit"}}'
+    counters = f'thread_stats_cpu_seconds_total{{{selector}, category!~"{JIT_CATEGORY_PATTERN}"}}'
     rates = f'sum by (namespace, pod) (rate({counters}[{averaging_window}]))'
     cpu = (
         f'({rates} and {match} {counters} and {match} {running}'

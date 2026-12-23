@@ -54,6 +54,13 @@ The resulting YAML is deterministic and can be archived as desired-state
 evidence. Helm is represented only by explicitly versioned third-party releases;
 custom application and load-test resources do not require a chart in this plan.
 
+For KEDA signals using `thread_stats_excluding_jit`, the shared planner filters
+`thread_stats_cpu_seconds_total` with `category!~"([0-9]+[.] )?jit"`. The same
+matcher applies to total CPU, hottest-pod CPU, and the check for available CPU
+samples. Use it when diagnosing the no-JIT signal in Prometheus or Grafana.
+Reports recognize both this selector and the historical `group!="native-jit"`
+selector in archived manifests.
+
 ## Adaptive readiness
 
 The demo deployments in internal-lab and AWS probe

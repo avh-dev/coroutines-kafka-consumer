@@ -667,6 +667,7 @@
 | [INFRA-444](#infra-444) | Combine per-topic Thread Stats CPU signals with Kafka lag in KEDA and reports. | DONE |
 | [INFRA-445](#infra-445) | Exclude pod startup from KEDA Thread Stats CPU signals. | DONE |
 | [INFRA-446](#infra-446) | Use adaptive readiness probes in experiment deployments. | DONE |
+| [INFRA-449](#infra-449) | Support Thread Stats JIT categories in Kafka, autoscaling, and experiment reports. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8597,3 +8598,13 @@ Upgrade the demo starter and Kafka Java agent to 0.7.0 through the shared versio
 Split the demo JIT category into C1, C2, and other compiler groups while preserving category order and GC classification.
 Keep adaptive readiness opt-in with the 60/30/240-second defaults and verify that an interval at exactly one third JIT CPU resets the stable window.
 Verify the demo diagnostics, Prometheus labels, and HTTP probes, and run the existing Kafka classifier test with the new agent.
+
+<a id="infra-449"></a>
+### INFRA-449 - Support Thread Stats JIT categories
+
+_Date: 2026-12-23_
+
+Split Kafka JIT metrics into C1, C2, and other compiler groups, preserving category numbering and GC precedence.
+Filter both KEDA Thread Stats signals and their sample-presence checks by JIT category.
+Keep archived selectors readable in reports and verify the historical manifest from run `20261221T120056Z`.
+Validate the queries with promtool and check separate compiler legends for the demo and Kafka in both Grafana variants.

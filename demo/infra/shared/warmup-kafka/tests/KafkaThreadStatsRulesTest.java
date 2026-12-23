@@ -40,10 +40,14 @@ class KafkaThreadStatsRulesTest {
         check(classifier, ThreadOrigin.JAVA, "other", 9, "thread-stats-agent", "thread-stats-monitor");
         check(classifier, ThreadOrigin.JAVA, "other", 9, "jvm-system", "main", "Signal Dispatcher");
         check(classifier, ThreadOrigin.JAVA, "other", 9, "jdk-http-server", "HTTP-Dispatcher");
-        check(classifier, ThreadOrigin.JAVA, "other", 9, "other", "GC Thread#0", "C2 CompilerThre", "unknown");
+        check(classifier, ThreadOrigin.JAVA, "other", 9, "other",
+            "GC Thread#0", "C1 CompilerThre", "C2 CompilerThre", "JVMCI", "unknown");
 
-        check(classifier, ThreadOrigin.JVM_NATIVE, "jit", 7, "native-jit", "C2 CompilerThre", "c1 compilerthre");
-        check(classifier, ThreadOrigin.JVM_NATIVE, "gc", 8, "native-gc", "GC Thread#0", "G1 Conc#0", "ZWorker");
+        check(classifier, ThreadOrigin.JVM_NATIVE, "jit", 7, "c1", "c1 compilerthre", "C1 CompilerThread0");
+        check(classifier, ThreadOrigin.JVM_NATIVE, "jit", 7, "c2", "C2 CompilerThre", "C2 CompilerThread0");
+        check(classifier, ThreadOrigin.JVM_NATIVE, "jit", 7, "other-compiler", "CompilerThre", "JVMCI Compiler");
+        check(classifier, ThreadOrigin.JVM_NATIVE, "gc", 8, "native-gc",
+            "GC Thread#0", "G1 Conc#0", "ZWorker", "C1 Compiler GC Thread", "C2 Compiler GC Thread", "G1 JVMCI");
         check(classifier, ThreadOrigin.JVM_NATIVE, "other", 9, "native-vm", "VM Thread");
         check(classifier, ThreadOrigin.JVM_NATIVE, "other", 9, "native-service", "Service Thread", "Signal Dispatch");
         check(classifier, ThreadOrigin.JVM_NATIVE, "other", 9, "native-other", "unknown", "main", "executor-Fetch");
