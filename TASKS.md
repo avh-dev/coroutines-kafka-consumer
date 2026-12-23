@@ -668,6 +668,7 @@
 | [INFRA-445](#infra-445) | Exclude pod startup from KEDA Thread Stats CPU signals. | DONE |
 | [INFRA-446](#infra-446) | Use adaptive readiness probes in experiment deployments. | DONE |
 | [INFRA-449](#infra-449) | Support Thread Stats JIT categories in Kafka, autoscaling, and experiment reports. | DONE |
+| [INFRA-450](#infra-450) | Visualize Kafka ingress and consumer lag by partition in Grafana. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8608,3 +8609,17 @@ Split Kafka JIT metrics into C1, C2, and other compiler groups, preserving categ
 Filter both KEDA Thread Stats signals and their sample-presence checks by JIT category.
 Keep archived selectors readable in reports and verify the historical manifest from run `20261221T120056Z`.
 Validate the queries with promtool and check separate compiler legends for the demo and Kafka in both Grafana variants.
+
+<a id="infra-450"></a>
+### INFRA-450 - Visualize Kafka load and lag by partition
+
+_Date: 2026-12-23_
+
+Add side-by-side partition ingress and lag Bar gauges to the three event rows in the shared Grafana dashboard.
+Scope lag by consumer group and preserve observed zeroes while omitting unobserved values.
+Stitch exporter series by partition before calculating the ingress rate.
+Pair fallback offsets only when their scrape timestamps differ by at most 7.5 seconds.
+Verify exporter restarts, missing samples, and acceptable scrape skew with promtool and check replay in VictoriaMetrics.
+Distinguish compiler groups while preserving the aggregate JIT color.
+Verify both dashboard environments and check historical experiment `20261219T181626Z` in Grafana.
+Confirm 30 telemetry partitions with a 11.002–28.010 msg/s range and a 20.008 msg/s mean during the stable plateau.

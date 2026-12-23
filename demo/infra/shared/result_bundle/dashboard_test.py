@@ -3,12 +3,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from html import unescape
 from urllib.parse import parse_qs, urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
+
+import yaml
 
 from dashboard import (
     LAYOUT_SECTIONS,
@@ -21,8 +25,9 @@ from dashboard import (
     referenced_metric_names,
 )
 from prepare import has_parallel_consumer_target, prepare
+from partition_dashboard import TOPICS, generate as generate_partition_panels, ingress_expression, lag_expression
 from presentation import experiment_panel
-from thread_stats_dashboard import PANEL_SPECS, SOURCES, STACKED_PANELS, generate
+from thread_stats_dashboard import GROUP_PANELS, JIT_GROUP_COLORS, PANEL_SPECS, SOURCES, STACKED_PANELS, generate
 
 
 def dashboard_sections(layout):
@@ -177,6 +182,8 @@ class DashboardTest(unittest.TestCase):
         dashboard = read_dashboard(dashboard_path)
         row = next(panel for panel in dashboard["panels"] if panel["title"] == "Cauldron Events")
         for panel in row["panels"]:
+            if panel["type"] == "bargauge":
+                continue
             for target in panel["targets"]:
                 self.assertNotIn("topic", target["expr"])
                 self.assertNotIn("{{topic}}", target["legendFormat"])
@@ -262,8 +269,9 @@ class DashboardTest(unittest.TestCase):
         expected_controls = {
             "Application": ["pod", "pod_grouping"],
             "Topic Processing": ["duration_percentile"],
-            "Order Events": ["event_type_grouping"],
-            "Batch Events": ["event_type_grouping"],
+            "Order Events": ["event_type_grouping", "partition_consumer_group_order"],
+            "Batch Events": ["event_type_grouping", "partition_consumer_group_batch"],
+            "Cauldron Events": ["partition_consumer_group_telemetry"],
             "HTTP Downstream Calls": ["duration_percentile"],
             "Redis Calls": ["duration_percentile"],
             "Thread Stats": ["cpu_concentration_threshold"],
@@ -751,7 +759,8 @@ class DashboardTest(unittest.TestCase):
         rows = {row["title"]: row["panels"] for row in layout_panels(dashboard)}
         all_panels = [panel for panels in rows.values() for panel in panels]
         self.assertEqual(len(all_panels), len({panel["id"] for panel in all_panels}))
-        self.assertEqual(len(all_panels), len({panel["title"] for panel in all_panels}))
+        for panels in rows.values():
+            self.assertEqual(len(panels), len({panel["title"] for panel in panels}))
         for source in SOURCES:
             panels = rows[source.title]
             self.assertEqual(21, len(panels))
@@ -781,7 +790,13 @@ class DashboardTest(unittest.TestCase):
                 if 16 <= index <= 19:
                     self.assertIn(f'state="{("runnable", "blocked", "waiting", "timed_waiting")[index - 16]}"', expression)
                 if index != 20:
-                    self.assertEqual(panels[0]["fieldConfig"]["overrides"], panel["fieldConfig"]["overrides"])
+                    reference = panels[0 if index in GROUP_PANELS else 1]["fieldConfig"]["overrides"]
+                    self.assertEqual(reference, panel["fieldConfig"]["overrides"])
+                    colors = {
+                        rule["properties"][0]["value"]["fixedColor"] for rule in reference
+                    }
+                    self.assertIn("purple", colors)
+                    self.assertEqual(index in GROUP_PANELS, set(JIT_GROUP_COLORS.values()) <= colors)
                 grid = panel["gridPos"]
                 cells = {(x, y) for x in range(grid["x"], grid["x"] + grid["w"])
                          for y in range(grid["y"], grid["y"] + grid["h"])}
@@ -819,6 +834,111 @@ class DashboardTest(unittest.TestCase):
                         rf"\{{[^}}]+}}\[{interval}]\)",
                     )
                 self.assertNotIn("last_over_time", panels[0]["targets"][0]["expr"])
+
+    def test_partition_gauges_are_generated_for_both_environments(self) -> None:
+        source = Path(__file__).resolve().parents[1] / "grafana/dashboards/ckc-overview.json"
+        self.assertEqual(load_json(source), generate_partition_panels(load_json(source)))
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "dashboard.json"
+            for environment, kafka_mode in (("internal-lab", "kubernetes"), ("aws", "msk")):
+                with self.subTest(environment=environment):
+                    materialize_environment_dashboard(source, target, environment=environment, kafka_mode=kafka_mode)
+                    rows = {row["title"]: row["panels"] for row in layout_panels(load_json(target))}
+                    for row, (topic, suffix, _) in TOPICS.items():
+                        ingress, lag = rows[row][-2:]
+                        self.assertEqual(["Partition Ingress Rate", "Partition Consumer Lag"],
+                                         [panel["title"] for panel in (ingress, lag)])
+                        self.assertEqual(ingress["gridPos"]["y"], lag["gridPos"]["y"])
+                        for x, panel in zip((0, 12), (ingress, lag), strict=True):
+                            self.assertEqual(x, panel["gridPos"]["x"])
+                            self.assertEqual(12, panel["gridPos"]["w"])
+                            self.assertEqual("bargauge", panel["type"])
+                            self.assertEqual("horizontal", panel["options"]["orientation"])
+                            self.assertEqual("manual", panel["options"]["sizing"])
+                            self.assertGreaterEqual(panel["options"]["minVizHeight"], 20)
+                            self.assertTrue(panel["targets"][0]["instant"])
+                            self.assertFalse(panel["targets"][0]["range"])
+                        self.assertEqual(ingress_expression(topic), ingress["targets"][0]["expr"])
+                        self.assertEqual(lag_expression(topic, f"partition_consumer_group_{suffix}"),
+                                         lag["targets"][0]["expr"])
+
+    @unittest.skipUnless(shutil.which("promtool"), "promtool is required for PromQL execution")
+    def test_partition_queries_preserve_zeroes_and_use_only_observed_samples(self) -> None:
+        topic = "order.events.v1"
+        group = "ckc-demo-order"
+
+        def offsets(partition, values, pod="exporter"):
+            return {
+                "series": f'kafka_topic_partition_current_offset{{topic="{topic}",partition="{partition}",pod="{pod}"}}',
+                "values": values,
+            }
+
+        def lag(partition, values, consumergroup=group):
+            return {
+                "series": f'kafka_consumergroup_lag{{topic="{topic}",partition="{partition}",consumergroup="{consumergroup}"}}',
+                "values": values,
+            }
+
+        def committed(partition, values):
+            return {
+                "series": 'redpanda_kafka_consumer_group_committed_offset'
+                          f'{{redpanda_topic="{topic}",redpanda_partition="{partition}",redpanda_group="{group}"}}',
+                "values": values,
+            }
+
+        def test(expression, expected, *, group_label=""):
+            return {
+                "expr": expression, "eval_time": "2m30s",
+                "exp_samples": [{"labels": f'{{{group_label}partition="{partition}"}}', "value": value}
+                                for partition, value in expected.items()],
+            }
+
+        ingress = ingress_expression(topic)
+        restarted_ingress = ingress.replace("$__range", "2m").replace("${__from}", "30000")
+        ingress = ingress.replace("$__range", "1m").replace("${__from}", "90000")
+        query = (lag_expression(topic, "group").replace("$__range", "1m")
+                 .replace("${group:regex}", group).replace("${__from}", "90000"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "partitions.yaml"
+            path.write_text(yaml.safe_dump({"evaluation_interval": "15s", "tests": [{
+                "name": "measured zeroes, missing lag samples, and the offset fallback",
+                "interval": "15s",
+                "input_series": [
+                    offsets("0", "0+150x10"), offsets("1", "42+0x10"), offsets("2", "0+300x10"),
+                    offsets("3", "100+0x5 _ _ _ _ _"), offsets("4", "0+450x10"),
+                    lag("0", "0+0x7 25 7 0"), lag("1", "0+0x10"), lag("2", "0+0x10", "other"),
+                    committed("0", "0+0x10"), committed("2", "0+295x10"),
+                    committed("3", "100+0x10"), committed("4", "-1+0x10"),
+                    offsets("5", "0+150x10"), committed("5", "0+150x7 _ 1350 1500"),
+                ],
+                "promql_expr_test": [
+                    test(f"round({ingress}, 0.001)", {"0": 10, "1": 0, "2": 20, "4": 30, "5": 10}),
+                    test(query, {"0": 25, "1": 0, "2": 50, "5": 0}, group_label=f'consumergroup="{group}",'),
+                ],
+            }, {
+                "name": "stitch a partition across an exporter restart and keep single observations missing",
+                "interval": "15s",
+                "input_series": [
+                    offsets("0", "0+150x10"),
+                    offsets("1", "0+150x5 stale _ _ _ _", pod="exporter-old"),
+                    offsets("1", "_x6 900+150x4", pod="exporter-new"),
+                    offsets("2", "_x8 900 _ _"),
+                ],
+                "promql_expr_test": [test(f"round({restarted_ingress}, 0.001)", {"0": 10, "1": 10})],
+            }, {
+                "name": "pair offset samples across scrape skew and reject unsynchronized pairs",
+                "interval": "5s",
+                "input_series": [
+                    offsets("0", "_x20 100 _ _ 250 _ _ 400 _ _ 550 _"),
+                    offsets("0", "_x19 900", pod="older-exporter"),
+                    committed("0", "_x21 100 _ _ 250 _ _ 400 _ _ 550"),
+                    offsets("1", "_x26 400"),
+                    committed("1", "_x24 250"),
+                ],
+                "promql_expr_test": [test(query, {"0": 0}, group_label=f'consumergroup="{group}",')],
+            }]}))
+            result = subprocess.run(["promtool", "test", "rules", str(path)], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
     def test_metric_export_ignores_grafana_interpolation(self) -> None:
         self.assertEqual(

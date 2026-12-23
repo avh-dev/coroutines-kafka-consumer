@@ -7439,6 +7439,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -7657,6 +7702,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -7872,6 +7962,51 @@
                         "value": {
                           "mode": "fixed",
                           "fixedColor": "gray"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
                         }
                       }
                     ]
@@ -8281,6 +8416,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -8684,6 +8864,51 @@
                         "value": {
                           "mode": "fixed",
                           "fixedColor": "gray"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
                         }
                       }
                     ]
@@ -11832,6 +12057,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -12265,6 +12535,51 @@
                         "value": {
                           "mode": "fixed",
                           "fixedColor": "gray"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
                         }
                       }
                     ]
@@ -13961,6 +14276,51 @@
                         "value": {
                           "mode": "fixed",
                           "fixedColor": "gray"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
                         }
                       }
                     ]
@@ -15773,6 +16133,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -16206,6 +16611,51 @@
                         "value": {
                           "mode": "fixed",
                           "fixedColor": "gray"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
                         }
                       }
                     ]
@@ -17510,6 +17960,462 @@
                   "unit": "ops",
                   "color": {
                     "mode": "palette-classic"
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-300": {
+        "kind": "Panel",
+        "spec": {
+          "id": 300,
+          "title": "Partition Ingress Rate",
+          "description": "Average messages published per second to each partition over the selected time range.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "prometheus"
+                      },
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "sort_desc(rate((max by (partition) (kafka_topic_partition_current_offset{topic=\"order.events.v1\"} and (timestamp(kafka_topic_partition_current_offset{topic=\"order.events.v1\"}) >= ${__from} / 1000 and time() - timestamp(kafka_topic_partition_current_offset{topic=\"order.events.v1\"}) < 5 and kafka_topic_partition_current_offset{topic=\"order.events.v1\"} >= 0)))[$__range:5s]))",
+                        "instant": true,
+                        "range": false,
+                        "legendFormat": "P{{partition}}"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "bargauge",
+            "version": "",
+            "spec": {
+              "options": {
+                "orientation": "horizontal",
+                "displayMode": "basic",
+                "valueMode": "text",
+                "textMode": "value_and_name",
+                "namePlacement": "left",
+                "sizing": "manual",
+                "minVizHeight": 22,
+                "maxVizHeight": 30,
+                "showUnfilled": true,
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "min": 0,
+                  "unit": "suffix: msg/s",
+                  "decimals": 1,
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "blue"
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-301": {
+        "kind": "Panel",
+        "spec": {
+          "id": 301,
+          "title": "Partition Consumer Lag",
+          "description": "Highest observed lag per partition over the selected time range. Choose the target's consumer group when viewing multiple targets.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "prometheus"
+                      },
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "sort_desc((max by (consumergroup, partition) (max_over_time(kafka_consumergroup_lag{topic=\"order.events.v1\", consumergroup=~\"${partition_consumer_group_order:regex}\"}[$__range])) >= 0) or on (consumergroup, partition) max by (consumergroup, partition) (max_over_time((clamp_min(max by (topic, partition) (kafka_topic_partition_current_offset{topic=\"order.events.v1\"} and topk by (topic, partition) (1, (timestamp(kafka_topic_partition_current_offset{topic=\"order.events.v1\"}) >= ${__from} / 1000 and time() - timestamp(kafka_topic_partition_current_offset{topic=\"order.events.v1\"}) < 45 and kafka_topic_partition_current_offset{topic=\"order.events.v1\"} >= 0))) - on (topic, partition) group_right max by (consumergroup, topic, partition) (label_replace(label_replace(label_replace(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"order.events.v1\", redpanda_group=~\"${partition_consumer_group_order:regex}\"} and topk by (redpanda_group, redpanda_topic, redpanda_partition) (1, (timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"order.events.v1\", redpanda_group=~\"${partition_consumer_group_order:regex}\"}) >= ${__from} / 1000 and time() - timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"order.events.v1\", redpanda_group=~\"${partition_consumer_group_order:regex}\"}) < 45 and redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"order.events.v1\", redpanda_group=~\"${partition_consumer_group_order:regex}\"} >= 0)), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\"), \"topic\", \"$1\", \"redpanda_topic\", \"(.+)\"), \"partition\", \"$1\", \"redpanda_partition\", \"(.+)\")), 0) and (abs(max by (topic, partition) (topk by (topic, partition) (1, (timestamp(kafka_topic_partition_current_offset{topic=\"order.events.v1\"}) >= ${__from} / 1000 and time() - timestamp(kafka_topic_partition_current_offset{topic=\"order.events.v1\"}) < 45 and kafka_topic_partition_current_offset{topic=\"order.events.v1\"} >= 0))) - on (topic, partition) group_right max by (consumergroup, topic, partition) (label_replace(label_replace(label_replace(topk by (redpanda_group, redpanda_topic, redpanda_partition) (1, (timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"order.events.v1\", redpanda_group=~\"${partition_consumer_group_order:regex}\"}) >= ${__from} / 1000 and time() - timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"order.events.v1\", redpanda_group=~\"${partition_consumer_group_order:regex}\"}) < 45 and redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"order.events.v1\", redpanda_group=~\"${partition_consumer_group_order:regex}\"} >= 0)), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\"), \"topic\", \"$1\", \"redpanda_topic\", \"(.+)\"), \"partition\", \"$1\", \"redpanda_partition\", \"(.+)\"))) <= 7.5))[$__range:5s])))",
+                        "instant": true,
+                        "range": false,
+                        "legendFormat": "P{{partition}} · {{consumergroup}}"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "bargauge",
+            "version": "",
+            "spec": {
+              "options": {
+                "orientation": "horizontal",
+                "displayMode": "basic",
+                "valueMode": "text",
+                "textMode": "value_and_name",
+                "namePlacement": "left",
+                "sizing": "manual",
+                "minVizHeight": 22,
+                "maxVizHeight": 30,
+                "showUnfilled": true,
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "min": 0,
+                  "unit": "locale",
+                  "decimals": 0,
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "blue"
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-302": {
+        "kind": "Panel",
+        "spec": {
+          "id": 302,
+          "title": "Partition Ingress Rate",
+          "description": "Average messages published per second to each partition over the selected time range.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "prometheus"
+                      },
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "sort_desc(rate((max by (partition) (kafka_topic_partition_current_offset{topic=\"batch.events.v1\"} and (timestamp(kafka_topic_partition_current_offset{topic=\"batch.events.v1\"}) >= ${__from} / 1000 and time() - timestamp(kafka_topic_partition_current_offset{topic=\"batch.events.v1\"}) < 5 and kafka_topic_partition_current_offset{topic=\"batch.events.v1\"} >= 0)))[$__range:5s]))",
+                        "instant": true,
+                        "range": false,
+                        "legendFormat": "P{{partition}}"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "bargauge",
+            "version": "",
+            "spec": {
+              "options": {
+                "orientation": "horizontal",
+                "displayMode": "basic",
+                "valueMode": "text",
+                "textMode": "value_and_name",
+                "namePlacement": "left",
+                "sizing": "manual",
+                "minVizHeight": 22,
+                "maxVizHeight": 30,
+                "showUnfilled": true,
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "min": 0,
+                  "unit": "suffix: msg/s",
+                  "decimals": 1,
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "blue"
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-303": {
+        "kind": "Panel",
+        "spec": {
+          "id": 303,
+          "title": "Partition Consumer Lag",
+          "description": "Highest observed lag per partition over the selected time range. Choose the target's consumer group when viewing multiple targets.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "prometheus"
+                      },
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "sort_desc((max by (consumergroup, partition) (max_over_time(kafka_consumergroup_lag{topic=\"batch.events.v1\", consumergroup=~\"${partition_consumer_group_batch:regex}\"}[$__range])) >= 0) or on (consumergroup, partition) max by (consumergroup, partition) (max_over_time((clamp_min(max by (topic, partition) (kafka_topic_partition_current_offset{topic=\"batch.events.v1\"} and topk by (topic, partition) (1, (timestamp(kafka_topic_partition_current_offset{topic=\"batch.events.v1\"}) >= ${__from} / 1000 and time() - timestamp(kafka_topic_partition_current_offset{topic=\"batch.events.v1\"}) < 45 and kafka_topic_partition_current_offset{topic=\"batch.events.v1\"} >= 0))) - on (topic, partition) group_right max by (consumergroup, topic, partition) (label_replace(label_replace(label_replace(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"batch.events.v1\", redpanda_group=~\"${partition_consumer_group_batch:regex}\"} and topk by (redpanda_group, redpanda_topic, redpanda_partition) (1, (timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"batch.events.v1\", redpanda_group=~\"${partition_consumer_group_batch:regex}\"}) >= ${__from} / 1000 and time() - timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"batch.events.v1\", redpanda_group=~\"${partition_consumer_group_batch:regex}\"}) < 45 and redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"batch.events.v1\", redpanda_group=~\"${partition_consumer_group_batch:regex}\"} >= 0)), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\"), \"topic\", \"$1\", \"redpanda_topic\", \"(.+)\"), \"partition\", \"$1\", \"redpanda_partition\", \"(.+)\")), 0) and (abs(max by (topic, partition) (topk by (topic, partition) (1, (timestamp(kafka_topic_partition_current_offset{topic=\"batch.events.v1\"}) >= ${__from} / 1000 and time() - timestamp(kafka_topic_partition_current_offset{topic=\"batch.events.v1\"}) < 45 and kafka_topic_partition_current_offset{topic=\"batch.events.v1\"} >= 0))) - on (topic, partition) group_right max by (consumergroup, topic, partition) (label_replace(label_replace(label_replace(topk by (redpanda_group, redpanda_topic, redpanda_partition) (1, (timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"batch.events.v1\", redpanda_group=~\"${partition_consumer_group_batch:regex}\"}) >= ${__from} / 1000 and time() - timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"batch.events.v1\", redpanda_group=~\"${partition_consumer_group_batch:regex}\"}) < 45 and redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"batch.events.v1\", redpanda_group=~\"${partition_consumer_group_batch:regex}\"} >= 0)), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\"), \"topic\", \"$1\", \"redpanda_topic\", \"(.+)\"), \"partition\", \"$1\", \"redpanda_partition\", \"(.+)\"))) <= 7.5))[$__range:5s])))",
+                        "instant": true,
+                        "range": false,
+                        "legendFormat": "P{{partition}} · {{consumergroup}}"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "bargauge",
+            "version": "",
+            "spec": {
+              "options": {
+                "orientation": "horizontal",
+                "displayMode": "basic",
+                "valueMode": "text",
+                "textMode": "value_and_name",
+                "namePlacement": "left",
+                "sizing": "manual",
+                "minVizHeight": 22,
+                "maxVizHeight": 30,
+                "showUnfilled": true,
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "min": 0,
+                  "unit": "locale",
+                  "decimals": 0,
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "blue"
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-304": {
+        "kind": "Panel",
+        "spec": {
+          "id": 304,
+          "title": "Partition Ingress Rate",
+          "description": "Average messages published per second to each partition over the selected time range.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "prometheus"
+                      },
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "sort_desc(rate((max by (partition) (kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"} and (timestamp(kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"}) >= ${__from} / 1000 and time() - timestamp(kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"}) < 5 and kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"} >= 0)))[$__range:5s]))",
+                        "instant": true,
+                        "range": false,
+                        "legendFormat": "P{{partition}}"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "bargauge",
+            "version": "",
+            "spec": {
+              "options": {
+                "orientation": "horizontal",
+                "displayMode": "basic",
+                "valueMode": "text",
+                "textMode": "value_and_name",
+                "namePlacement": "left",
+                "sizing": "manual",
+                "minVizHeight": 22,
+                "maxVizHeight": 30,
+                "showUnfilled": true,
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "min": 0,
+                  "unit": "suffix: msg/s",
+                  "decimals": 1,
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "blue"
+                  }
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-305": {
+        "kind": "Panel",
+        "spec": {
+          "id": 305,
+          "title": "Partition Consumer Lag",
+          "description": "Highest observed lag per partition over the selected time range. Choose the target's consumer group when viewing multiple targets.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "prometheus"
+                      },
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "sort_desc((max by (consumergroup, partition) (max_over_time(kafka_consumergroup_lag{topic=\"cauldron.events.v1\", consumergroup=~\"${partition_consumer_group_telemetry:regex}\"}[$__range])) >= 0) or on (consumergroup, partition) max by (consumergroup, partition) (max_over_time((clamp_min(max by (topic, partition) (kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"} and topk by (topic, partition) (1, (timestamp(kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"}) >= ${__from} / 1000 and time() - timestamp(kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"}) < 45 and kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"} >= 0))) - on (topic, partition) group_right max by (consumergroup, topic, partition) (label_replace(label_replace(label_replace(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"cauldron.events.v1\", redpanda_group=~\"${partition_consumer_group_telemetry:regex}\"} and topk by (redpanda_group, redpanda_topic, redpanda_partition) (1, (timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"cauldron.events.v1\", redpanda_group=~\"${partition_consumer_group_telemetry:regex}\"}) >= ${__from} / 1000 and time() - timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"cauldron.events.v1\", redpanda_group=~\"${partition_consumer_group_telemetry:regex}\"}) < 45 and redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"cauldron.events.v1\", redpanda_group=~\"${partition_consumer_group_telemetry:regex}\"} >= 0)), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\"), \"topic\", \"$1\", \"redpanda_topic\", \"(.+)\"), \"partition\", \"$1\", \"redpanda_partition\", \"(.+)\")), 0) and (abs(max by (topic, partition) (topk by (topic, partition) (1, (timestamp(kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"}) >= ${__from} / 1000 and time() - timestamp(kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"}) < 45 and kafka_topic_partition_current_offset{topic=\"cauldron.events.v1\"} >= 0))) - on (topic, partition) group_right max by (consumergroup, topic, partition) (label_replace(label_replace(label_replace(topk by (redpanda_group, redpanda_topic, redpanda_partition) (1, (timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"cauldron.events.v1\", redpanda_group=~\"${partition_consumer_group_telemetry:regex}\"}) >= ${__from} / 1000 and time() - timestamp(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"cauldron.events.v1\", redpanda_group=~\"${partition_consumer_group_telemetry:regex}\"}) < 45 and redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"cauldron.events.v1\", redpanda_group=~\"${partition_consumer_group_telemetry:regex}\"} >= 0)), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\"), \"topic\", \"$1\", \"redpanda_topic\", \"(.+)\"), \"partition\", \"$1\", \"redpanda_partition\", \"(.+)\"))) <= 7.5))[$__range:5s])))",
+                        "instant": true,
+                        "range": false,
+                        "legendFormat": "P{{partition}} · {{consumergroup}}"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "bargauge",
+            "version": "",
+            "spec": {
+              "options": {
+                "orientation": "horizontal",
+                "displayMode": "basic",
+                "valueMode": "text",
+                "textMode": "value_and_name",
+                "namePlacement": "left",
+                "sizing": "manual",
+                "minVizHeight": 22,
+                "maxVizHeight": 30,
+                "showUnfilled": true,
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "values": false
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "min": 0,
+                  "unit": "locale",
+                  "decimals": 0,
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "blue"
                   }
                 },
                 "overrides": []
@@ -21919,6 +22825,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -22263,6 +23214,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -22466,6 +23462,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -22666,6 +23707,51 @@
                         "value": {
                           "mode": "fixed",
                           "fixedColor": "gray"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
                         }
                       }
                     ]
@@ -22887,6 +23973,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -23102,6 +24233,51 @@
                         "value": {
                           "mode": "fixed",
                           "fixedColor": "gray"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
                         }
                       }
                     ]
@@ -23323,6 +24499,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -23541,6 +24762,51 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c1(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#D9B8FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ c2(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#A970FF"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": "/^jit \\/ other-compiler(?:$| \\()/"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#8A4FBD"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -23669,6 +24935,32 @@
                                               "name": "panel-9"
                                             }
                                           }
+                                        },
+                                        {
+                                          "kind": "GridLayoutItem",
+                                          "spec": {
+                                            "x": 0,
+                                            "y": 16,
+                                            "width": 12,
+                                            "height": 10,
+                                            "element": {
+                                              "kind": "ElementReference",
+                                              "name": "panel-300"
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "kind": "GridLayoutItem",
+                                          "spec": {
+                                            "x": 12,
+                                            "y": 16,
+                                            "width": 12,
+                                            "height": 10,
+                                            "element": {
+                                              "kind": "ElementReference",
+                                              "name": "panel-301"
+                                            }
+                                          }
                                         }
                                       ]
                                     }
@@ -23701,6 +24993,41 @@
                                         "hide": "dontHide",
                                         "skipUrlSync": false,
                                         "description": "Choose Combined or By type for Order Events and Batch Events panels. This filter does not affect Cauldron, HTTP, or Redis panels.",
+                                        "allowCustomValue": true
+                                      }
+                                    },
+                                    {
+                                      "kind": "QueryVariable",
+                                      "spec": {
+                                        "name": "partition_consumer_group_order",
+                                        "label": "Consumer group",
+                                        "current": {
+                                          "text": "All",
+                                          "value": "$__all"
+                                        },
+                                        "hide": "dontHide",
+                                        "refresh": "onTimeRangeChanged",
+                                        "skipUrlSync": false,
+                                        "description": "Choose the target's consumer group when the selected range includes several groups.",
+                                        "query": {
+                                          "kind": "DataQuery",
+                                          "group": "prometheus",
+                                          "version": "v0",
+                                          "datasource": {
+                                            "name": "prometheus"
+                                          },
+                                          "spec": {
+                                            "query": "query_result(group by (consumergroup) (present_over_time(kafka_consumergroup_lag{topic=\"order.events.v1\"}[$__range]) or label_replace(present_over_time(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"order.events.v1\"}[$__range]), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\")))",
+                                            "refId": "PrometheusVariableQueryEditor-VariableQuery"
+                                          }
+                                        },
+                                        "regex": "/consumergroup=\"([^\"]+)\"/",
+                                        "sort": "alphabeticalAsc",
+                                        "definition": "query_result(group by (consumergroup) (present_over_time(kafka_consumergroup_lag{topic=\"order.events.v1\"}[$__range]) or label_replace(present_over_time(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"order.events.v1\"}[$__range]), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\")))",
+                                        "options": [],
+                                        "multi": false,
+                                        "includeAll": true,
+                                        "allValue": ".+",
                                         "allowCustomValue": true
                                       }
                                     }
@@ -23767,6 +25094,32 @@
                                               "name": "panel-68"
                                             }
                                           }
+                                        },
+                                        {
+                                          "kind": "GridLayoutItem",
+                                          "spec": {
+                                            "x": 0,
+                                            "y": 16,
+                                            "width": 12,
+                                            "height": 10,
+                                            "element": {
+                                              "kind": "ElementReference",
+                                              "name": "panel-302"
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "kind": "GridLayoutItem",
+                                          "spec": {
+                                            "x": 12,
+                                            "y": 16,
+                                            "width": 12,
+                                            "height": 10,
+                                            "element": {
+                                              "kind": "ElementReference",
+                                              "name": "panel-303"
+                                            }
+                                          }
                                         }
                                       ]
                                     }
@@ -23799,6 +25152,41 @@
                                         "hide": "dontHide",
                                         "skipUrlSync": false,
                                         "description": "Choose Combined or By type for Order Events and Batch Events panels. This filter does not affect Cauldron, HTTP, or Redis panels.",
+                                        "allowCustomValue": true
+                                      }
+                                    },
+                                    {
+                                      "kind": "QueryVariable",
+                                      "spec": {
+                                        "name": "partition_consumer_group_batch",
+                                        "label": "Consumer group",
+                                        "current": {
+                                          "text": "All",
+                                          "value": "$__all"
+                                        },
+                                        "hide": "dontHide",
+                                        "refresh": "onTimeRangeChanged",
+                                        "skipUrlSync": false,
+                                        "description": "Choose the target's consumer group when the selected range includes several groups.",
+                                        "query": {
+                                          "kind": "DataQuery",
+                                          "group": "prometheus",
+                                          "version": "v0",
+                                          "datasource": {
+                                            "name": "prometheus"
+                                          },
+                                          "spec": {
+                                            "query": "query_result(group by (consumergroup) (present_over_time(kafka_consumergroup_lag{topic=\"batch.events.v1\"}[$__range]) or label_replace(present_over_time(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"batch.events.v1\"}[$__range]), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\")))",
+                                            "refId": "PrometheusVariableQueryEditor-VariableQuery"
+                                          }
+                                        },
+                                        "regex": "/consumergroup=\"([^\"]+)\"/",
+                                        "sort": "alphabeticalAsc",
+                                        "definition": "query_result(group by (consumergroup) (present_over_time(kafka_consumergroup_lag{topic=\"batch.events.v1\"}[$__range]) or label_replace(present_over_time(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"batch.events.v1\"}[$__range]), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\")))",
+                                        "options": [],
+                                        "multi": false,
+                                        "includeAll": true,
+                                        "allValue": ".+",
                                         "allowCustomValue": true
                                       }
                                     }
@@ -23891,10 +25279,73 @@
                                               "name": "panel-134"
                                             }
                                           }
+                                        },
+                                        {
+                                          "kind": "GridLayoutItem",
+                                          "spec": {
+                                            "x": 0,
+                                            "y": 24,
+                                            "width": 12,
+                                            "height": 10,
+                                            "element": {
+                                              "kind": "ElementReference",
+                                              "name": "panel-304"
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "kind": "GridLayoutItem",
+                                          "spec": {
+                                            "x": 12,
+                                            "y": 24,
+                                            "width": 12,
+                                            "height": 10,
+                                            "element": {
+                                              "kind": "ElementReference",
+                                              "name": "panel-305"
+                                            }
+                                          }
                                         }
                                       ]
                                     }
-                                  }
+                                  },
+                                  "variables": [
+                                    {
+                                      "kind": "QueryVariable",
+                                      "spec": {
+                                        "name": "partition_consumer_group_telemetry",
+                                        "label": "Consumer group",
+                                        "current": {
+                                          "text": "All",
+                                          "value": "$__all"
+                                        },
+                                        "hide": "dontHide",
+                                        "refresh": "onTimeRangeChanged",
+                                        "skipUrlSync": false,
+                                        "description": "Choose the target's consumer group when the selected range includes several groups.",
+                                        "query": {
+                                          "kind": "DataQuery",
+                                          "group": "prometheus",
+                                          "version": "v0",
+                                          "datasource": {
+                                            "name": "prometheus"
+                                          },
+                                          "spec": {
+                                            "query": "query_result(group by (consumergroup) (present_over_time(kafka_consumergroup_lag{topic=\"cauldron.events.v1\"}[$__range]) or label_replace(present_over_time(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"cauldron.events.v1\"}[$__range]), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\")))",
+                                            "refId": "PrometheusVariableQueryEditor-VariableQuery"
+                                          }
+                                        },
+                                        "regex": "/consumergroup=\"([^\"]+)\"/",
+                                        "sort": "alphabeticalAsc",
+                                        "definition": "query_result(group by (consumergroup) (present_over_time(kafka_consumergroup_lag{topic=\"cauldron.events.v1\"}[$__range]) or label_replace(present_over_time(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"cauldron.events.v1\"}[$__range]), \"consumergroup\", \"$1\", \"redpanda_group\", \"(.+)\")))",
+                                        "options": [],
+                                        "multi": false,
+                                        "includeAll": true,
+                                        "allValue": ".+",
+                                        "allowCustomValue": true
+                                      }
+                                    }
+                                  ]
                                 }
                               }
                             ]
