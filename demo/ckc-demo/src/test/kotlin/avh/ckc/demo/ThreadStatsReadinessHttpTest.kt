@@ -28,7 +28,12 @@ class ThreadStatsReadinessHttpTest {
         startDemo("ckc").use { context ->
             val http = ActuatorClient(context)
             http.assertHealth(200)
-            assertEquals(Duration.ofSeconds(15), context.getBean(ThreadStatsProperties::class.java).samplingInterval)
+            val properties = context.getBean(ThreadStatsProperties::class.java)
+            assertEquals(Duration.ofSeconds(15), properties.samplingInterval)
+            assertFalse(properties.readiness.isEnabled)
+            assertEquals(Duration.ofSeconds(60), properties.readiness.startAfter)
+            assertEquals(Duration.ofSeconds(30), properties.readiness.window)
+            assertEquals(Duration.ofSeconds(240), properties.readiness.timeout)
             assertFalse(http.readinessDetails().has("threadStatsReadiness"))
         }
     }
@@ -87,19 +92,24 @@ class ThreadStatsReadinessHttpTest {
             val jsonReport = ObjectMapper().readTree(json)
             assertTrue(jsonReport.isObject, json)
             val groups = jsonReport["groups"].associate { it["name"].asText() to it["category"].asText() }
-            assertEquals("jit", groups["native-jit"])
+            val jitGroups = setOf("c1", "c2", "other-compiler")
+            assertEquals(jitGroups, groups.filterValues { it == "jit" }.keys)
             assertEquals("gc", groups["native-gc"])
 
             val (textStatus, report) = http.get("/actuator/threadstats")
             assertEquals(200, textStatus)
-            assertTrue("NATIVE-JIT" in report)
+            for (group in jitGroups) {
+                assertTrue(group.uppercase() in report, report)
+            }
             assertTrue("NATIVE-GC" in report)
 
             val (metricsStatus, metrics) = http.get("/actuator/prometheus")
             assertEquals(200, metricsStatus)
-            assertTrue(metrics.lineSequence().any {
-                it.startsWith("thread_stats_cpu_seconds_total{") && "category=\"6. jit\"" in it && "group=\"native-jit\"" in it
-            }, metrics)
+            val jitCpuGroups = metrics.lineSequence()
+                .filter { it.startsWith("thread_stats_cpu_seconds_total{") && "category=\"6. jit\"" in it }
+                .map { it.substringAfter("group=\"").substringBefore('"') }
+                .toSet()
+            assertEquals(jitGroups, jitCpuGroups)
             assertTrue(metrics.lineSequence().any {
                 it.startsWith("thread_stats_cpu_seconds_total{") && "category=\"7. gc\"" in it && "group=\"native-gc\"" in it
             }, metrics)
@@ -109,6 +119,18 @@ class ThreadStatsReadinessHttpTest {
             assertTrue(metrics.lineSequence().any {
                 it.startsWith("thread_stats_category_cpu_concentration_threads{") && "threshold=\"0.9\"" in it
             }, metrics)
+
+            // 25 ms of compiler CPU out of 75 ms measured CPU resets the stable window.
+            stats.advance(Duration.ofMillis(100), c2Cpu = Duration.ofMillis(15))
+            stats.sample()
+            http.assertHealth(503, "OBSERVING")
+            val details = http.readinessDetails().path("threadStatsReadiness").path("details")
+            assertEquals("JIT_AT_OR_ABOVE_THRESHOLD", details.path("cpuEvidence").asText())
+            assertEquals("PT0S", details.path("stableDuration").asText())
+
+            stats.advance(Duration.ofMillis(100))
+            stats.sample()
+            http.assertHealth(503, "OBSERVING")
 
             stats.advance(Duration.ofMillis(100))
             stats.sample()

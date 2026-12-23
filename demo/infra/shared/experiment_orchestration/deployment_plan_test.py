@@ -1013,7 +1013,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual("http://10.0.0.10:8428", thread_stats["metadata"]["serverAddress"])
         query = thread_stats["metadata"]["query"]
         self.assertIn('namespace="ckc-app"', query)
-        self.assertIn('group!="native-jit"', query)
+        self.assertIn('category!~"([0-9]+[.] )?jit"', query)
         self.assertIn('or on (namespace, pod)', query)
         self.assertIn('[30s]', query)
         self.assertIn('[1m:15s]', query)
@@ -1058,7 +1058,7 @@ class DeploymentPlanTest(unittest.TestCase):
         self.assertEqual((1, 6), (scaler["spec"]["minReplicaCount"], scaler["spec"]["maxReplicaCount"]))
         self.assertEqual(("prometheus", "AverageValue"), (trigger["type"], trigger["metricType"]))
         self.assertEqual("0.5525", trigger["metadata"]["threshold"])
-        self.assertIn('group!="native-jit"', trigger["metadata"]["query"])
+        self.assertIn('category!~"([0-9]+[.] )?jit"', trigger["metadata"]["query"])
 
     def test_short_aws_ckc_qualification_uses_native_cpu_hpa_and_main_kafka_warmup(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/aws-ckc-hpa-50k-30m.yaml"
@@ -1196,7 +1196,7 @@ class DeploymentPlanTest(unittest.TestCase):
             trigger["type"], trigger["metricType"], trigger["metadata"]["threshold"],
         ))
         query = trigger["metadata"]["query"]
-        self.assertIn('group!="native-jit"', query)
+        self.assertIn('category!~"([0-9]+[.] )?jit"', query)
         self.assertNotIn("container_cpu_usage_seconds_total", query)
         self.assertIn("container_start_time_seconds", query)
         self.assertIn("kube_pod_status_phase", query)
@@ -1274,12 +1274,88 @@ class DeploymentPlanTest(unittest.TestCase):
                     else:
                         self.assertIn('[60s]', trigger["metadata"]["query"])
                         self.assertIn('[1m:15s]', trigger["metadata"]["query"])
-                        self.assertIn('group!="native-jit"', trigger["metadata"]["query"])
+                        self.assertIn('category!~"([0-9]+[.] )?jit"', trigger["metadata"]["query"])
 
                     hot_pod = app["configuration"]["hpa"]["hot_pod_cpu"]
                     hot_pod["scale_up"] = {"max_pods": 2}
                     with self.assertRaisesRegex(ValueError, "kubernetes_default conflicts"):
                         render_project_manifests(plan, bindings)
+
+    def test_materializes_readiness_and_autoscaling_profiles(self) -> None:
+        experiments = REPO_ROOT / "demo/infra/experiments"
+        bindings = DeploymentBindings(
+            run_id="readiness-autoscaling", application_image="demo", stubs_image="stubs",
+            load_test_image="load", kafka_bootstrap="kafka:9094", kafka_security_protocol="SSL",
+            redis_host="redis", audit_host="audit", application_namespace="ckc-perf",
+            autoscaling_metrics_url="http://prometheus:9090",
+        )
+        shapes = {
+            "bell": ([1, 6, 28, 73, 100, 100, 73, 28, 6, 1, 0], ["5m"] * 5 + ["10m"] + ["5m"] * 5),
+            "linear": ([100, 100, 0], ["25m", "10m", "25m"]),
+        }
+        snapshots = {}
+        for shape, (levels, durations) in shapes.items():
+            with self.subTest(shape=shape):
+                source = experiments / f"ckc-autoscaling-readiness-8k-{shape}-local.yaml"
+                resolved = resolve_experiment_definition(source, environment="internal-lab")
+                workload = resolved.snapshot["workload"]
+                profile = workload["load"]["load_profile"]
+                parts = profile.split(" -> ")
+                self.assertEqual("0", parts[0])
+                self.assertEqual(levels, [int(value) for value in parts[2::2]])
+                self.assertEqual(durations, [phase[1:].split(",")[0] for phase in parts[1::2]])
+                self.assertEqual(8000, workload["load"]["base_tps"])
+                self.assertEqual({1000}, {v["max_e2e_latency_ms"] for v in workload["topics"].values()})
+                snapshots[shape] = resolved.snapshot
+                targets = materialize_experiment(resolved, output_dir=Path(self.temp.name) / shape, repo_dir=REPO_ROOT)
+                self.assertEqual(["HPA.standard", "HPA.adaptive", "HPA.fixed-5m", "KEDA.no-jit"],
+                                 [target.target.name for target in targets])
+                for target in targets:
+                    name = target.target.name
+                    plan = yaml.safe_load(target.deployment_plan_path.read_text(encoding="utf-8"))
+                    docs = render_project_manifests(plan, bindings)
+                    deployment = next(doc for doc in docs if doc["kind"] == "Deployment"
+                                      and doc["metadata"]["name"] == "ckc-demo")
+                    self.assertEqual(1, deployment["spec"]["replicas"])
+                    demo = deployment["spec"]["template"]["spec"]["containers"][0]
+                    self.assertEqual("400m", demo["resources"]["requests"]["cpu"])
+                    self.assertNotIn("cpu", demo["resources"]["limits"])
+                    env = {entry["name"]: entry["value"] for entry in demo["env"]}
+                    self.assertEqual("true" if name == "HPA.adaptive" else "false",
+                                     env["THREAD_STATS_READINESS_ENABLED"])
+                    if name == "HPA.adaptive":
+                        self.assertEqual(("60s", "30s", "240s"), tuple(env[f"THREAD_STATS_READINESS_{key}"]
+                                         for key in ("START_AFTER", "WINDOW", "TIMEOUT")))
+                    self.assertEqual(300 if name == "HPA.fixed-5m" else 15,
+                                     demo["readinessProbe"]["initialDelaySeconds"])
+                    scaler = next(doc for doc in docs if doc["kind"] in {"HorizontalPodAutoscaler", "ScaledObject"})
+                    if name == "KEDA.no-jit":
+                        spec = scaler["spec"]
+                        self.assertEqual((1, 12), (spec["minReplicaCount"], spec["maxReplicaCount"]))
+                        self.assertNotIn("ckc.dev/thread-stats-autoscaling", scaler["metadata"]["labels"])
+                        self.assertNotIn("fallback", spec)
+                        cpu, prometheus = spec["triggers"]
+                        self.assertEqual({"type": "cpu", "metricType": "Utilization",
+                                          "metadata": {"value": "200", "containerName": "demo"}}, cpu)
+                        self.assertEqual("AverageValue", prometheus["metricType"])
+                        self.assertEqual("0.3", prometheus["metadata"]["threshold"])
+                        self.assertEqual(
+                            'sum(rate(thread_stats_cpu_seconds_total{namespace="ckc-perf", '
+                            'pod=~"ckc-demo-[a-z0-9]+-[a-z0-9]+", category!~"([0-9]+[.] )?jit"}[60s]))',
+                            prometheus["metadata"]["query"],
+                        )
+                    else:
+                        self.assertEqual("HorizontalPodAutoscaler", scaler["kind"])
+                        spec = scaler["spec"]
+                        self.assertEqual((1, 12), (spec["minReplicas"], spec["maxReplicas"]))
+                        metric, = spec["metrics"]
+                        self.assertEqual(75, metric["containerResource"]["target"]["averageUtilization"])
+        for snapshot in snapshots.values():
+            del snapshot["workload"]["load"]["load_profile"]
+            for target in snapshot["targets"]:
+                del target["workload"]["load"]["load_profile"]
+        for key in ("environment", "targets", "workload"):
+            self.assertEqual(snapshots["bell"][key], snapshots["linear"][key])
 
     def test_materializes_local_thread_stats_autoscaling_comparison(self) -> None:
         source = REPO_ROOT / "demo/infra/experiments/ckc-thread-stats-autoscaling-8k-local.yaml"
@@ -1382,7 +1458,7 @@ class DeploymentPlanTest(unittest.TestCase):
                 else:
                     self.assertIn('[30s]', trigger["metadata"]["query"])
                     self.assertIn('[1m:15s]', trigger["metadata"]["query"])
-                    self.assertIn('group!="native-jit"', trigger["metadata"]["query"])
+                    self.assertIn('category!~"([0-9]+[.] )?jit"', trigger["metadata"]["query"])
                 behavior = spec["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
                 self.assertEqual("0.1", behavior["scaleUp"]["tolerance"])
                 self.assertEqual([{"type": "Pods", "value": 2, "periodSeconds": 60}], behavior["scaleUp"]["policies"])

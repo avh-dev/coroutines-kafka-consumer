@@ -54,6 +54,13 @@ The resulting YAML is deterministic and can be archived as desired-state
 evidence. Helm is represented only by explicitly versioned third-party releases;
 custom application and load-test resources do not require a chart in this plan.
 
+For KEDA signals using `thread_stats_excluding_jit`, the shared planner filters
+`thread_stats_cpu_seconds_total` with `category!~"([0-9]+[.] )?jit"`. The same
+matcher applies to total CPU, hottest-pod CPU, and the check for available CPU
+samples. Use it when diagnosing the no-JIT signal in Prometheus or Grafana.
+Reports recognize both this selector and the historical `group!="native-jit"`
+selector in archived manifests.
+
 ## Adaptive readiness
 
 The demo deployments in internal-lab and AWS probe
@@ -84,6 +91,39 @@ Both environments wait for the initial rollout before starting the load
 generator. The initial pods complete adaptive readiness without experiment
 traffic, and the start of traffic can cause another JIT CPU spike. Pods added
 by autoscaling warm up while the experiment load is running.
+
+Set `application.readiness_initial_delay_seconds` for a fixed Kubernetes readiness
+probe delay. Liveness uses its own schedule. The internal-lab waits up to ten
+minutes for the deployment to become ready before starting the load generator.
+
+## CKC autoscaling comparison at 8,000 TPS
+
+The [bell-shaped](../../experiments/ckc-autoscaling-readiness-8k-bell-local.yaml)
+and [linear](../../experiments/ckc-autoscaling-readiness-8k-linear-local.yaml)
+experiments compare three readiness policies under native CPU HPA and a fourth
+target under KEDA. Both retain the same TLS Kafka, workload, and application
+settings. Each target has a one-hour load phase, with the final five minutes of
+the plateau also reported separately.
+
+The KEDA target uses `prometheus_cpu.replica_demand.query_mode: rate_only`.
+It sums the 60-second Thread Stats CPU rates after excluding the JIT category.
+The `AverageValue` threshold is `0.3` cores per replica. Container CPU at 200%
+of request is an independent CPU trigger.
+
+Use the experiment timeline to align offered traffic, replica decisions, and
+per-pod C1/C2 CPU. Compare CPU saturation on the application node when several
+pods start together, and compare scale-up and scale-down around late C2 spikes.
+For each target, compare audit E2E p99 and SLA violations, Kafka lag, application
+CPU core-hours, and observed pod-hours converted to pod-minutes. Multiply
+average application working set by the same measured duration for memory-time.
+
+For each pod, compare `container_start_time_seconds` with the first observed
+`kube_pod_status_ready{condition="true"} == 1` sample. This includes the first
+pod when reading the preparation interval in Evidence. For the adaptive target,
+match `Thread Stats JVM warm-up completed after` and
+`Thread Stats JVM readiness timed out after` in the application logs by
+`run_id` and `pod`. These events identify the Thread Stats decision separately
+from the first Ready sample in Kubernetes.
 
 ## Run an experiment
 

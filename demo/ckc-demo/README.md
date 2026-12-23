@@ -35,7 +35,7 @@ Local development may point all three to one stub process. Internal-lab and AWS 
 
 ## Adaptive Readiness
 
-Thread Stats 0.6.0 provides adaptive readiness for every demo profile, including
+Thread Stats 0.7.0 provides adaptive readiness for every demo profile, including
 CKC and Spring Kafka. Enable it through the demo container environment for a
 specific experiment.
 
@@ -43,12 +43,18 @@ specific experiment.
 | --- | --- | --- |
 | `THREAD_STATS_READINESS_ENABLED` | `false` | Include JVM warm-up in the Actuator readiness decision. |
 | `THREAD_STATS_READINESS_START_AFTER` | `60s` | Initial delay from Thread Stats monitor startup before intervals can count toward readiness. |
-| `THREAD_STATS_READINESS_WINDOW` | `30s` | Continuous measured window in which at least one other thread category uses more CPU than the JIT compilers. |
+| `THREAD_STATS_READINESS_WINDOW` | `30s` | Continuous measured window in which compiler threads use strictly less than one third of measured thread CPU. |
 | `THREAD_STATS_READINESS_TIMEOUT` | `240s` | Deadline from monitor startup. At the deadline the Thread Stats readiness check passes. |
 
 The timeout must be at least the initial delay plus the window. Observation starts
-with the Thread Stats monitor and uses its 15-second sampling interval. Compiler
-detection is independent of the exported `jit` / `native-jit` grouping.
+with the Thread Stats monitor and uses its 15-second sampling interval. A share
+of one third or more, zero measured CPU activity, or insufficient evidence resets
+the stable window.
+
+The demo exports compiler CPU as `c1`, `c2`, and `other-compiler` under
+`jit` (`6. jit` in Prometheus). GC remains in `gc` (`7. gc` in
+Prometheus), with the `native-gc` group. Readiness identifies compilers from
+native thread identities independently of the export grouping.
 
 During the initial delay and observation, `/actuator/health/readiness` returns
 HTTP 503. After stabilization or timeout, it reflects the other readiness checks.

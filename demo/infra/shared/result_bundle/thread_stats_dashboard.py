@@ -12,6 +12,7 @@ from dashboard import grid_item
 
 
 COMMON_COLORS = {"jit": "purple", "gc": "red", "other": "gray"}
+JIT_GROUP_COLORS = {"c1": "#D9B8FF", "c2": "#A970FF", "other-compiler": "#8A4FBD"}
 APP_COLORS = dict(zip(
     ("business", "kafka", "redis-client", "http-client", "audit"),
     ("green", "blue", "orange", "yellow", "light-blue"),
@@ -60,7 +61,8 @@ SOURCES = (
 )
 
 THREAD_CATEGORIES = (
-    "JIT compiler and GC threads have separate categories. Other includes service executors "
+    "JIT compiler and GC threads have separate categories. The JIT category includes c1, c2, "
+    "and other-compiler. Historical runs show native-jit. Other includes service executors "
     "and remaining native JVM threads."
 )
 CPU_NOTE = "CPU utilization over the Thread Stats observation interval, as a percentage of one core."
@@ -163,6 +165,11 @@ def make_panels(source: Source) -> list[dict]:
          "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": color}}]}
         for category, color in colors.items()
     ]
+    jit_group_overrides = [
+        {"matcher": {"id": "byRegexp", "options": rf"/^jit \/ {group}(?:$| \()/"},
+         "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": color}}]}
+        for group, color in JIT_GROUP_COLORS.items()
+    ]
     panels = []
     for index, ((title, unit, description), expression) in enumerate(zip(PANEL_SPECS, expressions(source), strict=True)):
         stacked = index in STACKED_PANELS
@@ -205,7 +212,9 @@ def make_panels(source: Source) -> list[dict]:
                             },
                             "min": 0, "unit": unit,
                         },
-                        "overrides": [] if errors else copy.deepcopy(overrides),
+                        "overrides": [] if errors else copy.deepcopy(
+                            overrides + (jit_group_overrides if index in GROUP_PANELS else [])
+                        ),
                     },
                 }},
             },

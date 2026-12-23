@@ -31,12 +31,16 @@ def verify(report: dict, exposition: str, procfs_available: bool) -> None:
     for group, category in (
         ("kafka-network", "network"),
         ("kafka-request", "requests"),
-        ("native-jit", "jit"),
+        ("c1", "jit"),
+        ("c2", "jit"),
         ("native-gc", "gc"),
         ("jvm-system", "other"),
         ("native-vm", "other"),
     ):
         assert groups[group]["category"] == category, (group, groups[group]["category"])
+    assert {name for name, group in groups.items() if group["category"] == "jit"} <= {
+        "c1", "c2", "other-compiler",
+    }
     if report["capabilities"]["allocatedBytesEnabled"]:
         assert groups["jvm-system"]["allocatedBytes"] is not None, "Java allocation measurement was lost"
         assert groups["native-vm"]["allocatedBytes"] is None, "Native VM threads should have no allocation measurement"
@@ -51,6 +55,8 @@ def verify(report: dict, exposition: str, procfs_available: bool) -> None:
     for name, group in groups.items():
         category = group["category"]
         require_sample("thread_stats_threads", category, group=name)
+        if category == "jit":
+            require_sample("thread_stats_cpu_seconds_total", category, group=name)
         assert group["cpuConcentration"].keys() == THRESHOLDS, (name, group["cpuConcentration"])
         for threshold in THRESHOLDS:
             require_sample("thread_stats_group_cpu_concentration_threads", category, group=name, threshold=threshold)

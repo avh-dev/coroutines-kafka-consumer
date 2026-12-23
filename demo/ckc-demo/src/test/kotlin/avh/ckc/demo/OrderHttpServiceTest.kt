@@ -155,7 +155,7 @@ class OrderHttpServiceTest {
             val name = group.path("name").asText()
             val category = group.path("category").asText()
             when (name) {
-                "native-jit" -> assertEquals("jit", category)
+                "c1", "c2", "other-compiler" -> assertEquals("jit", category)
                 "native-gc" -> assertEquals("gc", category)
                 "native-vm", "native-service", "native-other" -> assertEquals("other", category)
             }

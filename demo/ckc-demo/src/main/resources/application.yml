@@ -106,9 +106,17 @@ thread-stats:
             - { type: prefix, value: logback-appender-AUDIT_TCP- }
     - name: jit
       groups:
-        - name: native-jit
+        # Match the Thread Stats native defaults, including GC precedence,
+        # while keeping the configured JIT and GC category order.
+        - name: c1
           rules:
-            - { origin: native, type: regex, value: '(?is).*(c1 compiler|c2 compiler|compilerthread|jvmci).*' }
+            - { origin: native, type: regex, value: '(?is)(?!.*(?:gc thread|g1 |shenandoah|zworker|zdriver|zdirector|zstat|zmapper|zunmapper))c1 compiler.*' }
+        - name: c2
+          rules:
+            - { origin: native, type: regex, value: '(?is)(?!.*(?:gc thread|g1 |shenandoah|zworker|zdriver|zdirector|zstat|zmapper|zunmapper))c2 compiler.*' }
+        - name: other-compiler
+          rules:
+            - { origin: native, type: regex, value: '(?is)(?!.*(?:gc thread|g1 |shenandoah|zworker|zdriver|zdirector|zstat|zmapper|zunmapper)).*(?:compilerthre|jvmci).*' }
     - name: gc
       groups:
         - name: native-gc

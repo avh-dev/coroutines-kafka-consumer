@@ -238,6 +238,7 @@
 | [DEMO-119](#demo-119) | Use Thread Stats 0.5.0 starter configuration in CKC Demo. | DONE |
 | [DEMO-120](#demo-120) | Make Spring Kafka lifecycle commits configurable and default to BATCH. | DONE |
 | [DEMO-121](#demo-121) | Integrate Thread Stats 0.6.0 and adaptive readiness in CKC Demo. | DONE |
+| [DEMO-122](#demo-122) | Upgrade Thread Stats to 0.7.0 and split JIT compiler groups. | DONE |
 | [INFRA-1](#infra-1) | Add AWS runner and load-lab scaffolding for reproducible cloud load and resiliency testing.                                                                                                          | DONE |
 | [INFRA-2](#infra-2) | Restructure AWS and shared observability assets, update local environment wiring, and align packaging scripts for demo services.                                                                    | DONE |
 | [INFRA-3](#infra-3) | Split lab lifecycle from test-run orchestration, move app/stubs deployment to Helm profiles, add MSK-backed minimal lab profile, and switch the AWS runner to a public-subnet SSM-only setup without NAT. | DONE |
@@ -666,6 +667,9 @@
 | [INFRA-444](#infra-444) | Combine per-topic Thread Stats CPU signals with Kafka lag in KEDA and reports. | DONE |
 | [INFRA-445](#infra-445) | Exclude pod startup from KEDA Thread Stats CPU signals. | DONE |
 | [INFRA-446](#infra-446) | Use adaptive readiness probes in experiment deployments. | DONE |
+| [INFRA-449](#infra-449) | Support Thread Stats JIT categories in Kafka, autoscaling, and experiment reports. | DONE |
+| [INFRA-450](#infra-450) | Visualize Kafka ingress and consumer lag by partition in Grafana. | DONE |
+| [INFRA-451](#infra-451) | Prepare the four-target CKC autoscaling comparison with Thread Stats 0.7.0 at 8,000 TPS. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8586,3 +8590,48 @@ Route the demo readiness and liveness probes to their dedicated Actuator endpoin
 Keep the CKC consumer indicator in readiness for the Spring Boot starter profile and use overall health for the optional startup probe.
 Configure adaptive readiness through the experiment target runtime environment.
 Verify the rendered probes and environment in combined and per-topic deployments for both environments.
+
+<a id="demo-122"></a>
+### DEMO-122 - Upgrade Thread Stats to 0.7.0
+
+_Date: 2026-12-23_
+
+Upgrade the demo starter and Kafka Java agent to 0.7.0 through the shared version property.
+Split the demo JIT category into C1, C2, and other compiler groups while preserving category order and GC classification.
+Keep adaptive readiness opt-in with the 60/30/240-second defaults and verify that an interval at exactly one third JIT CPU resets the stable window.
+Verify the demo diagnostics, Prometheus labels, and HTTP probes, and run the existing Kafka classifier test with the new agent.
+
+<a id="infra-449"></a>
+### INFRA-449 - Support Thread Stats JIT categories
+
+_Date: 2026-12-23_
+
+Split Kafka JIT metrics into C1, C2, and other compiler groups, preserving category numbering and GC precedence.
+Filter both KEDA Thread Stats signals and their sample-presence checks by JIT category.
+Keep archived selectors readable in reports and verify the historical manifest from run `20261221T120056Z`.
+Validate the queries with promtool and check separate compiler legends for the demo and Kafka in both Grafana variants.
+
+<a id="infra-450"></a>
+### INFRA-450 - Visualize Kafka load and lag by partition
+
+_Date: 2026-12-23_
+
+Add side-by-side partition ingress and lag Bar gauges to the three event rows in the shared Grafana dashboard.
+Scope lag by consumer group and preserve observed zeroes while omitting unobserved values.
+Stitch exporter series by partition before calculating the ingress rate.
+Pair fallback offsets only when their scrape timestamps differ by at most 7.5 seconds.
+Verify exporter restarts, missing samples, and acceptable scrape skew with promtool and check replay in VictoriaMetrics.
+Distinguish compiler groups while preserving the aggregate JIT color.
+Verify both dashboard environments and check historical experiment `20261219T181626Z` in Grafana.
+Confirm 30 telemetry partitions with a 11.002–28.010 msg/s range and a 20.008 msg/s mean during the stable plateau.
+
+<a id="infra-451"></a>
+### INFRA-451 - Compare CKC autoscaling strategies with Thread Stats 0.7.0
+
+_Date: 2026-12-23_
+
+Prepare linear and bell-shaped 8,000 TPS experiments with four readiness and autoscaling targets.
+Use the validated JIT category selector for the independent KEDA CPU signal.
+Preserve the INFRA-447 workload and lab parameters while adding the symmetric scale-down phase.
+Verify both rendered profiles and the 60-second KEDA query with promtool. Shared orchestration, internal-lab, and AWS unit tests pass.
+Update internal-lab through INFRA-450 and submit the smoke run. The two comparison runs await operator launch.
