@@ -238,6 +238,7 @@
 | [DEMO-119](#demo-119) | Use Thread Stats 0.5.0 starter configuration in CKC Demo. | DONE |
 | [DEMO-120](#demo-120) | Make Spring Kafka lifecycle commits configurable and default to BATCH. | DONE |
 | [DEMO-121](#demo-121) | Integrate Thread Stats 0.6.0 and adaptive readiness in CKC Demo. | DONE |
+| [DEMO-122](#demo-122) | Upgrade Thread Stats to 0.7.0 and split JIT compiler groups. | DONE |
 | [INFRA-1](#infra-1) | Add AWS runner and load-lab scaffolding for reproducible cloud load and resiliency testing.                                                                                                          | DONE |
 | [INFRA-2](#infra-2) | Restructure AWS and shared observability assets, update local environment wiring, and align packaging scripts for demo services.                                                                    | DONE |
 | [INFRA-3](#infra-3) | Split lab lifecycle from test-run orchestration, move app/stubs deployment to Helm profiles, add MSK-backed minimal lab profile, and switch the AWS runner to a public-subnet SSM-only setup without NAT. | DONE |
@@ -8586,3 +8587,13 @@ Route the demo readiness and liveness probes to their dedicated Actuator endpoin
 Keep the CKC consumer indicator in readiness for the Spring Boot starter profile and use overall health for the optional startup probe.
 Configure adaptive readiness through the experiment target runtime environment.
 Verify the rendered probes and environment in combined and per-topic deployments for both environments.
+
+<a id="demo-122"></a>
+### DEMO-122 - Upgrade Thread Stats to 0.7.0
+
+_Date: 2026-12-23_
+
+Upgrade the demo starter and Kafka Java agent to 0.7.0 through the shared version property.
+Split the demo JIT category into C1, C2, and other compiler groups while preserving category order and GC classification.
+Keep adaptive readiness opt-in with the 60/30/240-second defaults and verify that an interval at exactly one third JIT CPU resets the stable window.
+Verify the demo diagnostics, Prometheus labels, and HTTP probes, and run the existing Kafka classifier test with the new agent.

@@ -74,10 +74,15 @@ class ThreadStatsRulesConfigurationTest {
             val nativeOther = ThreadGroupClassification("other", 8, "native-other")
             val javaOther = ThreadGroupClassification("other", 8, "other")
             val rules = mapOf(
-                ThreadGroupClassification("jit", 6, "native-jit") to
-                    listOf("C2 CompilerThre", "c1 compilerthre", "CompilerThread0", "JVMCI Compiler"),
+                ThreadGroupClassification("jit", 6, "c1") to listOf("c1 compilerthre", "C1 CompilerThread0"),
+                ThreadGroupClassification("jit", 6, "c2") to listOf("C2 CompilerThre", "C2 CompilerThread0"),
+                ThreadGroupClassification("jit", 6, "other-compiler") to
+                    listOf("CompilerThre", "CompilerThread0", "JVMCI Compiler"),
                 ThreadGroupClassification("gc", 7, "native-gc") to
-                    listOf("GC Thread#0", "g1 Conc#0", "Shenandoah Work", "ZWorker", "ZDriver", "ZDirector", "ZStat", "ZMapper", "ZUnmapper"),
+                    listOf(
+                        "GC Thread#0", "g1 Conc#0", "Shenandoah Work", "ZWorker", "ZDriver", "ZDirector", "ZStat",
+                        "ZMapper", "ZUnmapper", "C1 Compiler GC Thread", "C2 Compiler GC Thread", "G1 JVMCI",
+                    ),
                 ThreadGroupClassification("other", 8, "native-vm") to listOf("VM Thread", "VM Periodic Tas"),
                 ThreadGroupClassification("other", 8, "native-service") to listOf(
                     "Service Thread", "Monitor Deflati", "Notification Th", "Signal Dispatch",
@@ -89,7 +94,7 @@ class ThreadStatsRulesConfigurationTest {
             for ((expected, names) in rules) {
                 for (name in names) assertEquals(expected, classifier.classify(name, JVM_NATIVE), name)
             }
-            for (name in listOf("C2 CompilerThre", "GC Thread#0", "VM Thread", "Service Thread", "unknown")) {
+            for (name in listOf("C1 CompilerThre", "C2 CompilerThre", "JVMCI", "GC Thread#0", "VM Thread", "Service Thread", "unknown")) {
                 assertEquals(javaOther, classifier.classify(name), name)
             }
             assertEquals(ThreadGroupClassification("other", 8, "main"), classifier.classify("main"))

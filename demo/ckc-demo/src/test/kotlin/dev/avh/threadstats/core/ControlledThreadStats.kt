@@ -13,9 +13,11 @@ import java.util.concurrent.atomic.AtomicLong
 // Use the monitor's package-private sampling seam to control CPU evidence and time.
 class ControlledThreadStats(builder: ThreadStatsMonitor.Builder) {
     private val nanos = AtomicLong()
+    private val c2CpuNanos = AtomicLong()
     val monitor = ThreadStatsMonitor(builder, ::snapshot, nanos::get)
 
-    fun advance(duration: Duration) {
+    fun advance(duration: Duration, c2Cpu: Duration = duration.dividedBy(10)) {
+        c2CpuNanos.addAndGet(c2Cpu.toNanos())
         nanos.addAndGet(duration.toNanos())
     }
 
@@ -31,9 +33,11 @@ class ControlledThreadStats(builder: ThreadStatsMonitor.Builder) {
             time,
             ThreadMeasurementCapabilities(true, true, false, false, true, true),
             listOf(
-                ThreadSample(JVM_NATIVE, 1, "C2 CompilerThre", Thread.State.RUNNABLE, OptionalLong.of(time / 10), absent, absent),
+                ThreadSample(JVM_NATIVE, 1, "C2 CompilerThre", Thread.State.RUNNABLE, OptionalLong.of(c2CpuNanos.get()), absent, absent),
                 ThreadSample(JVM_NATIVE, 2, "GC Thread#0", Thread.State.RUNNABLE, OptionalLong.of(time / 5), absent, absent),
-                ThreadSample(JAVA, 3, "ckc-worker-1", Thread.State.RUNNABLE, OptionalLong.of(time / 2), absent, absent),
+                ThreadSample(JAVA, 3, "ckc-worker-1", Thread.State.RUNNABLE, OptionalLong.of(time * 3 / 10), absent, absent),
+                ThreadSample(JVM_NATIVE, 4, "C1 CompilerThre", Thread.State.RUNNABLE, OptionalLong.of(time / 20), absent, absent),
+                ThreadSample(JVM_NATIVE, 5, "JVMCI Compiler", Thread.State.RUNNABLE, OptionalLong.of(time / 20), absent, absent),
             ),
         )
     }
