@@ -615,7 +615,7 @@ def validate_target_configuration(value: Mapping[str, Any], context: str, *, def
         unknown_application = sorted(
             set(application) - {
                 "replicas", "resources", "hpa", "java_options", "placement",
-                "deployment_mode", "workloads",
+                "deployment_mode", "workloads", "readiness_initial_delay_seconds",
             }
         )
         if unknown_application:
@@ -633,6 +633,10 @@ def validate_target_configuration(value: Mapping[str, Any], context: str, *, def
             raise ValueError(f"{context}.application.replicas must be a positive integer")
         if "java_options" in application and not isinstance(application["java_options"], str):
             raise ValueError(f"{context}.application.java_options must be a string")
+        if "readiness_initial_delay_seconds" in application:
+            delay = application["readiness_initial_delay_seconds"]
+            if type(delay) is not int or delay < 0:
+                raise ValueError(f"{context}.application.readiness_initial_delay_seconds must be a non-negative integer")
         if "placement" in application and application["placement"] not in {"controller", "worker"}:
             raise ValueError(f"{context}.application.placement must be controller or worker")
         deployment_mode = application.get("deployment_mode", "combined")

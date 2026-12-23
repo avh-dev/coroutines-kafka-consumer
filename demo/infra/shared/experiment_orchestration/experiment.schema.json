@@ -115,6 +115,7 @@
       "additionalProperties": false,
       "properties": {
         "replicas": {"type": "integer", "minimum": 1},
+        "readiness_initial_delay_seconds": {"type": "integer", "minimum": 0},
         "placement": {"enum": ["controller", "worker"]},
         "resources": {"type": "object"},
         "hpa": {"type": "object"},

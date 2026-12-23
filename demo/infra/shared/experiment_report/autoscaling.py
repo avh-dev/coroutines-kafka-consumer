@@ -338,6 +338,8 @@ def describe_autoscaler(
             targets[label] = f"{threshold}% of request"
             if not evidence:
                 add(f"{label} rate window", value(config, "averaging_window", "averagingWindow", "30s"))
+                if config.get("query_mode") == "rate_only":
+                    continue
                 window = value(config, "observation_window", "observationWindow", "2m")
                 add(f"{label} observation window", f"{window} ({config.get('aggregation', 'max')})")
                 add(f"{label} query step", value(config, "query_step", "queryStep", "15s"))

@@ -669,6 +669,7 @@
 | [INFRA-446](#infra-446) | Use adaptive readiness probes in experiment deployments. | DONE |
 | [INFRA-449](#infra-449) | Support Thread Stats JIT categories in Kafka, autoscaling, and experiment reports. | DONE |
 | [INFRA-450](#infra-450) | Visualize Kafka ingress and consumer lag by partition in Grafana. | DONE |
+| [INFRA-451](#infra-451) | Prepare the four-target CKC autoscaling comparison with Thread Stats 0.7.0 at 8,000 TPS. | DONE |
 | [GLOBAL-1](#global-1) | Shorten repository module names to `ckc-*` while preserving full published artifact names.                                              | DONE |
 | [GLOBAL-2](#global-2) | Separate production modules from demo, demo infrastructure, and experiment code in the repository layout.                                | DONE |
 | [GLOBAL-5](#global-5) | Implement real-traffic warm-up through shared single-partition Kafka topics with isolated recipient sessions and multi-session donors. | IN_PROGRESS |
@@ -8623,3 +8624,14 @@ Verify exporter restarts, missing samples, and acceptable scrape skew with promt
 Distinguish compiler groups while preserving the aggregate JIT color.
 Verify both dashboard environments and check historical experiment `20261219T181626Z` in Grafana.
 Confirm 30 telemetry partitions with a 11.002–28.010 msg/s range and a 20.008 msg/s mean during the stable plateau.
+
+<a id="infra-451"></a>
+### INFRA-451 - Compare CKC autoscaling strategies with Thread Stats 0.7.0
+
+_Date: 2026-12-23_
+
+Prepare linear and bell-shaped 8,000 TPS experiments with four readiness and autoscaling targets.
+Use the validated JIT category selector for the independent KEDA CPU signal.
+Preserve the INFRA-447 workload and lab parameters while adding the symmetric scale-down phase.
+Verify both rendered profiles and the 60-second KEDA query with promtool. Shared orchestration, internal-lab, and AWS unit tests pass.
+Update internal-lab through INFRA-450 and submit the smoke run. The two comparison runs await operator launch.

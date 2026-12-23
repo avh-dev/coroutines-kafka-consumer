@@ -109,6 +109,61 @@ class KedaCpuTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "startup_grace_period"):
                 scaler({"prometheus_cpu": {"startup_grace_period": value, "replica_demand": {}}})
 
+    def test_rate_only_report_uses_rate_window(self):
+        from experiment_report.autoscaling import describe_autoscaler
+
+        hpa = {"enabled": True, "prometheus_cpu": {"replica_demand": {
+            "query_mode": "rate_only", "averaging_window": "60s",
+        }}, "target_cpu_utilization_percentage": 200}
+        report = describe_autoscaler("", hpa, 0.4, {})
+        self.assertEqual("60s", report.settings["Total CPU excluding JIT rate window"])
+        self.assertNotIn("Total CPU excluding JIT observation window", report.settings)
+        self.assertNotIn("Total CPU excluding JIT query step", report.settings)
+
+    @unittest.skipUnless(shutil.which("promtool"), "promtool is required for PromQL execution")
+    def test_rate_only_sums_current_pods_without_jit_or_container_fallback(self):
+        manifest = scaler({
+            "cpu_trigger_enabled": True, "target_cpu_utilization_percentage": 200,
+            "prometheus_cpu": {"replica_demand": {"query_mode": "rate_only", "averaging_window": "60s"}},
+        })
+        _, prometheus = manifest["spec"]["triggers"]
+        query = prometheus["metadata"]["query"]
+        namespace = 'namespace="ckc-perf"'
+        jvm_cpu = 'thread_stats_cpu_seconds_total'
+
+        def thread_cpu(pod, category, group, samples):
+            return {"series": f'{jvm_cpu}{{{namespace},pod="{pod}",category="{category}",group="{group}"}}',
+                    "values": samples}
+
+        jit = [
+            thread_cpu("ckc-demo-a-b", "6. jit", "c1", "0+12x8"),
+            thread_cpu("ckc-demo-a-b", "6. jit", "c2", "0+15x8"),
+            thread_cpu("ckc-demo-a-c", "jit", "other-compiler", "0+18x8"),
+            thread_cpu("ckc-demo-a-c", "6. jit", "native-jit", "0+21x8"),
+        ]
+        container = {
+            "series": f'container_cpu_usage_seconds_total{{{namespace},pod="ckc-demo-a-b",container="demo"}}',
+            "values": "0+25x8",
+        }
+        cases = [
+            ([
+                thread_cpu("ckc-demo-a-b", "1. business", "worker", "0+3x8"),
+                thread_cpu("ckc-demo-a-c", "7. gc", "native-gc", "0+6x8"),
+                thread_cpu("unrelated-a-b", "1. business", "worker", "0+30x8"),
+                *jit, container,
+            ], [{"labels": "{}", "value": 0.6}]),
+            ([*jit, container], []),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rate-only.yaml"
+            path.write_text(yaml.safe_dump({"evaluation_interval": "15s", "tests": [
+                {"interval": "15s", "input_series": samples, "promql_expr_test": [{
+                    "expr": f"round({query}, 0.001)", "eval_time": "2m", "exp_samples": expected,
+                }]} for samples, expected in cases
+            ]}), encoding="utf-8")
+            result = subprocess.run(["promtool", "test", "rules", str(path)], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
     def test_metrics_endpoint_outage_still_applies_scaler(self):
         manifest = scaler({
             "prometheus_cpu": {"replica_demand": {}},

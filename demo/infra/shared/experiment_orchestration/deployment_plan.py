@@ -425,6 +425,11 @@ def _prometheus_duration(value: Any, field: str) -> str:
 DEFAULT_CPU_STARTUP_GRACE = "90s"
 
 
+def _thread_stats_cpu_counter(name: str, namespace: str) -> str:
+    selector = f'namespace="{namespace}", pod=~"{name}-[a-z0-9]+-[a-z0-9]+"'
+    return f'thread_stats_cpu_seconds_total{{{selector}, category!~"{JIT_CATEGORY_PATTERN}"}}'
+
+
 def _thread_stats_cpu_queries(
     name: str, namespace: str, averaging_window: str, startup_grace: str,
 ) -> tuple[str, str, str, str, str]:
@@ -442,7 +447,7 @@ def _thread_stats_cpu_queries(
     # restart in the same pod takes its age from the new cAdvisor start time.
     age = f'(time() - ({started} or {match} {created}))'
     warming = f'({inventory} and {match} ({age} < {startup_grace}))'
-    counters = f'thread_stats_cpu_seconds_total{{{selector}, category!~"{JIT_CATEGORY_PATTERN}"}}'
+    counters = _thread_stats_cpu_counter(name, namespace)
     rates = f'sum by (namespace, pod) (rate({counters}[{averaging_window}]))'
     cpu = (
         f'({rates} and {match} {counters} and {match} {running}'
@@ -497,8 +502,17 @@ def _prometheus_cpu_trigger(
     cpu_request = _cpu_cores(((resources.get("requests") or {}).get("cpu")))
     if cpu_request <= 0:
         raise ValueError("Prometheus CPU autoscaling requires a positive CPU request")
-    thread_stats = source == "thread_stats_excluding_jit"
-    if thread_stats:
+    rate_only = hot_pod.get("query_mode") == "rate_only"
+    if "query_mode" in hot_pod and not rate_only:
+        raise ValueError(f"Unknown Prometheus CPU query_mode: {hot_pod['query_mode']!r}")
+    guarded = source == "thread_stats_excluding_jit" and not rate_only
+    if rate_only:
+        if strategy != "replica_demand" or source != "thread_stats_excluding_jit":
+            raise ValueError("rate_only requires replica_demand with thread_stats_excluding_jit")
+        if any(key in hot_pod for key in ("observation_window", "observationWindow", "query_step", "queryStep", "aggregation")):
+            raise ValueError("rate_only uses averaging_window without observation_window, query_step or aggregation")
+        cpu_signal = f"rate({_thread_stats_cpu_counter(name, namespace)}[{averaging_window}])"
+    elif guarded:
         cpu_signal, missing, replicas, ready, hold = _thread_stats_cpu_queries(
             name, namespace, averaging_window, startup_grace,
         )
@@ -520,8 +534,8 @@ def _prometheus_cpu_trigger(
         # across replica changes. rate() still runs before aggregation so each
         # underlying counter's resets are handled independently.
         total_cpu = f"sum({cpu_signal})"
-        query = f"{window_function}(({total_cpu})[{observation_window}:{query_step}])"
-        if thread_stats:
+        query = total_cpu if rate_only else f"{window_function}(({total_cpu})[{observation_window}:{query_step}])"
+        if guarded:
             # At the grace boundary the current instant can precede the first
             # eligible sample on the observation window's subquery grid.
             # Require currently eligible CPU even when the window has history.
@@ -530,14 +544,14 @@ def _prometheus_cpu_trigger(
     else:
         normalized_signal = f"(100 * {cpu_signal} / {cpu_request:g})"
         pod_cpu = f"{window_function}(({normalized_signal})[{observation_window}:{query_step}])"
-        if thread_stats:
+        if guarded:
             pod_cpu = (
                 f"(({pod_cpu} or on (namespace, pod) {normalized_signal})"
                 f" and on (namespace, pod) {cpu_signal})"
             )
         query = f"max({pod_cpu})"
         metric_threshold = f"{threshold:g}"
-    if thread_stats:
+    if guarded:
         if strategy == "replica_demand":
             neutral = f"({replicas} * {metric_threshold})"
             scale_up_floor = neutral
@@ -652,7 +666,8 @@ def _cpu_autoscaler(
         triggers.append({"type": "cpu", "metricType": "Utilization", "metadata": metadata})
     for settings in active:
         triggers.append(_prometheus_cpu_trigger(name, namespace, settings, resources, metrics_url, startup_grace))
-        if str(settings.get("source", "")).strip().lower() == "thread_stats_excluding_jit":
+        if (str(settings.get("source", "")).strip().lower() == "thread_stats_excluding_jit"
+                and settings.get("query_mode") != "rate_only"):
             annotations["ckc.dev/cpu-startup-grace-period"] = startup_grace
     minimum = int(_hpa_value(values, "min_replicas", "minReplicas", 1))
     maximum = int(_hpa_value(values, "max_replicas", "maxReplicas", 1))
@@ -1205,6 +1220,9 @@ def render_project_manifests(plan: Mapping[str, Any], bindings: DeploymentBindin
         "readiness": {"initialDelaySeconds": 15, "periodSeconds": 10, "timeoutSeconds": 1, "failureThreshold": 3},
         "liveness": {"initialDelaySeconds": 30, "periodSeconds": 15, "timeoutSeconds": 1, "failureThreshold": 3},
     }
+    if "readiness_initial_delay_seconds" in configuration:
+        probes = copy.deepcopy(probes)
+        probes.setdefault("readiness", {})["initialDelaySeconds"] = configuration["readiness_initial_delay_seconds"]
     deployment_mode = str(configuration.get("deployment_mode") or "combined")
     if deployment_mode == "combined":
         manifests.extend([
